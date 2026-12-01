@@ -96,9 +96,35 @@ public sealed partial class Document
             }
         }
 
+        // A field nested under a parent node is listed in the parent's /Kids, not in /Fields:
+        // it leaves there too, or the form still reads it back by name.
+        foreach (var target in targetDicts) DetachFromParent(target);
+
         // Reset cached form
         _form = null;
         return true;
+    }
+
+    /// <summary>Take a field out of its parent's /Kids and its widgets (the field itself when
+    /// merged, else its widget kids) out of every page's /Annots. A top-level field has no
+    /// parent; its /Fields entry is the caller's.</summary>
+    internal void DetachFromParent(PdfDictionary fieldDict)
+    {
+        if (_reader.ResolveDict(fieldDict.Get("Parent")) is not { } parent
+            || _reader.Resolve(parent.Get("Kids")) is not PdfArray kids) return;
+        for (var i = kids.Count - 1; i >= 0; i--)
+            if (ReferenceEquals(_reader.ResolveDict(kids[i]), fieldDict)) kids.RemoveAt(i);
+
+        var widgets = new HashSet<PdfDictionary>(ReferenceEqualityComparer.Instance) { fieldDict };
+        if (_reader.Resolve(fieldDict.Get("Kids")) is PdfArray own)
+            foreach (var kid in own)
+                if (_reader.ResolveDict(kid) is { } kd) widgets.Add(kd);
+        foreach (var pageDict in Pages.Select(page => page.Dict))
+        {
+            if (_reader.Resolve(pageDict.Get("Annots")) is not PdfArray annots) continue;
+            for (var i = annots.Count - 1; i >= 0; i--)
+                if (_reader.ResolveDict(annots[i]) is { } ad && widgets.Contains(ad)) annots.RemoveAt(i);
+        }
     }
 
     private static bool MatchesFieldName(PdfDictionary dict, string fieldName)

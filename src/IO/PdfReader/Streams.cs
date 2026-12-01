@@ -60,6 +60,14 @@ internal sealed partial class PdfReader
         _decodedCacheBytes = 0;
     }
 
+    /// <summary>Drop the decoded content kept for one stream.</summary>
+    private void ForgetDecoded(PdfStream stream)
+    {
+        if (!_decoded.TryGetValue(stream, out var kept)) return;
+        _decodedCacheBytes -= kept.Data.Length;
+        _decoded.Remove(stream);
+    }
+
     /// <summary>
     /// Decode a stream as <see cref="DecodeStream"/> does, but with every predictor's
     /// /Colors replaced by <paramref name="predictorColors"/>. The replacement lives on a
@@ -225,11 +233,12 @@ internal sealed partial class PdfReader
 
         // Read directly from bytes at the xref offset (fast path for uncompressed objects)
         var offset = entry.Value.Offset;
-        if (offset < 0 || offset >= _data.Length) return -1;
+        if (offset < 0 || offset >= FileLength) return -1;
 
         // Quick scan: skip "N G obj" header, parse the integer
-        var lexer = new PdfLexer(_data);
-        lexer.Position = offset;
+        const int LengthObjectReach = 96;
+        var lexer = new PdfLexer(_source is { } source ? source.ReadBytes(offset, LengthObjectReach) : Data);
+        lexer.Position = _source is null ? offset : 0;
         // Skip obj num, gen, "obj"
         lexer.NextToken(); lexer.NextToken(); lexer.NextToken();
         var valToken = lexer.NextToken();
@@ -323,8 +332,7 @@ internal sealed partial class PdfReader
             if (entry is not null && entry.Value.InUse && !entry.Value.IsCompressed)
             {
                 // Fast path: direct uncompressed object read without full resolve machinery
-                _parser.Lexer.Position = entry.Value.Offset;
-                var indirect = _parser.ParseIndirectObject();
+                var indirect = ParseAt(entry.Value.Offset);
                 encryptDict = indirect.Value as PdfDictionary;
             }
             else

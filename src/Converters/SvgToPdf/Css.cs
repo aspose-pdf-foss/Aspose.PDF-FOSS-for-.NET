@@ -143,6 +143,11 @@ internal static partial class SvgToPdfConverter
         }
         catch { return null; }
         if (bytes is null || bytes.Length < 12) return null;
+        // A WOFF container is unwrapped to the sfnt it carries, as the HTML importer does: embedded
+        // as it is, it went into the PDF as a TrueType program no reader can draw.
+        if (bytes[0] == (byte)'w' && bytes[1] == (byte)'O' && bytes[2] == (byte)'F' && bytes[3] == (byte)'F')
+            bytes = HtmlToPdfConverter.TryUnwrapWoff(bytes);
+        if (bytes is null) return null;
 #pragma warning disable S1848 // constructed only to validate the font program - it throws on a bad one
         try { new Text.GlyphOutlineParser(bytes); } catch { return null; }
 #pragma warning restore S1848

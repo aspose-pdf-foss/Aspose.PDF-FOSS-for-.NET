@@ -62,6 +62,10 @@ internal static class UaProblems
         new(General, "7.1", "7.1:2.4.1", PdfAProblemSeverity.Warning, false);
     public static readonly UaProblemKind InappropriateFigureElement =
         new(Graphics, "7.1", "7.1:2.4.1", PdfAProblemSeverity.Warning, false);
+    /// <summary>A structure type the role map leads round in a circle (ISO 32000-1, 14.7.3)
+    /// stands for no standard type at all.</summary>
+    public static readonly UaProblemKind RoleMapCircular =
+        new(General, "7.1", "7.1:3.1(14.7.3)", PdfAProblemSeverity.Error, false);
     public static readonly UaProblemKind XmpMetadataMissing =
         new(General, "7.1", "7.1:6.1", PdfAProblemSeverity.Error, true);
     public static readonly UaProblemKind TitleMissingInXmp =
@@ -84,6 +88,9 @@ internal static class UaProblems
     /// <see cref="ColorContrast"/>.</summary>
     public static readonly UaProblemKind LogicalReadingOrder =
         new(Text, "7.2", "7.2:1", PdfAProblemSeverity.NeedManualCheck, false);
+
+    public static readonly UaProblemKind NaturalLanguageUndetermined =
+        new(Text, "7.2", "7.2:3.1(14.9.2.2)", PdfAProblemSeverity.Error, false);
 
     // Clause 7.5 — tables.
     public static readonly UaProblemKind IrregularTableRow =

@@ -485,6 +485,12 @@ public class SignatureField : Field
         if (signature is null) throw new System.ArgumentNullException(nameof(signature));
         var doc = OwnerDocument
             ?? throw new System.InvalidOperationException("SignatureField has no OwnerDocument. Add the field to doc.Form before signing.");
+        // A field added in this session is not in the bytes the document was read from: the
+        // signer then signs the document as it stands - appended to the original bytes, so any
+        // signature already in them stays valid - instead of re-creating the field from its name
+        // as a bare /Sig with no rectangle and no appearance.
+        if (doc.PendingSignedBytes is null && doc.IsSessionObject(Dict))
+            doc.PendingSignedBytes = doc.Reader.RawData is { Length: > 0 } ? doc.ToArrayIncremental() : doc.ToArray();
         var facade = new Facades.PdfFileSignature(doc);
         facade.Sign(FullName ?? string.Empty, signature);
         _signedBytes = facade.ToByteArray();
@@ -768,6 +774,10 @@ public sealed class RadioButtonOptionField : RadioButtonField
     /// the page CONTENT: the widget then ships without an /AP (form-grid option
     /// widgets carry no appearance stream), so the glyph is not painted twice.</summary>
     internal bool InlineGlyphDrawn { get; set; }
+
+    /// <summary>The generator laid the option out - in a table cell or an inline flow - and seated its widget
+    /// and caption there; its own rectangle, if it had one, places nothing.</summary>
+    internal bool PlacedByLayout { get; set; }
 
     /// <summary>The kid widget dictionary created for this option by
     /// <see cref="RadioButtonField.Add(RadioButtonOptionField)"/>, and the reader

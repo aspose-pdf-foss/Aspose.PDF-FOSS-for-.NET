@@ -443,6 +443,9 @@ public sealed partial class Page : IDisposable
     /// sees the page, as content stamped onto a turned page does.</summary>
     internal double LayoutFrameHeight => RotationQuarter is 90 or 270 ? MediaBox.Width : MediaBox.Height;
 
+    /// <summary>The crop box the page states, or null for a page that shows its whole media box.</summary>
+    internal Rectangle? StatedCropBox => GetBox("CropBox");
+
     /// <summary>The generator layout frame's width: the page as shown, the frame
     /// <see cref="LayoutFrameHeight"/> seats against. Every layout width reads it, so
     /// lines wrap and tables fit to the width the reader sees.</summary>
@@ -584,6 +587,27 @@ public sealed partial class Page : IDisposable
         var tx = rect.LLX - bboxX * sx;
         var ty = rect.LLY - bboxY * sy;
         return (sx, sy, tx, ty);
+    }
+
+    /// <summary>The scale and offset that fit an appearance form to <paramref name="rect"/> as a viewer draws it
+    /// (PDF 32000 §12.5.5): its box run through its /Matrix, the upright bounds of that mapped onto the rectangle.
+    /// Null for an appearance with no usable box.</summary>
+    private (double sx, double sy, double tx, double ty)? FittedAppearance(Rectangle rect, PdfStream appearance)
+    {
+        if (_reader.Resolve(appearance.Dict.Get("BBox")) is not PdfArray { Count: >= 4 } bboxArr) return null;
+        var bbox = Rectangle.FromPdfArray(bboxArr);
+        var m = (_reader.Resolve(appearance.Dict.Get("Matrix")) as PdfArray)?.Select(v => GetNum(_reader.Resolve(v)!)).ToArray();
+        if (m is not { Length: 6 }) m = [1, 0, 0, 1, 0, 0];
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        foreach (var (x, y) in new[] { (bbox.LLX, bbox.LLY), (bbox.URX, bbox.LLY), (bbox.URX, bbox.URY), (bbox.LLX, bbox.URY) })
+        {
+            double px = m[0] * x + m[2] * y + m[4], py = m[1] * x + m[3] * y + m[5];
+            (minX, minY, maxX, maxY) = (Math.Min(minX, px), Math.Min(minY, py), Math.Max(maxX, px), Math.Max(maxY, py));
+        }
+        if (maxX - minX <= 0 || maxY - minY <= 0) return null;
+        var sx = rect.Width / (maxX - minX);
+        var sy = rect.Height / (maxY - minY);
+        return (sx, sy, rect.LLX - minX * sx, rect.LLY - minY * sy);
     }
 
     private static string Format(double v) =>

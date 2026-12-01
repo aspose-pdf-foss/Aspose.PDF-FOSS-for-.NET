@@ -15,6 +15,10 @@ public partial class FloatingBox : BaseParagraph
         {
             if (!BuildTextParagraph(bx, textFragment)) return false;
         }
+        else if (paragraph is HtmlFragment flowChild && TryFlowHtmlChild(bx, flowChild))
+        {
+            // Set on the page flow's line boxes, in the box's content area.
+        }
         else if (paragraph is HtmlFragment htmlChild)
         {
             // An HtmlFragment child sets in the HTML engine's own face and rhythm
@@ -38,6 +42,24 @@ public partial class FloatingBox : BaseParagraph
             BuildGraphParagraph(bx, graph);
         }
         else if (paragraph is Image image && TryBuildImageParagraph(bx, image)) return true;
+        return true;
+    }
+
+    /// <summary>An HTML child the page flow can set - styled text, paragraphs, headings, lists - sets in
+    /// the box as it sets in the page body, from the content cursor down between the box's content
+    /// edges (probed: an 18 pt paragraph's lines stand 16.57 and 37.57 under the box's content top, as
+    /// they stand under a body's top edge), over the box's background and border. A box that sized
+    /// itself to its content keeps the lines it measured.</summary>
+    private bool TryFlowHtmlChild(FloatingBoxBuildState bx, HtmlFragment child)
+    {
+        if (bx.page.OwnerDocument is not { } document || _measuredHtml?.ContainsKey(child) == true) return false;
+        bx.builder.RestoreState();
+        bx.page.AddContentStream(bx.builder.Build());
+        bx.builder = new ContentStreamBuilder();
+        bx.builder.SaveState();
+        var right = bx.page.LayoutFrameWidth - bx.contentX - ContentWidth();
+        if (document.LayoutBandFragment(child, bx.page, bx.contentX, right, bx.contentY) is not { } spent) return false;
+        bx.contentY -= spent;
         return true;
     }
 

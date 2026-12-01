@@ -138,18 +138,32 @@ public sealed partial class PageCollection
         return RemapObject(obj, sourceReader, remap);
     }
 
+    /// <summary>Import a foreign object graph of any size - a document's whole structure tree, an element
+    /// for each paragraph and span of every page - where <see cref="ImportForeignObject"/> stops a walk
+    /// that runs away. Pages the graph names are not copied: they take the slot their imported copy has.</summary>
+    internal PdfObject ImportForeignGraph(PdfObject obj, PdfReader sourceReader)
+    {
+        if (sourceReader == _reader) return obj;
+        sourceReader.EnsurePlaintextStreams();
+        return RemapObject(obj, sourceReader, GetOrCreateCloneCache(sourceReader), int.MaxValue);
+    }
+
+    // The steps one import may take before it is given up as a walk that does not end.
+    private const int RemapStepLimit = 1_000_000;
+
     /// <summary>
     /// Recursively remap a PDF object's indirect refs from a source reader to new object
     /// numbers in this document, copying the referenced objects as new objects.
     /// Iterative to avoid stack overflow.
     /// </summary>
-    private PdfObject RemapObject(PdfObject obj, PdfReader sourceReader, Dictionary<int, PdfObject> remap)
+    private PdfObject RemapObject(PdfObject obj, PdfReader sourceReader, Dictionary<int, PdfObject> remap,
+        int stepLimit = RemapStepLimit)
     {
         var ro = new ObjectRemapState();
         ro.sourceReader = sourceReader;
         ro.remap = remap;
         ro.stack = new Stack<(PdfObject source, Action<PdfObject> setter)>();
-        ro.visitedIdentity = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        ro.visitedIdentity = new Dictionary<object, PdfObject>(ReferenceEqualityComparer.Instance);
         // Allocate object numbers from a counter that starts past the existing xref and
         // every prior import/slot. Slots allocated below share this space via _importPageSlots.
         ro.nextObjNum = ImportObjNumBase();
@@ -157,7 +171,7 @@ public sealed partial class PageCollection
         ro.destinations = SourceDestinations(sourceReader);
 
         RemapSourceObject(ro, obj, result => ro.root = result);
-        int safetyLimit = 1_000_000;
+        int safetyLimit = stepLimit;
         while (ro.stack.Count > 0 && --safetyLimit > 0)
         {
             var (source, setter) = ro.stack.Pop();

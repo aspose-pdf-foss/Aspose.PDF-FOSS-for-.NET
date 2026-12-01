@@ -34,7 +34,7 @@ public sealed partial class TextAbsorber
         // A legacy national CMap mixes one-byte and two-byte codes: read as fixed pairs, the
         // Latin letters of such a font (one byte each) would never reach the output. Its
         // one-byte codes are half-width, and the width table is keyed by CID, not by code.
-        var legacy = isCid && toUnicode is null && fontDict?.GetName("Encoding") is not null
+        var legacy = isCid && toUnicode is null && fontDict?.Get("Encoding") is not null
             ? GetLegacyCidInfo(fontDict, reader) : null;
         var step = isCid ? 2 : 1;
         for (var i = 0; i < bytes.Length; i += step)

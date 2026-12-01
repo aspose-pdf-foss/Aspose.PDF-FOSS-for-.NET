@@ -77,13 +77,23 @@ public sealed class TextSegment
         get => _position;
         set
         {
-            _position = value;
-            // Assigning a position re-seats the run: the seat lift is captured again
-            // from the state the segment carries NOW, and stays frozen through later
-            // font or size changes (which only patch the run's face).
-            if (Owner is { AttachedSegment: not null } owner)
-                SeatLift = TextBuilder.SeatLiftFor(owner, this);
+            // The only segment of a fragment read off a page stands for the whole run:
+            // moving it moves the fragment (see TextFragment.Position).
+            if (value is not null && _position is { } from && Owner is { } whole
+                && whole.TryMoveSoleSegment(this, from, value)) return;
+            SetPositionModel(value);
         }
+    }
+
+    /// <summary>Take a position into the model alone; the page content is not touched.</summary>
+    internal void SetPositionModel(Position? value)
+    {
+        _position = value;
+        // Assigning a position re-seats the run: the seat lift is captured again
+        // from the state the segment carries NOW, and stays frozen through later
+        // font or size changes (which only patch the run's face).
+        if (Owner is { AttachedSegment: not null } owner)
+            SeatLift = TextBuilder.SeatLiftFor(owner, this);
     }
     private Position? _position;
 

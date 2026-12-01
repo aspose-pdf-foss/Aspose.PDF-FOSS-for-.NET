@@ -434,8 +434,7 @@ internal static partial class Jbig2Decoder
             parms.Set("Rows", new PdfInteger(hcHeight));
             parms.Set("BlackIs1", PdfBoolean.True);
             byte[] rows;
-            // JBIG2 MMR is strict T.6 — opt out of the CCITT image-producer column shift.
-            try { rows = CcittFaxDecodeFilter.Decode(seg, parms, group4ColumnShift: false); }
+            try { rows = CcittFaxDecodeFilter.Decode(seg, parms); }
             catch { return null; }
             var cRowBytes = (totWidth + 7) / 8;
             if (rows.Length < cRowBytes * hcHeight) return null;

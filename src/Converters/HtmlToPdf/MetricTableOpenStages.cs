@@ -49,7 +49,7 @@ internal static partial class HtmlToPdfConverter
                 foreach (var key in new[] { "." + c, "table." + c })
                     if (mt.css.TryGetValue(key, out var clsRule) && clsRule.TryGetValue("width", out var clsW))
                     {
-                        var v = clsW.Trim();
+                        var v = StripImportant(clsW);
                         if (v.EndsWith("%", StringComparison.Ordinal))
                             double.TryParse(v.TrimEnd('%'), System.Globalization.NumberStyles.Float,
                                 System.Globalization.CultureInfo.InvariantCulture, out mt.tablePct);
@@ -81,9 +81,76 @@ internal static partial class HtmlToPdfConverter
     private static bool CssSizeIsAbsolute(string decl)
         => SafeRegex.IsMatch(decl.Trim(), @"^\d*\.?\d+\s*(pt|px|cm|mm|in)$", RegexOptions.IgnoreCase);
 
+    /// <summary>The attribute a nested grid's tag carries the classes of its host tables on.</summary>
+    internal const string HostTableClassesAttr = "htmlhosttableclasses";
+
+    /// <summary>The ids (as `#id`) and classes of the blocks a table stands in, written on its tag beside the host
+    /// tables' classes: the scopes a sheet addresses its cells and pictures through.</summary>
+    private static string WithHostScopes(string tableHtml, List<CssElem>? hostChain)
+    {
+        if (hostChain is not { Count: > 0 }) return tableHtml;
+        var scopes = new List<string>();
+        foreach (var host in hostChain)
+        {
+            if (host.Id is { Length: > 0 } id) scopes.Add("#" + id);
+            if (host.Classes is { } classes) scopes.AddRange(classes);
+        }
+        var open = SafeRegex.Match(tableHtml, @"^\s*<table\b", RegexOptions.IgnoreCase);
+        if (scopes.Count == 0 || !open.Success || tableHtml.IndexOf(HostTableClassesAttr, StringComparison.OrdinalIgnoreCase) >= 0) return tableHtml;
+        return tableHtml.Insert(open.Index + open.Length, " " + HostTableClassesAttr + "=\"" + EncodeHostScopes(scopes) + "\"");
+    }
+
+    /// <summary>The scopes as the attribute carries them: hex, so no code that looks a table tag over for a class
+    /// name or a word reads the host's as the tag's own.</summary>
+    private static string EncodeHostScopes(IEnumerable<string> scopes)
+        => BitConverter.ToString(System.Text.Encoding.UTF8.GetBytes(string.Join(" ", scopes))).Replace("-", "");
+
+    private static string[] DecodeHostScopes(string encoded)
+    {
+        var hex = encoded.Trim();
+        if (hex.Length % 2 != 0 || !SafeRegex.IsMatch(hex, "^[0-9A-Fa-f]*$")) return Array.Empty<string>();
+        var bytes = new byte[hex.Length / 2];
+        for (var i = 0; i < bytes.Length; i++) bytes[i] = System.Convert.ToByte(hex.Substring(2 * i, 2), 16);
+        return System.Text.Encoding.UTF8.GetString(bytes).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    /// <summary>The sheet's rule for a tag under one scope: a class name, or an id written `#id`.</summary>
+    private static Dictionary<string, string>? ScopedRule(IReadOnlyDictionary<string, Dictionary<string, string>> css, string scope, string tag)
+        => css.TryGetValue((scope.StartsWith('#') ? scope : "." + scope) + " " + tag, out var rule) ? rule : null;
+
+    /// <summary>A rule scoped under a table's class reaches the cells of the grids nested in it: the host's classes,
+    /// and those it was handed itself, are written on each nested grid's own tag, so every parse of that grid - its
+    /// measures and its draw - reads the same rules.</summary>
+    private static void HandTableClassesDown(string hostHtml, List<string>? nested)
+    {
+        if (nested is not { Count: > 0 }) return;
+        var tag = SafeRegex.Match(hostHtml, @"<table\b[^>]*>", RegexOptions.IgnoreCase);
+        if (!tag.Success) return;
+        var classes = new List<string>();
+        foreach (var name in new[] { HostTableClassesAttr, "class" })
+            if (SafeRegex.Match(tag.Value, @"\b" + name + @"\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))", RegexOptions.IgnoreCase) is { Success: true } m)
+            {
+                var value = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+                classes.AddRange(name == "class" ? value.Split(' ', StringSplitOptions.RemoveEmptyEntries) : DecodeHostScopes(value));
+            }
+        if (classes.Count == 0) return;
+        var attr = " " + HostTableClassesAttr + "=\"" + EncodeHostScopes(classes) + "\"";
+        for (var i = 0; i < nested.Count; i++)
+        {
+            var open = SafeRegex.Match(nested[i], @"^\s*<table\b", RegexOptions.IgnoreCase);
+            if (!open.Success || nested[i].IndexOf(HostTableClassesAttr, StringComparison.OrdinalIgnoreCase) >= 0) continue;
+            nested[i] = nested[i].Insert(open.Index + open.Length, attr);
+        }
+    }
+
     /// <summary>Metric table open: the sheet class read off the table tag.</summary>
     private static void ReadMetricTableClass(MetricTableState mt, Dictionary<string, string> ta)
     {
+        if (ta.TryGetValue(HostTableClassesAttr, out var hostScopes) && hostScopes is not null)
+            mt.mps.hostTableClassNames.AddRange(DecodeHostScopes(hostScopes));
+        // (the table's own id scopes its cells as a host's does: `#area td { ... }`)
+        if (mt.stdSerif && ta.TryGetValue("id", out var ownId) && ownId is not null && ownId.Trim().Length > 0)
+            mt.mps.hostTableClassNames.Add("#" + ownId.Trim());
         if (ta.TryGetValue("class", out var tcls))
             foreach (var c in tcls.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -107,7 +174,8 @@ internal static partial class HtmlToPdfConverter
                 // and its background fills it, page by page (measured on the test request's
                 // `.formContainer`: 1 px #94a6b5 side rules and a whitesmoke fill from 93.75
                 // on page 1 to the box's close on page 3)
-                if (mt.mps.uaFormCells && cd is not null) ReadMetricTableClassChrome(mt, cd);
+                // (...and so does any styled-flow grid's class)
+                if ((mt.mps.uaFormCells || mt.stdSerif) && cd is not null) ReadMetricTableClassChrome(mt, cd);
                 if (mt.css.TryGetValue("table." + c, out var lcd)
                     && lcd.TryGetValue("table-layout", out var tlv)
                     && tlv.Contains("fixed", StringComparison.OrdinalIgnoreCase))
@@ -213,6 +281,7 @@ internal static partial class HtmlToPdfConverter
         // …and a sheet rule on the cells outranks that presentational attribute.
         var sheetPad = SheetCellPaddingPt(mt.css);
         if (sheetPad >= 0) mt.p = sheetPad;
+        mt.mps.cellPadFromSheet = mt.stdSerif && sheetPad > 0 && !CellsStateInlineHeights(mt.tableHtml);
         // (…a td rule alone pads the td cells, not the th cells: the table keeps the UA padding
         // and each td carries the difference as its own extra - measured on the lab report:
         // `table.list td { padding: 5px }` heads seat 104.8 = 103.5 + the rule + 0.75, the data
@@ -222,10 +291,16 @@ internal static partial class HtmlToPdfConverter
         {
             mt.p = UaCellPaddingPt;
             mt.mps.tdPadExtraPt = sheetPad - UaCellPaddingPt;
+            mt.mps.cellPadFromSheet = false;
         }
     }
 
     /// <summary>The sheet pads the td cells and says nothing of the th cells.</summary>
+    /// <summary>Some cell of the grid states its height in its own style: such a grid's rows are bands paced with the
+    /// cells' class paddings whole (the calibrated e-mail cards).</summary>
+    private static bool CellsStateInlineHeights(string tableHtml)
+        => SafeRegex.IsMatch(tableHtml, @"<t[dh]\b[^>]*\bstyle\s*=\s*(?:""[^""]*|'[^']*)(?<![-\w])height\s*:", RegexOptions.IgnoreCase);
+
     private static bool SheetTdPaddingAlone(IReadOnlyDictionary<string, Dictionary<string, string>> css)
         => css.TryGetValue("td", out var td) && td.ContainsKey("padding")
             && !(css.TryGetValue("th", out var th) && th.ContainsKey("padding"));

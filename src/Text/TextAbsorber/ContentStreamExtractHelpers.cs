@@ -52,6 +52,10 @@ public sealed partial class TextAbsorber
            && dc != xs.actualText![0]
            && char.ToUpperInvariant(dc) == char.ToUpperInvariant(xs.actualText[0]);
 
+    /// <summary>How far (in em) a fake-bold re-draw lies from the draw it thickens: a stroke offset, well under the
+    /// narrowest glyph's advance.</summary>
+    private const double FakeBoldShiftEm = 0.1;
+
     private bool ReplaceOccludedPrevRun(ExtractState xs, string runText, double startPageX, double pageWidth, double baselineY)
     {
         var effFs = Math.Abs(_currentLineEffFs) > 0.001 ? Math.Abs(_currentLineEffFs) : xs.fontSize;
@@ -67,7 +71,11 @@ public sealed partial class TextAbsorber
             var area = (xs.dedupPrevUrx - xs.dedupPrevLlx) * (xs.dedupPrevUry - xs.dedupPrevLly);
             var ix = Math.Min(urx, xs.dedupPrevUrx) - Math.Max(llx, xs.dedupPrevLlx);
             var iy = Math.Min(ury, xs.dedupPrevUry) - Math.Max(lly, xs.dedupPrevLly);
-            if (area > 0.01 && ix > 0 && iy > 0 && ix * iy > area * 0.55)
+            // A fake-bold stack draws the same text again a hair off where it was drawn; the same text drawn a glyph
+            // or more further on is text of its own (a repeated letter whose declared box is wider than its pitch,
+            // a run repeated two glyphs on), however much the boxes overlap.
+            var shift = Math.Abs(llx - xs.dedupPrevLlx);
+            if (area > 0.01 && ix > 0 && iy > 0 && ix * iy > area * 0.55 && shift <= FakeBoldShiftEm * effFs)
             {
                 // The victim must still be the output's tail (at most trailing
                 // spaces after it) — a line break or other run in between

@@ -56,7 +56,10 @@ public sealed partial class GdiPlusPageRenderer
                 if (state.SoftMask is null || axMask is not null)
                     DrawAxialShading(ax, state, fillRegion: true, bareSh: true, softMask: axMask);
             }
-            else if (shading is RadialShading ra) DrawRadialShading(ra, state);
+            // A radial shading composites through the soft mask in force the same way; a mask that does not
+            // resolve leaves it painted as before.
+            else if (shading is RadialShading ra)
+                DrawRadialShading(ra, state, state.SoftMask is { } raSm ? GetSoftMaskAlpha(raSm) : null);
             // Mesh shadings (Types 4-7): tessellate the triangle/patch geometry and flat-fill
             // each cell with its interpolated colour. The bare `sh` paints the current clip,
             // so an active soft mask is left to compose elsewhere rather than painted opaque.
@@ -189,7 +192,7 @@ public sealed partial class GdiPlusPageRenderer
             else { if (t1 < 1f - 2e-3f) Add(t1 + 1e-3f, clear); Add(1f, clear); }
             brush.InterpolationColors = new ColorBlend(bcol.Count) { Colors = bcol.ToArray(), Positions = bpos.ToArray() };
             if (softMask is not null)
-                MaskedBrushFill(brush, bounds, world, softMask, state.FillAlpha);
+                MaskedPaint(sg => sg.FillRectangle(brush, bounds), bounds, world, softMask, state.FillAlpha);
             else if (subtractive)
                 MultiplyBrushFill(brush, bounds, world);
             else
@@ -201,7 +204,7 @@ public sealed partial class GdiPlusPageRenderer
 
     /// <summary>Fill the current clip with <paramref name="brush"/> through an overprint-style
     /// Multiply (out = dst·src/255) rather than an opaque paint, so a subtractive `sh` overlay
-    /// tints the content beneath instead of knocking it out. Mirrors <see cref="BlitImageMultiply"/>
+    /// tints the content beneath instead of knocking it out. Mirrors <see cref="BlitImageBlended"/>
     /// but for a brush fill; <paramref name="boundsWorld"/> is in the current (world) space and
     /// <paramref name="world"/> is the active device transform.</summary>
     private void MultiplyBrushFill(System.Drawing.Brush brush, RectangleF boundsWorld, GdiMatrix world)
@@ -276,12 +279,13 @@ public sealed partial class GdiPlusPageRenderer
         }
     }
 
-    /// <summary>Fill the current clip with <paramref name="brush"/> composited per pixel
-    /// through an ExtGState soft mask (PDF 32000 §11.6.5.4): a = coverage · /ca · mask.
-    /// The scratch paint mirrors <see cref="MultiplyBrushFill"/> (same transform/clip, so
-    /// coverage matches a native fill); the Normal "over" loop mirrors
-    /// <see cref="FillPathBlended"/> with the source colour read per pixel.</summary>
-    private void MaskedBrushFill(System.Drawing.Brush brush, RectangleF boundsWorld, GdiMatrix world,
+    /// <summary>Composite what <paramref name="paint"/> draws, inside the current clip and
+    /// <paramref name="boundsWorld"/>, per pixel through an ExtGState soft mask (PDF 32000 §11.6.5.4):
+    /// a = coverage · /ca · mask. The paint lands on a scratch layer with the page's transform and clip
+    /// (as <see cref="MultiplyBrushFill"/> paints, so coverage matches a native fill) and is composited
+    /// once, whatever it overlaps of itself; the Normal "over" loop mirrors <see cref="FillPathBlended"/>
+    /// with the source colour read per pixel.</summary>
+    private void MaskedPaint(Action<Graphics> paint, RectangleF boundsWorld, GdiMatrix world,
         byte[] softMask, double ca)
     {
         if (ca <= 0.0 || DeferToPageImage()) return;
@@ -306,7 +310,7 @@ public sealed partial class GdiPlusPageRenderer
             sg.PixelOffsetMode = PagePom;
             sg.Transform = world;
             sg.Clip = _g.Clip;
-            sg.FillRectangle(brush, boundsWorld);
+            paint(sg);
         }
 
         _g.Flush();
@@ -351,9 +355,10 @@ public sealed partial class GdiPlusPageRenderer
         }
     }
 
-    private void DrawRadialShading(RadialShading ra, GraphicsState state)
+    private void DrawRadialShading(RadialShading ra, GraphicsState state, byte[]? softMask = null)
     {
-        var alpha = (byte)Clamp255(state.FillAlpha);
+        // Under a soft mask /ca is applied per pixel in the composite: the stops stay opaque.
+        var alpha = softMask is null ? (byte)Clamp255(state.FillAlpha) : (byte)255;
         var colors = SampleShading(ra.Function, ra.Domain, ra.ColorSpaceName, alpha, ra.TintTransform, ra.AltSpaceName);
         if (colors is null) return;
 
@@ -376,15 +381,9 @@ public sealed partial class GdiPlusPageRenderer
             // §8.7.4.5.4; SVG-derived gradients rely on it). Without the pad the
             // region outside r is left unpainted — a "white ring" artifact.
             var extendOuter = ra.Extend is { Length: >= 2 } && (outerIsOne ? ra.Extend[1] : ra.Extend[0]);
-            if (extendOuter)
-            {
-                var bounds = _g.ClipBounds;
-                if (bounds.Width > 0 && bounds.Height > 0 && bounds.Width < 100000 && bounds.Height < 100000)
-                {
-                    using var pad = new SolidBrush(edgeColor);
-                    _g.FillRectangle(pad, bounds);
-                }
-            }
+            var bounds = _g.ClipBounds;
+            var padBounds = extendOuter && bounds.Width > 0 && bounds.Height > 0 && bounds.Width < 100000 && bounds.Height < 100000;
+            using var pad = new SolidBrush(edgeColor);
 
             using var ellipse = new GraphicsPath();
             ellipse.AddEllipse((float)(cx - rr), (float)(cy - rr), (float)(2 * rr), (float)(2 * rr));
@@ -417,7 +416,19 @@ public sealed partial class GdiPlusPageRenderer
                 }
                 brush.InterpolationColors = blend;
             }
-            _g.FillPath(brush, ellipse);
+            void Paint(Graphics g)
+            {
+                if (padBounds) g.FillRectangle(pad, bounds);
+                g.FillPath(brush, ellipse);
+            }
+            if (softMask is null) Paint(_g);
+            else if (!DeferToPageImage())
+            {
+                // The masked paint covers the clip when the edge colour pads it, else the ellipse.
+                var paintBounds = padBounds ? bounds : RectangleF.Intersect(bounds, ellipse.GetBounds());
+                if (paintBounds.Width > 0 && paintBounds.Height > 0)
+                    MaskedPaint(Paint, paintBounds, world, softMask, state.FillAlpha);
+            }
         }
         catch { /* degenerate radial */ }
         finally { _g.Transform = saved; }

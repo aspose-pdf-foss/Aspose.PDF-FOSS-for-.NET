@@ -410,13 +410,21 @@ public sealed partial class Document
                 }
                 // Recolour (Mask) mode never rasterises: transparent text keeps
                 // the legacy Mask behaviour (neutralised opaque, as always).
+                else if (tp.flatten)
+                {
+                    if (HideFlattenedText(tp)) replacement = $"{token} {tp.textRender} Tr";
+                }
                 else if (TransparentText(tp) && tp.fontSize > 0 && !recolor)
                 {
                     regions.Add(TextRunRegion(tp));
                 }
                 break;
             case "Do":
-                ScanXObjectOperator(tp, resources, regions, formRewrites, visited, fillScale, strokeScale, recolor, token);
+                if (tp.flatten) replacement = FlattenXObjectOperator(tp, resources, regions, formRewrites, visited, fillScale, strokeScale);
+                else ScanXObjectOperator(tp, resources, regions, formRewrites, visited, fillScale, strokeScale, recolor, token);
+                break;
+            case "sh" when tp.flatten && Transparent(tp):
+                replacement = DropFlattenedOperator(tp);
                 break;
         }
         tp.nums.Clear();

@@ -101,7 +101,7 @@ internal static class TrueTypeFaceBuilder
     }
 
     // An hmtx table giving each listed character's glyph its own advance and every other glyph 500 units.
-    private static byte[] Advances(IReadOnlyDictionary<char, int> advances)
+    internal static byte[] Advances(IReadOnlyDictionary<char, int> advances)
     {
         var hmtx = new byte[GlyphCount * 4];
         for (var glyph = 0; glyph < GlyphCount; glyph++)
@@ -125,6 +125,40 @@ internal static class TrueTypeFaceBuilder
         Put16(tables["head"], MacStyleOffset, macStyle);
         if (fsSelection is { } selection) Put16(tables["OS/2"], FsSelectionOffset, selection);
         else tables.Remove("OS/2");
+        return PdfBuilder.AssembleTrueTypeFont(tables);
+    }
+
+    /// <summary>The minimal face with each listed character's glyph advancing by its own width (the others by
+    /// 500 units), and a (3,1) format 4 table that maps the printable ASCII characters and, past them, each
+    /// character of <paramref name="wide"/> to the glyph of the ASCII character it is paired with.</summary>
+    internal static byte[] WithWideCharacters(IReadOnlyDictionary<char, int> advances, IReadOnlyDictionary<char, char> wide)
+    {
+        var tables = Tables(PdfBuilder.BuildMinimalTrueTypeFont());
+        tables["hmtx"] = Advances(advances);
+
+        // Segments in code order: the ASCII run, one per wide character, then the closing 0xFFFF one.
+        var segments = new List<(int Start, int End, int Delta)> { (FirstChar, LastChar, 1 - FirstChar) };
+        foreach (var pair in wide.OrderBy(p => p.Key))
+            segments.Add((pair.Key, pair.Key, pair.Value - FirstChar + 1 - pair.Key));
+        segments.Add((0xFFFF, 0xFFFF, 1));
+        var count = segments.Count;
+        var length = 16 + 8 * count;
+        var cmap = new byte[4 + 8 + length];
+        Put16(cmap, 2, 1);
+        Put16(cmap, 4, WindowsPlatform);
+        Put16(cmap, 6, UnicodeBmpEncoding);
+        Put32(cmap, 8, 12);
+        var table = 12;
+        Put16(cmap, table, 4);
+        Put16(cmap, table + 2, length);
+        Put16(cmap, table + 6, 2 * count);
+        for (var i = 0; i < count; i++)
+        {
+            Put16(cmap, table + 14 + 2 * i, segments[i].End);
+            Put16(cmap, table + 16 + 2 * count + 2 * i, segments[i].Start);
+            Put16(cmap, table + 16 + 4 * count + 2 * i, segments[i].Delta & 0xFFFF);
+        }
+        tables["cmap"] = cmap;
         return PdfBuilder.AssembleTrueTypeFont(tables);
     }
 
@@ -154,7 +188,7 @@ internal static class TrueTypeFaceBuilder
         return result;
     }
 
-    private static Dictionary<string, byte[]> Tables(byte[] face)
+    internal static Dictionary<string, byte[]> Tables(byte[] face)
     {
         var tables = new Dictionary<string, byte[]>();
         var count = Get16(face, 4);

@@ -51,7 +51,10 @@ public sealed partial class SoftwarePageRenderer
         var pen = PenMap.For(state.Ctm, dp.ctx.Scale);
         var devWidth = state.LineWidth * pen.MaxStretch;
         if (!Compat.IsFinite(devWidth)) return true;
-        if (devWidth < OutlineStrokeMinimumPx) return false;
+        // A pattern stroke colour paints the region the pen covers with the pattern, so even
+        // a hairline is outlined: the per-segment emitter knows a solid colour only.
+        var strokePattern = state.StrokePatternName;
+        if (devWidth < OutlineStrokeMinimumPx && strokePattern is null) return false;
         if (devWidth > Math.Max(AbsurdPenFloorPx, Math.Max(dp.ctx.PixelW, dp.ctx.PixelH) * AbsurdPenPageSpans))
             return true;
 
@@ -74,6 +77,12 @@ public sealed partial class SoftwarePageRenderer
             foreach (var p in run.Points) penRun.Add(pen.ToPen(p));
             foreach (var polygon in StrokeRunOutline(penRun, stroke))
                 AddPenPolygon(et, polygon, pen);
+        }
+
+        if (strokePattern is not null && dp.ctx.Patterns?.Get(strokePattern) is not null)
+        {
+            FillWithPattern(dp.ctx, et, false, strokePattern, state);
+            return true;
         }
 
         var a = (byte)Math.Round(Compat.Clamp(state.StrokeAlpha, 0, 1) * 255);

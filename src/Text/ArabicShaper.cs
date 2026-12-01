@@ -64,6 +64,13 @@ internal static class ArabicShaper
         ['و'] = new(Joining.Right, 'ﻭ', 'ﻮ', 'ﻭ', 'ﻮ'), // waw
         ['ى'] = new(Joining.Dual,  'ﻯ', 'ﻰ', 'ﯨ', 'ﯩ'), // alef maksura
         ['ي'] = new(Joining.Dual,  'ﻱ', 'ﻲ', 'ﻳ', 'ﻴ'), // yeh
+        // The letters Persian and Urdu add; their shapes stand in Arabic Presentation Forms-A.
+        ['\u067E'] = new(Joining.Dual,  '\uFB56', '\uFB57', '\uFB58', '\uFB59'), // peh
+        ['\u0686'] = new(Joining.Dual,  '\uFB7A', '\uFB7B', '\uFB7C', '\uFB7D'), // tcheh
+        ['\u0698'] = new(Joining.Right, '\uFB8A', '\uFB8B', '\uFB8A', '\uFB8B'), // jeh
+        ['\u06A9'] = new(Joining.Dual,  '\uFB8E', '\uFB8F', '\uFB90', '\uFB91'), // keheh
+        ['\u06AF'] = new(Joining.Dual,  '\uFB92', '\uFB93', '\uFB94', '\uFB95'), // gaf
+        ['\u06CC'] = new(Joining.Dual,  '\uFBFC', '\uFBFD', '\uFBFE', '\uFBFF'), // farsi yeh
     };
 
     // Lam (0644) + Alef variant → ligature [isolated, final].

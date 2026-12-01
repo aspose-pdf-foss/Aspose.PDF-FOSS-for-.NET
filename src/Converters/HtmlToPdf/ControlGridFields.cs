@@ -29,6 +29,9 @@ internal sealed class GridFieldCapture
     public StringBuilder Text = new();
     public string? Chosen;
     public bool OptionSelected;
+    // An <option> has opened and not closed: its text, even none, is an entry (an empty and a
+    // whitespace-only option alike: a browser lists them as blank entries).
+    public bool OptionOpen;
 }
 
 internal static partial class HtmlToPdfConverter
@@ -226,6 +229,7 @@ internal static partial class HtmlToPdfConverter
     {
         if (ps.fieldCapture is not { Spec.Options: not null } cap || tok.IsClose) return;
         FlushGridOption(cap);
+        cap.OptionOpen = true;
         cap.OptionSelected = tok.Attributes?.ContainsKey("selected") == true;
     }
 
@@ -233,10 +237,11 @@ internal static partial class HtmlToPdfConverter
     {
         var text = CollapseWs(cap.Text.ToString()).Trim();
         cap.Text.Clear();
-        if (text.Length == 0 && !cap.OptionSelected) return;
+        if (!cap.OptionOpen) return;
         cap.Spec.Options!.Add(text);
         if (cap.OptionSelected && cap.Chosen is null) cap.Chosen = text;
         cap.OptionSelected = false;
+        cap.OptionOpen = false;
     }
 
     /// <summary>Text inside a captured control: kept for the control, never flowed into the cell.</summary>

@@ -101,6 +101,45 @@ internal sealed partial class PsInterpreter
         }
     }
 
+    /// <summary>Run what an executed string or file holds, inside the object that executed it: its
+    /// own scanner from its own start (the program file's position is not its position), and an
+    /// error raised in it goes to whatever encloses the execution - a <c>stopped</c> around it -
+    /// instead of ending the program here.</summary>
+    private void ExecuteNested(byte[] text)
+    {
+        var scanner = new PsScanner(text) { ImmediateResolver = ResolveImmediate };
+        while (scanner.TryRead(out var value)) ExecuteObject(value);
+    }
+
+    /// <summary>Run decrypted <c>eexec</c> text as the current file (PLRM 3.0 §5.6 / Type 1 Font Format §7.2): a
+    /// font program reads its charstrings from <c>currentfile</c>, and ends with <c>currentfile closefile</c>, which
+    /// closes this file and returns to the one that ran <c>eexec</c>.</summary>
+    public void ExecuteEncrypted(byte[] plain)
+    {
+        var file = new PsFile(plain);
+        var outer = CurrentFile;
+        CurrentFile = file;
+        // eexec pushes systemdict, so the section runs with the standard operators, and leaves it pushed: the clear
+        // text after a font program pops it with its own `end` ("cleartomark end"), and an `end` that met the
+        // caller's dictionary instead would pop a driver's procset out from under the page.
+        _dictStack.Add(SystemDict);
+        try
+        {
+            var scanner = new PsScanner(plain) { ImmediateResolver = ResolveImmediate };
+            while (!file.Closed)
+            {
+                scanner.Position = Math.Max(scanner.Position, file.Position);
+                if (!scanner.TryRead(out var value)) return;
+                file.Position = scanner.Position;
+                ExecuteObject(value);
+            }
+        }
+        finally
+        {
+            CurrentFile = outer;
+        }
+    }
+
     /// <summary>Execute one object, reporting false when the program asked to stop.</summary>
     private bool Step(PsValue value)
     {
@@ -159,7 +198,13 @@ internal sealed partial class PsInterpreter
                 Push(value);
                 return;
             case PsType.String:
-                Execute(new PsScanner(value.AsString!.ToArray()));
+                ExecuteNested(value.AsString!.ToArray());
+                return;
+            case PsType.File when value.AsFile is { IsReadable: true } file:
+                // An executable file runs what it holds, as a string does: prologs build one out of
+                // a string with a filter (`(...) 0 () /SubFileDecode filter cvx exec`) to run a
+                // fragment under `stopped`. Pushed back, the next operator met a file.
+                ExecuteNested(file.Read(file.Available));
                 return;
             default:
                 Push(value);
@@ -183,7 +228,7 @@ internal sealed partial class PsInterpreter
     /// <summary>Look a name up and execute what it is bound to.</summary>
     private void ExecuteName(PsValue name)
     {
-        if (!TryResolve(name, out var bound)) throw new PsErrorException("undefined");
+        if (!TryResolve(name, out var bound)) throw new PsErrorException("undefined", name.Text ?? string.Empty);
         if (bound.Type == PsType.Array && bound.IsExecutable) ExecuteProcedure(bound.AsArray);
         else ExecuteObject(bound);
     }
@@ -255,6 +300,13 @@ internal sealed class PsErrorException : Exception
 {
     /// <summary>Raise a PostScript error.</summary>
     public PsErrorException(string errorName) : base(errorName)
+    {
+        ErrorName = errorName;
+    }
+
+    /// <summary>Raise a PostScript error naming what caused it (the name an <c>undefined</c>
+    /// error could not find), for the reader of the exception; the language sees the error name.</summary>
+    public PsErrorException(string errorName, string detail) : base(errorName + ": " + detail)
     {
         ErrorName = errorName;
     }

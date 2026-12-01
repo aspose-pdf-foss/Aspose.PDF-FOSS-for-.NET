@@ -71,7 +71,7 @@ public partial class TextFragment
                 // the stand-in's descent under its baseline.
                 frag.TextState.EmitStandard14Descriptor = true;
             }
-            frag.Position = new Position(rp.leftX, by);
+            frag.SetPositionModel(new Position(rp.leftX, by));
             rp.tb.AppendText(frag);
             double lw;
             if (rp.reflowMeasure is not null) lw = rp.reflowMeasure(rp.wrapped[i], rp.domSize);
@@ -104,7 +104,7 @@ public partial class TextFragment
                 if (!string.IsNullOrEmpty(rp.domName)) seg.TextState.FontName = rp.domName;
                 seg.TextState.Font = rp.domFont;
                 seg.Owner = this;
-                seg.Position = new Position(rp.leftX, ln.baseline);
+                seg.SetPositionModel(new Position(rp.leftX, ln.baseline));
                 // Each line gets its own page box — the same 1.1 em band as the block, around
                 // THIS line's baseline. Without it a rebuilt segment measures itself at the
                 // origin, and a caller decorating per segment (an underline per line) stacks

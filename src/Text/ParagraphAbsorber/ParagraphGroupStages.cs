@@ -53,9 +53,23 @@ public sealed partial class ParagraphAbsorber
 
         gp.tMark = gp.capital && capIdx > 0 && !gp.currBullet && LeadsWithMark(gp.text, capIdx);
 
+        // T-gap: after a short line, a line standing at least 1.3 times the paragraph's own line pitch below it
+        // opens a paragraph whatever it leads with (a TeX paragraph opening with a backslash command, set
+        // with extra space above it). Needs a pitch: the paragraph has at least two lines.
+        var tGap = false;
+        if (gp.prevShort && gp.currentLines.Count >= 2)
+        {
+            var pitches = new List<double>();
+            for (var li = 1; li < gp.currentLines.Count; li++)
+                pitches.Add(gp.currentLines[li - 1].MidY - gp.currentLines[li].MidY);
+            pitches.Sort();
+            var pitch = pitches[pitches.Count / 2];
+            tGap = pitch > 0 && gp.prev.MidY - gp.curr.MidY >= ParagraphGapPitches * pitch;
+        }
+
         if (GridDebug)
             Console.Error.WriteLine($"[para] minX={gp.curr.MinX:F1} paraLeft={gp.paraLeft:F1} f={gp.f:F1} cap={gp.capital} scat={gp.leftScatter:F0} supp={gp.suppressIndent} tI={gp.tIndent} tN={gp.tNumeric} tS={tSpace} tO={gp.tOutdent} tF={gp.tFont} tB={gp.tBullet} tM={gp.tMark} tSh={gp.tShift} '{gp.text[..Math.Min(24, gp.text.Length)]}'");
-        if (gp.tIndent || gp.tNumeric || tSpace || gp.tOutdent || gp.tFont || gp.tBullet || gp.tMark || gp.tShift)
+        if (gp.tIndent || gp.tNumeric || tSpace || gp.tOutdent || gp.tFont || gp.tBullet || gp.tMark || gp.tShift || tGap)
         {
             gp.paragraphs.Add(BuildParagraph(gp.currentLines));
             gp.currentLines = [gp.curr];

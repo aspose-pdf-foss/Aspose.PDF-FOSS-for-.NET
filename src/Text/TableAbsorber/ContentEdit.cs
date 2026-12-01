@@ -6,7 +6,15 @@ namespace Aspose.Pdf.Text;
 
 public sealed partial class TableAbsorber
 {
-    internal static void RemoveTableContent(Page page, Rectangle tableRect, bool wholeBlocksOnly = false, bool textOnly = false, bool decorationOnly = false)
+    /// <summary>How far outside a swept band, in points, text and rules still count as touching it.</summary>
+    internal const double SweepReach = 10.0;
+
+    /// <summary>How far outside a table's rectangle, in points, its own borders may stand: a
+    /// caption or a note set close to the table is no part of it.</summary>
+    internal const double TableEdgeReach = 1.0;
+
+    internal static void RemoveTableContent(Page page, Rectangle tableRect, bool wholeBlocksOnly = false, bool textOnly = false, bool decorationOnly = false,
+        double reach = SweepReach)
     {
         var reader = page.Reader;
         var contentStreams = GetContentStreams(page.Dict, reader);
@@ -18,8 +26,42 @@ public sealed partial class TableAbsorber
             combined.Write(cs);
         }
         var allBytes = combined.ToArray();
-        var filtered = FilterContentStream(allBytes, tableRect, page, wholeBlocksOnly, textOnly, decorationOnly);
+        var filtered = FilterContentStream(allBytes, tableRect, page, wholeBlocksOnly, textOnly, decorationOnly, reach);
         page.SetContentStream(filtered);
+    }
+
+    /// <summary>How many forms deep a removal follows the forms a stream draws.</summary>
+    private const int MaxFormDepth = 4;
+
+    /// <summary>A form the stream draws (<c>Do</c>) may hold the table, or part of it: its own
+    /// content is filtered the same way, under the matrix the form is drawn with, and
+    /// written back to the form when anything in it fell inside the rectangle. An image,
+    /// or a name the resources do not hold, is left as it is.</summary>
+    private static void FilterDrawnForm(ContentFilterState cf)
+    {
+        if (cf.formDepth >= MaxFormDepth || cf.xobjects is null) return;
+        if (cf.operands.Count == 0 || cf.operands[cf.operands.Count - 1] is not PdfName name) return;
+        if (cf.reader.Resolve(cf.xobjects.Get(name.Value)) is not PdfStream form || form.Dict.GetName("Subtype") != "Form") return;
+
+        var (a, b, c, d, e, f) = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        if (cf.reader.Resolve(form.Dict.Get("Matrix")) is PdfArray { Count: >= 6 } m)
+            (a, b, c, d, e, f) = (Num(m[0]), Num(m[1]), Num(m[2]), Num(m[3]), Num(m[4]), Num(m[5]));
+        var start = (a * cf.ctmA + b * cf.ctmC, a * cf.ctmB + b * cf.ctmD, c * cf.ctmA + d * cf.ctmC, c * cf.ctmB + d * cf.ctmD,
+            e * cf.ctmA + f * cf.ctmC + cf.ctmE, e * cf.ctmB + f * cf.ctmD + cf.ctmF);
+        var inner = new ContentFilterState
+        {
+            xobjects = cf.reader.ResolveDict(cf.reader.ResolveDict(form.Dict.Get("Resources"))?.Get("XObject")) ?? cf.xobjects,
+            reader = cf.reader, formDepth = cf.formDepth + 1,
+            tableRect = cf.tableRect, wholeBlocksOnly = cf.wholeBlocksOnly, textOnly = cf.textOnly, decorationOnly = cf.decorationOnly,
+            reach = cf.reach,
+        };
+        var content = cf.reader.DecodeStream(form);
+        var filtered = FilterContentStream(content, inner, start);
+        if (ReferenceEquals(filtered, content)) return;
+        form.Dict.Remove("Filter");
+        form.Dict.Remove("DecodeParms");
+        form.ReplaceData(filtered);
+        if (form.ObjectNumber > 0) cf.reader.OwnerDocument?.MarkDirty(form.ObjectNumber, form);
     }
 
     /// <summary>
@@ -28,10 +70,25 @@ public sealed partial class TableAbsorber
     /// text matrix so that path/text coordinates can be mapped to page space. Any path or BT…ET
     /// block whose transformed points lie inside the table rectangle is stripped out.
     /// </summary>
-    private static byte[] FilterContentStream(byte[] stream, Rectangle tableRect, Page page, bool wholeBlocksOnly, bool textOnly, bool decorationOnly)
+    private static byte[] FilterContentStream(byte[] stream, Rectangle tableRect, Page page, bool wholeBlocksOnly, bool textOnly, bool decorationOnly,
+        double reach)
     {
-        var (rA, rB, rC, rD, rE, rF) = PageRotationCtm(page);
-        var cf = new ContentFilterState();
+        var cf = new ContentFilterState
+        {
+            reader = page.Reader,
+            xobjects = page.Reader.ResolveDict(PdfPageStamp.ResolveEffectiveResources(page.Dict, page.Reader)?.Get("XObject")),
+            tableRect = tableRect, wholeBlocksOnly = wholeBlocksOnly, textOnly = textOnly, decorationOnly = decorationOnly,
+            reach = reach,
+        };
+        return FilterContentStream(stream, cf, PageRotationCtm(page));
+    }
+
+    /// <summary>The filter pass over one stream - the page's, or a form's it draws - that
+    /// starts under <paramref name="start"/>, the matrix its coordinates reach page space by.</summary>
+    private static byte[] FilterContentStream(byte[] stream, ContentFilterState cf,
+        (double a, double b, double c, double d, double e, double f) start)
+    {
+        var (rA, rB, rC, rD, rE, rF) = start;
         cf.lexer = new PdfLexer(stream);
         var result = new MemoryStream();
         cf.removals = new List<(int start, int end)>();
@@ -44,16 +101,13 @@ public sealed partial class TableAbsorber
         cf.textPoints = new List<(double x, double y)>();
         cf.tx = 0; cf.ty = 0; cf.txLine = 0; cf.tyLine = 0;
         cf.tmA = 1; cf.tmB = 0; cf.tmC = 0; cf.tmD = 1; cf.leading = 0;
-        cf.tableRect = tableRect;
-        cf.wholeBlocksOnly = wholeBlocksOnly;
-        cf.textOnly = textOnly;
-        cf.decorationOnly = decorationOnly;
 
         while (true)
         {
             var tokenStart = (int)cf.lexer.Position;
             var token = cf.lexer.NextToken();
             if (token.Kind == TokenKind.Eof) break;
+            if (token.Kind != TokenKind.Keyword && cf.operands.Count == 0) cf.operandStart = tokenStart;
 
             switch (token.Kind)
             {
@@ -76,7 +130,7 @@ public sealed partial class TableAbsorber
                     cf.operands.Add(ParseArray(cf.lexer));
                     break;
                 case TokenKind.Keyword:
-                    HandleFilterOperator(cf, token.StringValue!, tokenStart, (int)cf.lexer.Position);
+                    HandleFilterOperator(cf, token.StringValue!, cf.operands.Count > 0 ? cf.operandStart : tokenStart, (int)cf.lexer.Position);
                     cf.operands.Clear();
                     break;
                 default:
@@ -114,6 +168,10 @@ public sealed partial class TableAbsorber
 
             case "BI":
                 SkipInlineImage(cf.lexer);
+                break;
+
+            case "Do":
+                FilterDrawnForm(cf);
                 break;
         }
     }
@@ -178,7 +236,6 @@ public sealed partial class TableAbsorber
         return result.ToArray();
     }
 
-    /// <summary>Returns true if any point falls within the rectangle (with tolerance margin).</summary>
     /// <summary>True when EVERY point lies inside the rectangle — the test for a
     /// sweep that must not take neighbouring text drawn in the same BT…ET block
     /// with it.</summary>
@@ -189,9 +246,9 @@ public sealed partial class TableAbsorber
         return points.Count > 0;
     }
 
-    private static bool AnyPointInRect(List<(double x, double y)> points, Rectangle rect)
+    /// <summary>True when any point lies inside the rectangle or within <paramref name="margin"/> of it.</summary>
+    private static bool AnyPointInRect(List<(double x, double y)> points, Rectangle rect, double margin)
     {
-        const double margin = 10.0;
         foreach (var (x, y) in points)
         {
             if (x >= rect.LLX - margin && x <= rect.URX + margin &&

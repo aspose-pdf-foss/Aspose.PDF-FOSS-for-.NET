@@ -232,6 +232,30 @@ internal static partial class HtmlToPdfConverter
         EnsureFont(page, "Times-Italic", "F7");
     }
 
+    /// <summary>The Standard-14 entries EnsureFonts registered on every page that no page's content names are
+    /// dropped (a page lists only the faces it draws with). The pages share one font
+    /// dictionary, so a name counts as used when any page names it.</summary>
+    private static Document PruneUnusedStandardFonts(Document doc)
+    {
+        var used = new HashSet<string>();
+        var fontDicts = new List<(Core.PdfDictionary Fonts, Page Page)>();
+        foreach (var page in doc.Pages)
+        {
+            foreach (Match m in SafeRegex.Matches(Compat.Latin1.GetString(page.GetDecodedContentBytes()), @"/(F[1-7])(?![\w.])"))
+                used.Add(m.Groups[1].Value);
+            if (page.Dict.Get("Resources") is Core.PdfDictionary res && res.Get("Font") is Core.PdfDictionary fonts
+                && !fontDicts.Exists(d => ReferenceEquals(d.Fonts, fonts)))
+                fontDicts.Add((fonts, page));
+        }
+        foreach (var (fonts, page) in fontDicts)
+            foreach (var name in new[] { "F1", "F2", "F3", "F4", "F5", "F6", "F7" })
+                if (!used.Contains(name) && fonts.Get(name) is { } entry
+                    && (entry as Core.PdfDictionary ?? page.Reader.ResolveDict(entry)) is { } fontDict
+                    && fontDict.GetName("Subtype") == "Type1" && fontDict.Get("FontDescriptor") is null)
+                    fonts.Remove(name);
+        return doc;
+    }
+
     private static void EnsureFont(Page page, string baseFontName, string resName)
     {
         var resources = page.Dict.Get("Resources") as Core.PdfDictionary;

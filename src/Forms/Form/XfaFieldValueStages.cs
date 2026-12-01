@@ -60,8 +60,10 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
 
             var dataPathParts = AncestorDataPath(templateDoc, parts, out var scopeStart, out var scopeEnd);
             // Under a subform bound by an explicit reference the template says where the data is: when
-            // nothing is there, a same-named leaf elsewhere in the data must not stand in for it.
-            var scoped = scopeEnd > 0;
+            // nothing is there, a same-named leaf elsewhere in the data must not stand in for it. The same
+            // for a reference naming an instance by number ("borrower[1].borrowerFullName"): when the data
+            // holds fewer instances the field has no data - the first instance's value is not its.
+            var scoped = scopeEnd > 0 || NamesLaterInstance(bindRef);
             if (scoped && xv.leafFallback) xv.result = null;
 
             // Append the resolved field name (from bind ref or original field name)
@@ -102,6 +104,10 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
 
         return xv.result;
     }
+
+    /// <summary>Whether a bind reference names an instance after the first by number (a segment indexed [1] or more).</summary>
+    private static bool NamesLaterInstance(string? bindRef) =>
+        bindRef is { Length: > 0 } && SafeRegex.IsMatch(bindRef, @"\[[1-9][0-9]*\]");
 
     /// <summary>The value the saved form packet records under a field's own path: a viewer keeps a choice
     /// made in a field that binds no data node there. Null when the packet holds no such value.</summary>

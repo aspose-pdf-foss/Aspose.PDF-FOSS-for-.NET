@@ -46,13 +46,17 @@ public sealed partial class TextFragmentAbsorber
             // (the common one) maps one character per glyph exactly from the run
             // start; PopulateCharacters bounds the range to the run text length.
             PopulateCharacters(frag.Segments[1], run, 0, bf.clipText.Length - 1);
+            // From here on a change to the segment's state is a change to the run on the
+            // page, as it is for the segments of a fragment read off several runs.
+            frag.Segments[1].TextState.OwnerSegment = frag.Segments[1];
         }
         if (bf.capturedUl is { } ulr)
-            frag.MarkCapturedUnderlineSource(ulr.RawX, ulr.RawY, ulr.RawW, ulr.RawH);
+            frag.MarkCapturedUnderlineSource(ulr.RawX, ulr.RawY, ulr.RawW, ulr.RawH, PageBox(ulr));
         if (bf.capturedBg is { } bgr)
-            frag.MarkCapturedBackgroundSource(bgr.RawX, bgr.RawY, bgr.RawW, bgr.RawH, bgr.FillColor);
+            frag.MarkCapturedBackgroundSource(bgr.RawX, bgr.RawY, bgr.RawW, bgr.RawH, PageBox(bgr), bgr.FillColor);
+        frag.DrawnOverFill = bf.overFill;
         if (bf.capturedSo is { } sor)
-            frag.MarkCapturedStrikeOutSource(sor.RawX, sor.RawY, sor.RawW, sor.RawH);
+            frag.MarkCapturedStrikeOutSource(sor.RawX, sor.RawY, sor.RawW, sor.RawH, PageBox(sor));
         _fragments.Add(frag);
     }
 
@@ -136,6 +140,7 @@ public sealed partial class TextFragmentAbsorber
                 var bg = bf.fillIndex.FindTopMatch(bf.py - FillRectIndex.Margin, bf.py + FillRectIndex.Margin,
                     fr => bf.px >= fr.Llx && bf.px <= fr.Urx && bf.py >= fr.Lly && bf.py <= fr.Ury);
                 if (bg is { } bgHit) bf.textState.SetCapturedBackgroundColor(bgHit.FillColor);
+                bf.overFill = bg is not null;
             }
             if (wantUnderline)
             {
@@ -176,10 +181,14 @@ public sealed partial class TextFragmentAbsorber
             var cEndX = bf.clipX + run.TmA * bf.clipWidth + run.TmC * bf.ascentHeight;
             var cEndY = bf.clipY + run.TmB * bf.clipWidth + run.TmD * bf.ascentHeight;
             var (crx2, cry2) = ApplyCtm(cEndX, cEndY, run.Ctm);
-            bf.llx = Math.Min(crx1, crx2);
-            bf.lly = Math.Min(cry1, cry2);
-            bf.urx = Math.Max(crx1, crx2);
-            bf.ury = Math.Max(cry1, cry2);
+            // The other two corners: a turned run's box encloses all four.
+            var (crx3, cry3) = ApplyCtm(bf.clipX + run.TmA * bf.clipWidth + run.TmC * bf.descentOffset,
+                bf.clipY + run.TmB * bf.clipWidth + run.TmD * bf.descentOffset, run.Ctm);
+            var (crx4, cry4) = ApplyCtm(bf.clipX + run.TmC * bf.ascentHeight, bf.clipY + run.TmD * bf.ascentHeight, run.Ctm);
+            bf.llx = Math.Min(Math.Min(crx1, crx2), Math.Min(crx3, crx4));
+            bf.lly = Math.Min(Math.Min(cry1, cry2), Math.Min(cry3, cry4));
+            bf.urx = Math.Max(Math.Max(crx1, crx2), Math.Max(crx3, crx4));
+            bf.ury = Math.Max(Math.Max(cry1, cry2), Math.Max(cry3, cry4));
             bf.rect = new Rectangle(bf.llx, bf.lly, bf.urx, bf.ury);
             bf.px = crx1;
             bf.py = cry1;

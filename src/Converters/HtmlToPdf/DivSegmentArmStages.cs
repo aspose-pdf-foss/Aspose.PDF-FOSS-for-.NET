@@ -83,6 +83,7 @@ internal static partial class HtmlToPdfConverter
                 PadSidePt = padL + padR > 0 ? padL + padR : 2 * padAll,
                 MarginBottomPt = StyleLenPt(style, "margin-bottom"),
                 BorderGray = BorderGrayOf(style),
+                BorderColor = BorderColorOf(style),
                 // A box that states its own width and height IN ITS OWN STYLE is drawn at
                 // that size: the declaration is content-box, so the border rides outside
                 // it. Print-grid mode folds class rules into this style, and a grid skin's

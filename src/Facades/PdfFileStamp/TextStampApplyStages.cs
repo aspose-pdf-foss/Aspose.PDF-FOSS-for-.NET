@@ -9,7 +9,7 @@ public sealed partial class PdfFileStamp
     // The stamp's drawing operators in local coordinates, first baseline at the
     // origin: an optional background box, the fill/stroke colour + render mode,
     // then one Tj per line. Shared by both the Form-XObject and inline paths.
-    private static string DrawOps(TextStampApplyState ta, string fontRes)
+    private static string DrawOps(TextStampApplyState ta)
     {
         var b = new StringBuilder();
         // A fully transparent background colour asks for no box at all.
@@ -28,11 +28,11 @@ public sealed partial class PdfFileStamp
             b.Append($"{NormColor(sc.R)} {NormColor(sc.G)} {NormColor(sc.B)} RG\n");
         if (ta.ts is not null && (int)ta.ts.RenderingMode != 0)
             b.Append($"{(int)ta.ts.RenderingMode} Tr\n");
-        b.Append($"BT /{fontRes} {Format(ta.text.FontSize)} Tf 0 0 Td ");
+        b.Append($"BT /{ta.fontRes} {Format(ta.text.FontSize)} Tf 0 0 Td ");
         for (int i = 0; i < ta.lines.Count; i++)
         {
             if (i > 0) b.Append($"0 {Format(-ta.fontSize)} Td ");
-            b.Append($"({EscapePdfString(ta.lines[i])}) Tj ");
+            b.Append($"{ta.shown[i]} Tj ");
         }
         b.Append("ET\n");
         return b.ToString();
@@ -63,7 +63,7 @@ public sealed partial class PdfFileStamp
         var fg = ta.ts?.ForegroundColor ?? ta.text.ForegroundColor;
         var fb = new StringBuilder();
         fb.Append("q\n0 0 0 0 re\n0 0 0 rg\n0 0 0 RG\nf*\nq\n");
-        fb.Append($"BT\n/F0 {Format(ta.fontSize)} Tf\n");
+        fb.Append($"BT\n/{ta.fontRes} {Format(ta.fontSize)} Tf\n");
         fb.Append($"{NormColor(fg.R)} {NormColor(fg.G)} {NormColor(fg.B)} rg\n");
         if (ta.ts?.StrokingColor is { } strokeCol)
             fb.Append($"{NormColor(strokeCol.R)} {NormColor(strokeCol.G)} {NormColor(strokeCol.B)} RG\n");
@@ -72,11 +72,11 @@ public sealed partial class PdfFileStamp
         for (int i = 0; i < ta.lines.Count; i++)
         {
             var lineY = lift + (ta.lines.Count - 1 - i) * ta.fontSize;
-            fb.Append($"1 0 0 1 0 {Format(lineY)} Tm\n({EscapePdfString(ta.lines[i])}) Tj\n");
+            fb.Append($"1 0 0 1 0 {Format(lineY)} Tm\n{ta.shown[i]} Tj\n");
         }
         fb.Append("0 g\n1 0 0 1 0 0 Tm\nET\nQ\nQ\n");
 
-        var fmName = AddTextStampFormWithBBox(ta.page, fb.ToString(), ta.fontName, bboxW, bboxH);
+        var fmName = AddTextStampFormWithBBox(ta.page, fb.ToString(), ta.fonts, bboxW, bboxH);
 
         double rad = ta.rot * Math.PI / 180.0;
         double cos = Math.Cos(rad), sin = Math.Sin(rad);
@@ -112,9 +112,9 @@ public sealed partial class PdfFileStamp
         double cosInline = Math.Cos(radInline), sinInline = Math.Sin(radInline);
         var inner = new StringBuilder();
         inner.Append($"{Format(cosInline)} {Format(sinInline)} {Format(-sinInline)} {Format(cosInline)} {Format(ta.ox)} {Format(ta.oy)} cm\n");
-        inner.Append(DrawOps(ta, "F0"));
+        inner.Append(DrawOps(ta));
         var mboxFg = ta.page.MediaBox;
-        var fmNameFg = AddTextStampFormCore(ta.page, inner.ToString(), ta.fontName,
+        var fmNameFg = AddTextStampFormCore(ta.page, inner.ToString(), ta.fonts,
             mboxFg.LLX, mboxFg.LLY, mboxFg.URX, mboxFg.URY);
         ta.sb.Append($"/{fmNameFg} Do\n");
     }

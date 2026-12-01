@@ -35,6 +35,26 @@ public sealed partial class Document : IDisposable
         }
     }
 
+    /// <summary>An entry authored on the TOC page itself becomes a bookmark that opens its
+    /// destination page fitted to the window; a deeper level nests under the nearest shallower
+    /// entry before it. The bookmark holds the page, not its number, so the pages a long TOC
+    /// inserts after itself do not shift it.</summary>
+    private void CopyTocEntryToOutlines(HeadingLayoutState hl)
+    {
+        if (hl.heading.DestinationPage is not { } dest || hl.heading.Segments.Count == 0) return;
+        var level = hl.heading.Level > 0 ? hl.heading.Level : 1;
+        var trail = hl.pl.tocOutlineTrail;
+        while (trail.Count > 0 && trail[trail.Count - 1].level >= level) trail.RemoveAt(trail.Count - 1);
+        var item = new OutlineItemCollection(Outlines)
+        {
+            Title = hl.heading.Segments[1].Text ?? string.Empty,
+            Action = new Aspose.Pdf.Annotations.GoToAction(new Aspose.Pdf.Annotations.FitExplicitDestination(dest)),
+        };
+        if (trail.Count > 0) trail[trail.Count - 1].item.Add(item);
+        else Outlines.Add(item);
+        trail.Add((level, item));
+    }
+
     /// <summary>The stages of the heading layout: the destination link and the outline copy.</summary>
     private void LinkHeadingDestination(HeadingLayoutState hl, double height)
     {

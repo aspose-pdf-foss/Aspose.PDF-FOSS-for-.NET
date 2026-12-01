@@ -330,6 +330,8 @@ public sealed class OperatorCollection : IEnumerable<Operator>, IDisposable
     /// <summary>Remove every operator from the collection.</summary>
     public void Clear()
     {
+        // The collection stands for the page's whole content once cleared, so it is written back empty.
+        Materialize();
         _operators.Clear();
         _parsed?.Clear();
         _edited = true;

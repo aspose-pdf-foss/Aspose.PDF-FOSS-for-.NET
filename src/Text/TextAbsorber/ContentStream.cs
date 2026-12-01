@@ -14,12 +14,17 @@ public sealed partial class TextAbsorber
         int depth = 0, double[]? inheritedBounds = null, double cmTx = 0, double cmTy = 0,
         bool fontSetOnEntry = false, double cmD = 1,
         double cmLinA = 1, double cmLinB = 0, double cmLinC = 0, double cmLinD = 1,
-        double cmLinE = 0, double cmLinF = 0)
+        double cmLinE = 0, double cmLinF = 0, Dictionary<string, PdfDictionary>? drawingFonts = null)
     {
         if (depth > 10) return; // prevent infinite recursion
         var xs = new ExtractState();
         CaptureExtractInputs(xs, streamBytes, pageDict, reader, depth, inheritedBounds, cmTx, cmTy, fontSetOnEntry, cmD, cmLinA, cmLinB, cmLinC, cmLinD, cmLinE, cmLinF);
         OpenExtractState(xs);
+        // A form that names a font it does not hold takes it from the content that draws it, as the page's
+        // resources are inherited by a form with none of its own (a stamp form whose fonts were hoisted to the page).
+        if (drawingFonts is not null)
+            foreach (var (key, font) in drawingFonts)
+                xs.fonts.TryAdd(key, font);
 
         while (true)
         {

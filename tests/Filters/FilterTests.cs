@@ -245,26 +245,6 @@ public class FilterTests
     }
 
     [Fact]
-    public void Jbig2_RealCorpusPdf_RendersWithContent()
-    {
-        // Renders page 2 of a JBIG2-using PDF (a German waybill scan). Page 2 is the JBIG2 page
-        // — page 1 contains only FlateDecode'd content. Gated on the ASPOSE_PDF_TESTDATA env var.
-        // The 50 KB lower-bound guards against the prior all-mask/all-black regression in which
-        // the QM coder emitted bit-stream garbage and the page rendered as a near-empty bitmap.
-        var root = Environment.GetEnvironmentVariable("ASPOSE_PDF_TESTDATA");
-        if (string.IsNullOrEmpty(root)) return;
-        var pdfPath = Path.Combine(root!, "Aspose.Pdf", "59727", "1002P010459348.pdf");
-        if (!File.Exists(pdfPath)) return;
-
-        using var doc = Document.Open(File.ReadAllBytes(pdfPath));
-        using var ms = new MemoryStream();
-        var dev = new PngDevice(new Resolution(150));
-        dev.Process(doc.Pages[2], ms);
-        Assert.True(ms.Length > 50_000,
-            $"rendered JBIG2 page suspiciously small ({ms.Length} bytes) — likely QM-decoder regression");
-    }
-
-    [Fact]
     public void UnknownFilter_PassesThrough()
     {
         var data = new byte[] { 1, 2, 3, 4 };

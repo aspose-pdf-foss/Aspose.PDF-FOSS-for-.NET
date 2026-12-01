@@ -252,7 +252,7 @@ public sealed partial class SoftwarePageRenderer
 
     /// <summary>
     /// Overprint composite (PDF 32000 §8.6.7), approximated by a Multiply exactly as the
-    /// GDI+ renderer's BlitImageMultiply does: out = dst·src/255. A no-ink (white) source
+    /// GDI+ renderer's BlitImageBlended does under Multiply: out = dst·src/255. A no-ink (white) source
     /// pixel leaves the destination untouched, so an overprinted spot plate TINTS the process
     /// colour beneath it rather than knocking it out. Over bare paper the two agree, which is
     /// why the ordinary opaque path stays correct for everything that is not overprinting.
@@ -369,7 +369,7 @@ public sealed partial class SoftwarePageRenderer
     }
 
     private static void BlitBilevel(RenderContext ctx, byte[] src, int srcW, int srcH,
-        int dstX, int dstY, int dstW, int dstH, bool invert = false)
+        int dstX, int dstY, int dstW, int dstH, bool invert = false, bool flipY = false, bool flipX = false)
     {
         if (src.Length == 0 || srcW <= 0 || srcH <= 0) return;
         // Use long for the running offset — sy*rowBytes can overflow int for very
@@ -389,6 +389,10 @@ public sealed partial class SoftwarePageRenderer
         {
             var sy = (long)y * srcH / dstH;
             var syEnd = minify ? Math.Max(sy + 1, (long)(y + 1) * srcH / dstH) : sy + 1;
+            // Mirrored-CTM sampling, same contract as BlitRGB: flipY samples the source rows
+            // bottom-up, flipX the columns right-to-left. Without it a one-bit scan on a page
+            // turned upside down, or drawn mirrored, came out unturned under the marks drawn over it.
+            if (flipY) (sy, syEnd) = (srcH - syEnd, srcH - sy);
             var dy = dstY + y;
             if (dy < 0 || dy >= ctx.PixelH) continue;
 
@@ -396,6 +400,7 @@ public sealed partial class SoftwarePageRenderer
             {
                 var sx = (long)x * srcW / dstW;
                 var sxEnd = minify ? Math.Max(sx + 1, (long)(x + 1) * srcW / dstW) : sx + 1;
+                if (flipX) (sx, sxEnd) = (srcW - sxEnd, srcW - sx);
                 var dx = dstX + x;
                 if (dx < 0 || dx >= ctx.PixelW) continue;
 

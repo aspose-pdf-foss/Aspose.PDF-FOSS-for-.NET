@@ -13,6 +13,20 @@ public sealed partial class Page
     /// <summary>Text backgrounds: one fragment's background and strike-out ink.</summary>
     private bool FlushFragmentBackground(BgColorFlushState bf, Text.TextFragment frag)
     {
+        // A match lying on several lines is backed line by line: one box over all of
+        // its lines would lie behind their neighbours too.
+        if (frag.BackgroundLines() is { } lines)
+        {
+            foreach (var line in lines)
+            {
+                if (line.Text.Length == 0) continue;
+                if (frag.TextState.BackgroundColor is { IsEmpty: false } whole)
+                    line.TextState.SetCapturedBackgroundColor(whole);
+                if (!FlushFragmentBackground(bf, line)) return false;
+            }
+            return true;
+        }
+
         var fb = new BgFragmentState();
         if (frag.SourceXObjStream is { } sourceForm)
         {
@@ -23,6 +37,11 @@ public sealed partial class Page
             fb.builder = bf.pageBuilder;
 
         fb.fragBg = frag.TextState.BackgroundColor;
+        // The only segment of a fragment stands for the whole run: a background given to it
+        // is the fragment's, drawn along the run as the fragment's is (a turned run's too).
+        if (fb.fragBg is not { IsEmpty: false } && frag.Segments.Count == 1
+            && frag.Segments[1].TextState.BackgroundColor is { IsEmpty: false } soleBackground)
+            fb.fragBg = soleBackground;
 
         // Text that draws no ink of its own - the OCR layer over a scanned page - has
         // nothing a box prepended to the page could sit behind: the box lands under the
@@ -34,6 +53,14 @@ public sealed partial class Page
         {
             fb.builder = OverlayBuilder(bf);
             if (frag.CapturedBackgroundSources is { Count: > 0 }) RegisterUnderlineRemoval(frag);
+        }
+        // Text standing on a fill the page draws first (a shaded table band) is highlighted over the
+        // page the same way: prepended, the box lay under that fill and only the hits on bare paper
+        // showed. A fill captured as the text's own highlight is replaced inline below instead.
+        else if (fb.fragBg is { IsEmpty: false } && frag.SourceXObjStream is null && frag.DrawnOverFill
+                 && frag.CapturedBackgroundSources is not { Count: > 0 })
+        {
+            fb.builder = OverlayBuilder(bf);
         }
         // A fragment whose SOURCE decorations were captured had them spliced out, so its
         // highlight is a REPLACEMENT for the rect that stood there and belongs where that

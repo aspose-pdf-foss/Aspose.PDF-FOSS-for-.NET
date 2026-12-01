@@ -167,7 +167,7 @@ public sealed partial class FormEditor
         // Wire the button's activation action to a SubmitForm action targeting the URL.
         var action = new SubmitFormAction();
         action.Dict.Set("F", new PdfString(Compat.Latin1.GetBytes(url)));
-        action.Flags = SubmitFormAction.Xfdf;
+        action.Flags = MapSubmitFlag(SubmitFlag);
         btn.OnActivated = action;
 
         _document.Form.Add(btn, page);

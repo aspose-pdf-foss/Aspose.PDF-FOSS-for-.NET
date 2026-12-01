@@ -22,6 +22,8 @@ internal static partial class HtmlToPdfConverter
         public FbControl? Ctl;                                 // a form control's widget
         public FbReplaced? Img;                                // a picture that could not load, boxed
         public byte[]? Picture;                                // a loaded picture's encoded bytes (the column claim)
+        public FbScale? Xform;                                 // an out-of-flow box's scale about its origin (FloatBoxTransform.cs)
+        public List<FbPendingPlacement>? Pending;              // out-of-flow boxes sized by this box's height, to place again once it is known
         public double ContentX => X + P.Border.L + P.Pad.L;
         public double ContentY => Y + P.Border.T + P.Pad.T;
         public double ContentW => W - P.ChromeH;
@@ -88,6 +90,11 @@ internal static partial class HtmlToPdfConverter
             FbLayoutFlexRow(fb, parent, el, st, cx, cw, ref cursor);
             return;
         }
+        if (fb.columns && ReferenceEquals(parent.Node, el) && FbIsGridBox(el, parent.P))
+        {
+            FbLayoutGrid(fb, parent, el, st, cx, cw, ref cursor);
+            return;
+        }
         var flow = new FbFlow { Collapsed = collapsedTop };
         FbWalkInline(fb, parent, el, st, cx, cw, ref cursor, bfc, flow);
         FbFlushFlow(fb, parent, flow, cx, cw, ref cursor, bfc);
@@ -99,7 +106,7 @@ internal static partial class HtmlToPdfConverter
     private static void FbFlushFlow(FbState fb, FbBox parent, FbFlow flow, double cx, double cw, ref double cursor, FbBfc bfc)
     {
         if (flow.Run.Count == 0) return;
-        if (FbRunHasContent(flow.Run)) { cursor += Math.Max(0, flow.PendingMb - flow.Collapsed); flow.PendingMb = 0; flow.Collapsed = 0; }
+        if (FbRunMakesLines(fb, flow.Run)) { cursor += Math.Max(0, flow.PendingMb - flow.Collapsed); flow.PendingMb = 0; flow.Collapsed = 0; }
         FbFlushRun(fb, parent, flow.Run, cx, cw, ref cursor, bfc);
     }
 
@@ -131,7 +138,8 @@ internal static partial class HtmlToPdfConverter
             }
             if (c.Tag is "input" or "textarea" or "select" or "button")
             {
-                if (FbControlItem(fb, parent, c, cst, p) is { } ctl) flow.Run.Add(ctl);
+                if (FbPushButton(fb, c, cst, p) is { } label) flow.Run.Add(FbInlineBoxItem(fb, parent, label, cst, p, cw));
+                else if (FbControlItem(fb, parent, c, cst, p) is { } ctl) flow.Run.Add(ctl);
                 continue;
             }
             var block = c.Tag == "table" ? p.Display != "inline" && p.Display != "inline-block" : FbIsBlock(c, p) || (fb.columns && FbIsColumnBlockDisplay(p.Display));
@@ -145,19 +153,26 @@ internal static partial class HtmlToPdfConverter
                 flow.Run.Add(FbInlineBoxItem(fb, parent, c, cst, p, cw));
                 continue;
             }
-            if (p.Margin.L > 0) flow.Run.Add(FbItem.Spacer(p.Margin.L, st));
-            if (p.BgRgb is not null) cst.BgRgb = p.BgRgb;      // an inline element's background paints behind its runs
+            // (the column claim: an inline element's padding and border stand off its content as its margin does)
+            var lead = p.Margin.L + (fb.columns ? p.Pad.L + p.Border.L : 0);
+            var trail = p.Margin.R + (fb.columns ? p.Pad.R + p.Border.R : 0);
+            var frame = FbInlineFrameOf(fb, p, cst);
+            if (lead > 0) flow.Run.Add(FbInlineEdge(lead, st, frame, start: true));
+            if (frame is not null) cst.Frame = frame;          // a framed element's ground, padding and border paint round its fragments
+            else if (p.BgRgb is not null) cst.BgRgb = p.BgRgb; // an inline element's background paints behind its runs
             FbWalkInline(fb, parent, c, cst, cx, cw, ref cursor, bfc, flow);
-            if (p.Margin.R > 0) flow.Run.Add(FbItem.Spacer(p.Margin.R, st));
+            if (trail > 0) flow.Run.Add(FbInlineEdge(trail, st, frame, start: false));
         }
     }
 
     /// <summary>An in-flow block child: the run before it flushes, a clear steps past the floats,
     /// its top margin collapses with the pending bottom margin, an empty box's margins collapse
-    /// through, and a line-level box that misses the page band moves whole to the next sheet.</summary>
+    /// through, and a line-level box (or one that avoids a break inside it) that misses the page band moves
+    /// whole to the next sheet.</summary>
     private static void FbLayoutBlockChild(FbState fb, FbBox parent, HtmlNode c, FbStyle cst, FbBoxProps p, double cx, double cw, ref double cursor, FbBfc bfc, FbFlow flow)
     {
         FbFlushFlow(fb, parent, flow, cx, cw, ref cursor, bfc);
+        if (FbForcedBreak(fb, c, "before")) FbBreakToNextSheet(fb, ref cursor, flow);
         // (quirks, probed: the gap above a block is the largest adjoining margin - its own top, the
         //  pending bottom, and the margin its container already spent above ITS top when nothing
         //  separates them; a plain block passes what it spent on to its first content)
@@ -167,6 +182,12 @@ internal static partial class HtmlToPdfConverter
         if (p.Clear != "none") top = Math.Max(top, FbClearBottom(bfc, p.Clear));
         var passedOn = (fb.quirks || fb.columns) && p.Border.T <= 0 && p.Pad.T <= 0 ? Math.Max(gap, flow.Collapsed) : 0;
         var floatsBefore = bfc.Floats.Count;
+        // (column claim: a formatting context of its own stands beside the floats, in the free segment at its top)
+        if (fb.columns && p.Bfc && c.Tag != "table" && bfc.Floats.Count > 0)
+        {
+            var (x0, x1) = bfc.Segment(top, cx, cw);
+            if (x1 - x0 < cw - FbEpsilon && x1 > x0) { cx = x0; cw = x1 - x0; }
+        }
         var box = c.Tag == "table" ? FbLayoutTable(fb, c, cst, p, cx, cw, top) : FbLayoutBlock(fb, c, cst, p, cx, cw, top, bfc, p.Bfc, passedOn);
         if (box.H <= FbEpsilon && !p.HasVisibleBorder && p.Pad.V <= 0 && box.Lines.Count == 0 && box.Kids.Count == 0)
         {
@@ -177,7 +198,7 @@ internal static partial class HtmlToPdfConverter
             return;
         }
         var pageBottom = FbPageBottom(fb, FbPageOf(fb, top).page);
-        if ((!box.HasBlockKids || (fb.columns && p.Display is "flex" or "inline-flex")) && box.Y < pageBottom - FbEpsilon && box.Y + box.H > pageBottom + FbEpsilon && box.H <= fb.laterPageStep)
+        if ((!box.HasBlockKids || (fb.columns && p.Display is "flex" or "inline-flex") || FbAvoidsBreakInside(fb, c)) && box.Y < pageBottom - FbEpsilon && box.Y + box.H > pageBottom + FbEpsilon && box.H <= fb.laterPageStep)
         {
             bfc.Floats.RemoveRange(floatsBefore, bfc.Floats.Count - floatsBefore);
             box = c.Tag == "table" ? FbLayoutTable(fb, c, cst, p, cx, cw, pageBottom) : FbLayoutBlock(fb, c, cst, p, cx, cw, pageBottom, bfc, p.Bfc, passedOn);
@@ -186,6 +207,8 @@ internal static partial class HtmlToPdfConverter
         cursor = box.Y + box.H;
         flow.PendingMb = p.Margin.B;
         flow.Collapsed = 0;
+        FbApplyRelativeOffset(fb, box, c, cw, parent.P.HeightAuto ? 0 : parent.P.HeightPt);
+        if (FbForcedBreak(fb, c, "after")) FbBreakToNextSheet(fb, ref cursor, flow);
     }
 
     /// <summary>Two adjoining vertical margins collapsed (CSS 2.1): the larger of two positives, the more
@@ -217,11 +240,12 @@ internal static partial class HtmlToPdfConverter
         {
             contentW = Math.Max(0, cbW - p.Margin.H - p.ChromeH);
             if (p.MaxWidthPt > 0) contentW = Math.Min(contentW, p.MaxWidthPt);
+            contentW = Math.Max(contentW, p.MinWidthPt);
             box.X = cbX + p.Margin.L;
         }
         else
         {
-            contentW = p.WidthPt;
+            contentW = Math.Max(p.WidthPt, p.MinWidthPt);
             var outer = contentW + p.ChromeH;
             var free = cbW - outer - (p.MarginLeftAuto ? 0 : p.Margin.L) - (p.MarginRightAuto ? 0 : p.Margin.R);
             if (p.MarginLeftAuto && p.MarginRightAuto) box.X = cbX + Math.Max(0, free / 2);
@@ -238,6 +262,7 @@ internal static partial class HtmlToPdfConverter
         var contentH = cursor - box.ContentY;
         if (isBfc) contentH = Math.Max(contentH, inner.Bottom() - box.ContentY);
         box.H = p.ChromeV + (p.HeightAuto ? contentH : p.HeightPt);
+        FbSettlePendingPlacements(fb, box);
         return box;
     }
 

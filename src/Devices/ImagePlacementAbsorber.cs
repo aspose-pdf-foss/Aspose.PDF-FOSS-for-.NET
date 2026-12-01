@@ -268,6 +268,8 @@ public sealed class ImagePlacementAbsorber
     /// </summary>
     public void Visit(Page page)
     {
+        // Operators added or edited through Contents are part of the page the caller looks at.
+        page.FlushPendingContents();
         var reader = page.Reader;
         var pageDict = page.Dict;
 

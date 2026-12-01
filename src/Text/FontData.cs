@@ -117,10 +117,7 @@ public sealed class FontData
         data.Length > 4 && data[0] == 't' && data[1] == 't' && data[2] == 'c' && data[3] == 'f'
             ? CjkFallbackFont.NormalizeToSfnt(data, 0) : data;
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> _ttfByPath = new();
-
-    private static byte[] LoadTtf(string path)
-        => _ttfByPath.GetOrAdd(path, System.IO.File.ReadAllBytes);
+    private static byte[] LoadTtf(string path) => SystemFontResolver.ReadFontFile(path);
 
     internal void SetTtfData(byte[] data) => _ttfData = data;
 
@@ -166,10 +163,7 @@ public sealed class FontData
             // Use raw (unrounded) glyph widths for highest precision.
             double total = 0;
             foreach (var ch in text)
-            {
-                int idx = ch < 256 ? ch : '?';
-                total += _rawGlyphWidths[idx];
-            }
+                total += ch < 256 ? _rawGlyphWidths[ch] : WideAdvance(ch);
             return total * fontSize / _upm;
         }
         if (Type1 is { } type1) return type1.Measure(text, fontSize);
@@ -180,6 +174,16 @@ public sealed class FontData
 
     private int[]? _rawGlyphWidths; // raw TTF widths in font units (not scaled to 1/1000)
     private int _upm; // unitsPerEm
+    private Dictionary<int, int>? _wideAdvances; // advances past the single-byte codes, read on first use
+
+    /// <summary>The advance, in font units, of a character past the single-byte codes: its own glyph's where
+    /// the program maps it, where every such character measured as a question mark; the question mark's for a
+    /// character the program does not map.</summary>
+    private int WideAdvance(char ch)
+    {
+        _wideAdvances ??= FontRepository.ReadTtfWideAdvances(TtfData!);
+        return _wideAdvances.TryGetValue(ch, out var advance) ? advance : _rawGlyphWidths!['?'];
+    }
 
     private void EnsureRawMetrics()
     {

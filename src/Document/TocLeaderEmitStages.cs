@@ -27,8 +27,8 @@ public sealed partial class Document
         // (underscore advances abut, so the run reads as a continuous rule).
         te.leaderChar = rec.leader == Text.TabLeaderType.Solid ? '_' : '.';
         te.dotW = MeasureTocEntryText(te, te.leaderChar.ToString());
-        te.leaderFontRes = rec.entryFace == "Helvetica"
-            ? te.tocFontName : Table.RegisterFont(te.target, rec.entryFace);
+        te.leaderFontRes = rec.entryFace.Std14 == "Helvetica"
+            ? te.tocFontName : Table.RegisterFont(te.target, rec.entryFace.Std14);
         te.lb = new Content.ContentStreamBuilder();
         if (rec.underline) DrawTocEntryUnderline(te);
         if (rec.lastLine.Length > 0 && te.dotW > 0) DrawScaledTocLeaderLine(te);
@@ -90,10 +90,9 @@ public sealed partial class Document
         return displayIdx.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Entries whose segment declared its own font measure through that font's
-    /// real advances (see the layout-side comment).</summary>
+    /// <summary>Entry text measures in the face the entry draws in (see TocEntryFace).</summary>
     private static double MeasureTocEntryText(TocLeaderEmitState te, string s) =>
-        te.rec.measure?.Invoke(s) ?? MeasureEntry(s, te.rec.entrySize, te.rec.entryFace);
+        te.rec.entryFace.Measure(s, te.rec.entrySize);
 
     /// <summary>The entry's underlined variant draws filled 0.5 pt rectangles under each
     /// run (prefix at natural width, text to its end).</summary>
@@ -102,7 +101,7 @@ public sealed partial class Document
         var rec = te.rec;
         var lb = te.lb;
         var uy = rec.lastY - 0.207 * rec.entrySize + 0.207;
-        var prefixNat = MeasureEntry(rec.prefix, rec.entrySize, rec.entryFace);
+        var prefixNat = rec.entryFace.Measure(rec.prefix, rec.entrySize);
         if (prefixNat > 0)
             lb.SaveState().SetFillColor(0, 0, 0)
                 .Rectangle(rec.x0, uy, prefixNat, 0.5).FillEvenOdd().RestoreState();
@@ -118,30 +117,9 @@ public sealed partial class Document
     {
         if (s.Length == 0) return;
         var rec = te.rec;
-        var lb = te.lb;
-        var scaled = System.Math.Abs(tz - 100) > 1e-9;
-        if (s.Length > 0 && ContainsCjkText(s)
-            && Text.CjkFallbackFont.ResolveEmbeddableBytes(s) is { Length: > 0 } cjkTtf)
-        {
-            var cjkDict = Table.ResolvePageFontDict(te.target);
-            var (cjkRes, cjkHex) = Text.Type0FontEmbedder.Embed(
-                cjkDict, cjkTtf, "CJK", s.Replace('\t', ' '),
-                stripSpacesInBaseFont: true);
-            lb.BeginText().SetFont(cjkRes, rec.entrySize).SetFillColor(0, 0, 0)
-                .SetTextMatrix(1, 0, 0, 1, x, rec.lastY);
-            if (scaled) lb.SetHorizontalScaling(tz);
-            lb.ShowTextHex(cjkHex);
-            // Tz is graphics state — reset before closing the block.
-            if (scaled) lb.SetHorizontalScaling(100);
-            lb.EndText();
-            return;
-        }
-        lb.BeginText().SetFont(te.leaderFontRes, rec.entrySize).SetFillColor(0, 0, 0)
-            .SetTextMatrix(1, 0, 0, 1, x, rec.lastY);
-        if (scaled) lb.SetHorizontalScaling(tz);
-        lb.ShowText(s);
-        if (scaled) lb.SetHorizontalScaling(100);
-        lb.EndText();
+        var cjk = rec.entryFace.Program is null && ContainsCjkText(s)
+            ? Text.CjkFallbackFont.ResolveEmbeddableBytes(s) : null;
+        ShowTocRun(te.lb, te.target, rec.entryFace, te.leaderFontRes, rec.entrySize, x, rec.lastY, s, tz, cjk);
     }
 
     /// <summary>The entry's final line is drawn HERE, horizontally scaled to fit the
@@ -192,10 +170,7 @@ public sealed partial class Document
             ? new string(te.leaderChar, dotCount) + te.pageNumStr : string.Empty;
         var drawStart = rec.showNumbers
             ? rec.rightStop - te.pageNumWidth - dotCount * te.dotW : rec.textEnd;
-        te.lb.BeginText().SetFont(te.leaderFontRes, rec.entrySize).SetFillColor(0, 0, 0)
-            .SetTextMatrix(1, 0, 0, 1, drawStart, rec.lastY)
-            .ShowText(leaderText)
-            .EndText();
+        ShowTocRun(te.lb, te.target, rec.entryFace, te.leaderFontRes, rec.entrySize, drawStart, rec.lastY, leaderText);
     }
 
     /// <summary>The GoTo destination is the top-left of the target page (0, page-height)

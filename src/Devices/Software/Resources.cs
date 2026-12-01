@@ -239,6 +239,9 @@ public sealed partial class SoftwarePageRenderer
         /// to travel with the context. Null means identity.
         /// </summary>
         public double[]? PageCtm { get; set; }
+        /// <summary>The space a pattern's matrix maps into: the default space of the content stream that names the
+        /// pattern (PDF 32000 §8.7.3.1) - a form's own space at its Do, else the page's (<see cref="PageCtm"/>).</summary>
+        public double[]? PatternCtm { get; set; }
 
 
         /// <summary>

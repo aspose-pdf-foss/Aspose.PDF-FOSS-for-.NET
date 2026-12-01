@@ -107,6 +107,13 @@ public sealed partial class Document
     private const char UaFallbackChar = '�';
     private const string UaFallbackFamily = "Microsoft Sans Serif";
 
+    /// <summary>Whether the markup declares the column widths the UA-serif wide-box table takes its grid from
+    /// (col widths in points, or cell widths in percent): a wide table declaring none has no grid there and
+    /// is laid out as any table is, scaled to the content width, with the prose paginating around it.</summary>
+    private static bool UaSerifColumnsDeclared(string html) =>
+        SafeRegex.IsMatch(html, @"<col\b[^>]*width\s*:\s*[\d.]+pt", UaRx)
+        || SafeRegex.IsMatch(html, @"<td\b[^>]*width\s*:\s*[\d.]+%", UaRx);
+
     private void RenderUaSerifTable(string chunk, double uaBoxPt, FlowLayout flow, Page page,
         double marginLeft)
     {

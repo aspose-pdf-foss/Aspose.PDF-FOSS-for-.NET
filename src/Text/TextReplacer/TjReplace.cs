@@ -69,8 +69,9 @@ public sealed partial class TextReplacer
         tj.suffixStart = tj.matchStart + tj.matchLen;
         tj.suffixText = tj.combinedText.Substring(tj.suffixStart);
 
-        // If suffix is empty, flat-replace is equivalent (nothing to push back).
-        if (tj.suffixText.Length == 0)
+        // If suffix is empty, flat-replace is equivalent (nothing to push back) - except for a cut between
+        // absorbed gaps, whose head must keep the kerns that hold those gaps open.
+        if (tj.suffixText.Length == 0 && _cutLead < 0)
         {
             tj.newArr = FlatReplace(tj);
             return true;
@@ -202,28 +203,133 @@ public sealed partial class TextReplacer
     private static bool TjSynthEligible(PdfArray arr, Dictionary<int, string>? toUnicode,
         PdfDictionary? fontDict, PdfReader reader)
     {
+        // Letter-tracking shape: >10 pieces, all single-glyph by their bytes → collapse.
+        var shape = TjArrayShape(arr, toUnicode, fontDict, reader);
+        return shape.Armed && shape.Pieces >= 2 && (shape.Pieces <= 10 || shape.ByteMulti);
+    }
+
+    /// <summary>The piece scan the break rules start from, run as the absorbers run it: the string pieces, whether
+    /// one holds several glyphs by its bytes, whether one does by its bytes or its decoded text (the decode scan
+    /// stops at the first piece that arms the array), and whether the array is armed.</summary>
+    private static (int Pieces, bool ByteMulti, bool Multi, bool Armed) TjArrayShape(PdfArray arr,
+        Dictionary<int, string>? toUnicode, PdfDictionary? fontDict, PdfReader reader)
+    {
         var isType0 = fontDict?.GetName("Subtype") == "Type0";
         var pieces = 0;
-        var multiGlyph = false;
+        var byteMulti = false;
         foreach (var el in arr)
             if (el is PdfString ps0)
             {
                 pieces++;
-                if (ps0.Value.Length >= (isType0 ? 4 : 2)) multiGlyph = true;
+                if (ps0.Value.Length >= (isType0 ? 4 : 2)) byteMulti = true;
             }
-        if (pieces < 2) return false;
-        // Letter-tracking shape: >10 pieces, all single-glyph → collapse.
-        if (pieces > 10 && !multiGlyph) return false;
-        if (multiGlyph) return true;
+        if (byteMulti) return (pieces, true, true, true);
         foreach (var el in arr)
         {
             if (el is not PdfString ps) continue;
             var dec = DecodeString(ps.Value, toUnicode, fontDict, reader);
-            if (dec.Length >= 2) return true;
+            if (dec.Length >= 2) return (pieces, false, true, true);
             if (dec.Any(c => !char.IsUpper(c) && !char.IsPunctuation(c)))
-                return true;
+                return (pieces, false, false, true);
         }
-        return false;
+        return (pieces, false, false, false);
+    }
+
+    private static double KernOf(PdfObject el) => el switch { PdfInteger i => i.Value, PdfReal r => r.Value, _ => 0 };
+
+    /// <summary>The array's text as the absorbers read it - armed −130 gaps, tracked gaps against the array's
+    /// median kern, backward pen jumps that land clear of a drawn glyph - with, per character, whether it is a
+    /// space only that wider reading has (the replace paths' own rule does not read it). Null when the font has
+    /// no metrics, or when the two readings do not line up char for char.</summary>
+    private static (string Text, bool[] WideOnly)? ReadTjAsAbsorbed(PdfArray arr, Dictionary<int, string>? toUnicode,
+        PdfDictionary? fontDict, PdfReader reader, double fontSize, double tc, double tw)
+    {
+        if (fontDict is null || fontSize <= 0) return null;
+        FontMetrics? metrics;
+        try { metrics = FontMetrics.FromFontDict(fontDict, reader); }
+        catch { return null; }
+        if (metrics is null) return null;
+        var shape = TjArrayShape(arr, toUnicode, fontDict, reader);
+        var narrow = new TjBreakRule(shape.Armed && shape.Pieces >= 2 && (shape.Pieces <= 10 || shape.ByteMulti));
+        var synth = shape.Armed && shape.Pieces >= 2 && (shape.Pieces <= 10 || shape.Multi);
+        var kerns = arr.Where(e => e is not PdfString).Select(KernOf).ToList();
+        var median = double.NaN;
+        if (!synth && !shape.Multi && shape.Pieces >= 3 && kerns.Count >= 2)
+        {
+            kerns.Sort();
+            median = kerns[kerns.Count / 2];
+        }
+        var sb = new StringBuilder();
+        var wideOnly = new List<bool>();
+        var starts = new List<double>();
+        var pen = 0.0;
+        var narrowLast = '\0';
+        foreach (var el in arr)
+        {
+            if (el is PdfString ps)
+            {
+                var dec = DecodeString(ps.Value, toUnicode, fontDict, reader);
+                var bl = ps.Value.Length > 0 && dec.Length > 0 && ps.Value.Length == dec.Length * 2 ? 2 : 1;
+                for (var ci = 0; ci < ps.Value.Length; ci += bl)
+                {
+                    starts.Add(pen);
+                    var idx = bl == 2 ? ci / 2 : ci;
+                    pen += (float)metrics.MeasureStringExact(ps.Value[ci..Math.Min(ci + bl, ps.Value.Length)], fontSize)
+                        + tc + (idx < dec.Length && dec[idx] == ' ' ? tw : 0);
+                }
+                sb.Append(dec);
+                foreach (var _ in dec) wideOnly.Add(false);
+                if (dec.Length > 0) narrowLast = dec[^1];
+                continue;
+            }
+            var adj = KernOf(el);
+            pen += -adj * fontSize / 1000.0;
+            var backJump = adj >= 1000 && !starts.Exists(cs => pen - cs > 0 && pen - cs <= fontSize);
+            var wide = (synth && adj <= -130)
+                || (!double.IsNaN(median) && TextAbsorber.TrackedKernIsWordGap(adj, median)) || backJump;
+            var narrowBreaks = narrow.Breaks(adj) && narrowLast is not '\0' and not ' ';
+            if (wide && sb.Length > 0 && sb[^1] != ' ')
+            {
+                sb.Append(' ');
+                wideOnly.Add(!narrowBreaks);
+                starts.Add(pen);
+            }
+            else if (narrowBreaks)
+                return null;
+            if (narrowBreaks) narrowLast = ' ';
+        }
+        return (sb.ToString(), wideOnly.ToArray());
+    }
+
+    /// <summary>A replacement of a match the absorbers read across gaps the replace rule does not, cut down to the
+    /// characters it changes (a pure insertion keeps one neighbour) and grown back by unchanged neighbours until
+    /// the cut text is unique in the replace rule's reading - never over such a gap: the writers keep everything
+    /// outside the cut verbatim, so every gap keeps its kern. Null when the change itself spans a gap.</summary>
+    private static (string From, string To)? EditCutBetweenGaps((string Text, bool[] WideOnly) wide, string narrowText,
+        int matchAt, string search, string replacement)
+    {
+        int p = 0, s = 0;
+        var max = Math.Min(search.Length, replacement.Length);
+        while (p < max && search[p] == replacement[p]) p++;
+        while (s < max - p && search[^(s + 1)] == replacement[^(s + 1)]) s++;
+        int a = matchAt + p, b = matchAt + search.Length - s;
+        var to = replacement.Substring(p, replacement.Length - p - s);
+        for (var i = a; i < b; i++)
+            if (wide.WideOnly[i]) return null;
+        var first = true;
+        while (true)
+        {
+            if (!first || a == b)
+            {
+                if (a > 0 && !wide.WideOnly[a - 1]) to = wide.Text[--a] + to;
+                else if (b < wide.Text.Length && !wide.WideOnly[b]) to += wide.Text[b++];
+                else return null;
+            }
+            first = false;
+            var from = wide.Text[a..b];
+            var at = narrowText.IndexOf(from, StringComparison.Ordinal);
+            if (at >= 0 && at == narrowText.LastIndexOf(from, StringComparison.Ordinal)) return (from, to);
+        }
     }
 
     /// <summary>Per-array TJ word-break rule for the REPLACE paths. DELIBERATELY
@@ -233,8 +339,9 @@ public sealed partial class TextReplacer
     /// boundaries, and the replace/kern-compensation path re-anchors trailing
     /// text wrongly around them (deleting one bracketed token slid the next
     /// token onto the deleted token's X). A search string containing such a
-    /// space simply no-ops here (not found) — safe; a wrong re-anchor moves
-    /// text.</summary>
+    /// space is found only by the retry that reads the array as the absorbers
+    /// do (RewriteAcrossAbsorbedGaps), which rewrites just the changed characters
+    /// and no-ops when the change itself spans such a gap.</summary>
     internal readonly struct TjBreakRule
     {
         public readonly bool Eligible;

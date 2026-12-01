@@ -125,6 +125,11 @@ public sealed partial class Document
     /// <summary></summary>
     private bool TryRenderSpecialBlock(HtmlBlockRenderState hb, HtmlBlockState rb, Aspose.Pdf.Converters.HtmlToPdfConverter.Block b)
     {
+        // A picture stands where its <img> stands among the blocks: after its caption, before the
+        // paragraph that follows - not after the chunk's whole text.
+        if (b.IsImage && !string.IsNullOrEmpty(b.ImageSrc)
+            && PlaceHtmlImage(b.ImageSrc, b.ImageWidth, b.ImageHeight, hb.flow, hb.marginLeft + b.LeftIndent, hb.marginRight, hb.inlineSvgs))
+            return true;
         if (b.IsImage
             && !(b.ImageSrc?.StartsWith("inline-svg:", StringComparison.Ordinal) ?? false)
             && (b.ImageSrc is null || (!IsDataUri(b.ImageSrc) && LoadHtmlImageBytes(b.ImageSrc) is null)))

@@ -21,14 +21,14 @@ public sealed partial class Document
     // chain: a 24 pt heading's TOC line draws at the
     // plain 10 pt entry size (only the heading's in-content render
     // uses its TextState).
-    private static List<string> WrapEntry(string s, double maxW, double fs, string face = "Helvetica")
+    private static List<string> WrapEntry(string s, double maxW, double fs, TocEntryFace face)
     {
         var lines = new List<string>();
         var cur = new System.Text.StringBuilder();
         foreach (var word in s.Split(' '))
         {
             var trial = cur.Length == 0 ? word : cur + " " + word;
-            if (MeasureEntry(trial, fs, face) <= maxW || cur.Length == 0)
+            if (face.Measure(trial, fs) <= maxW || cur.Length == 0)
             {
                 if (cur.Length > 0) cur.Append(' ');
                 cur.Append(word);
@@ -47,13 +47,15 @@ public sealed partial class Document
 
     // Render ONE TOC entry with its line box starting at startY; returns
     // the Y the next entry (or following paragraph) continues from.
-    private static double RenderTocEntry(PageLayoutState pl, Heading h, int destIdx, double startY)
+    // An entry AUTHORED on the TOC page takes its heading's own face, size and colour; one
+    // gathered from a content page is set in the TOC's format alone.
+    private static double RenderTocEntry(PageLayoutState pl, Heading h, int destIdx, double startY, bool authored)
     {
         pl.fontName ??= Table.RegisterFont(pl.page);
         pl.tocRendered.Add(h);
         // Top of the entry area — column jumps restart from here.
         pl.tocTopY ??= startY;
-        var te = new TocEntryState();
+        var te = new TocEntryState { authored = authored };
         ResolveTocEntryFormat(te, pl, h, startY);
         ResolveTocEntryText(te, pl, h, destIdx);
         BreakTocEntryColumn(te, pl, h, startY);

@@ -72,11 +72,17 @@ internal sealed partial class TextStateModifier
                     case "Tf":
                         if (!NoteTfOperator(tn)) return false;
                         break;
-                    case "Tj":
                     case "'":
                     case "\"":
+                        NextTfScanLine(tn);
+                        if (!MatchTfShowOperator(tn, op)) return false;
+                        break;
+                    case "Tj":
                     case "TJ":
                         if (!MatchTfShowOperator(tn, op)) return false;
+                        break;
+                    default:
+                        TrackTfScanPosition(tn, op);
                         break;
                 }
                 tn.operands.Clear();
@@ -107,11 +113,63 @@ internal sealed partial class TextStateModifier
                     tn.lastTfSize, decoded,
                     tn.operands[^1].startPos, tn.operands[^1].endPos,
                     Composite: !tn.currentFontIsSimple);
-                if (decoded.Length == tn.text.Length) { tn.found = site; return false; }
-                tn.containing ??= site;
+                if (tn.targetY is not { } targetY)
+                {
+                    if (decoded.Length == tn.text.Length) { tn.found = site; return false; }
+                    tn.containing ??= site;
+                    return true;
+                }
+                // Placed by its baseline: the nearest run of each kind wins, and a run on the
+                // baseline itself ends the scan.
+                var distance = Math.Abs(tn.ctmD * tn.tmTy + tn.ctmTy - targetY);
+                if (decoded.Length == tn.text.Length)
+                {
+                    if (distance < tn.foundDistance) { tn.found = site; tn.foundDistance = distance; }
+                    if (distance <= OnBaselinePt) return false;
+                }
+                else if (distance < tn.containingDistance) { tn.containing = site; tn.containingDistance = distance; }
             }
         }
         return true;
+    }
+
+    /// <summary>How close a show's baseline is to the fragment's to be taken as its own.</summary>
+    private const double OnBaselinePt = 0.5;
+
+    /// <summary>The text-positioning and graphics-state operators that move where a show lands:
+    /// the line start (BT, Td, TD, Tm, T*, TL) and the vertical part of the CTM (q, Q, cm).</summary>
+    private static void TrackTfScanPosition(TfNameRangeState tn, string op)
+    {
+        double N(int i) => tn.operands[i].obj switch { PdfInteger n => n.Value, PdfReal r => r.Value, _ => 0 };
+        var count = tn.operands.Count;
+        switch (op)
+        {
+            case "BT": tn.tmB = 0; tn.tmD = 1; tn.tmTy = tn.lineTy = 0; break;
+            case "TL" when count >= 1: tn.leading = N(count - 1); break;
+            case "Td" or "TD" when count >= 2:
+                if (op == "TD") tn.leading = -N(count - 1);
+                tn.lineTy = N(count - 2) * tn.tmB + N(count - 1) * tn.tmD + tn.lineTy;
+                tn.tmTy = tn.lineTy;
+                break;
+            case "Tm" when count >= 6:
+                tn.tmB = N(count - 5); tn.tmD = N(count - 3); tn.tmTy = tn.lineTy = N(count - 1);
+                break;
+            case "T*": NextTfScanLine(tn); break;
+            case "q": tn.ctmStack.Push((tn.ctmD, tn.ctmTy)); break;
+            case "Q" when tn.ctmStack.Count > 0: (tn.ctmD, tn.ctmTy) = tn.ctmStack.Pop(); break;
+            case "cm" when count >= 6:
+                // Vertical scale and offset only, as the colour modifier reads a baseline.
+                tn.ctmTy = N(count - 1) * tn.ctmD + tn.ctmTy;
+                tn.ctmD = N(count - 3) * tn.ctmD;
+                break;
+        }
+    }
+
+    /// <summary>T* and the quote operators: the next line, one leading down.</summary>
+    private static void NextTfScanLine(TfNameRangeState tn)
+    {
+        tn.lineTy = -tn.leading * tn.tmD + tn.lineTy;
+        tn.tmTy = tn.lineTy;
     }
 
     /// <summary>A Tf operator: remembers the font name's byte span and resolves its encoding for the shows that follow.</summary>

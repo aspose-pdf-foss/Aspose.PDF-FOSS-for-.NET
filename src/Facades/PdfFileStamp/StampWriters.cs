@@ -92,6 +92,7 @@ public sealed partial class PdfFileStamp
         ta.lines = new System.Collections.Generic.List<string>();
         foreach (var line in ta.text.Lines) ta.lines.Add(line.Text);
         if (ta.lines.Count == 0) ta.lines.Add(ta.text.Text);
+        PrepareStampFonts(ta);
 
         ta.sb = new StringBuilder();
         ta.sb.Append($"%StampId={ta.stamp.StampId}\n");
@@ -102,7 +103,7 @@ public sealed partial class PdfFileStamp
             // Upright stamp: draw into a Form XObject so the text lands in
             // Resources.Forms; a Do at 1 0 0 1 ox oy is
             // pixel-identical to drawing there directly.
-            var fmName = AddTextStampForm(ta.page, DrawOps(ta, "F0"), ta.fontName, ta.boxW, ta.fontSize, ta.lines.Count);
+            var fmName = AddTextStampForm(ta.page, DrawOps(ta), ta.fonts, ta.boxW, ta.fontSize, ta.lines.Count);
             ta.sb.Append($"1 0 0 1 {Format(ta.ox)} {Format(ta.oy)} cm\n");
             ta.sb.Append($"/{fmName} Do\n");
         }
@@ -116,6 +117,50 @@ public sealed partial class PdfFileStamp
         }
         ta.sb.Append("Q\n");
         AppendContent(ta.page, Encoding.ASCII.GetBytes(ta.sb.ToString()));
+    }
+
+    /// <summary>The stamp form's fonts and each line's shown string. Text the WinAnsi encoding spells is shown in the
+    /// base face (a Type 1 font, its accented letters and the euro sign as their WinAnsi codes); text it cannot spell -
+    /// Cyrillic, CJK - is shown in an embedded face that has its glyphs: the face the caller named when it covers the
+    /// text, else a system face that does, written as a Type 0 font with its ToUnicode map.</summary>
+    private static void PrepareStampFonts(TextStampApplyState ta)
+    {
+        ta.fonts = new PdfDictionary();
+        ta.shown = new System.Collections.Generic.List<string>();
+        var all = string.Concat(ta.lines);
+        if (all.Any(c => !char.IsControl(c) && Aspose.Pdf.Text.Cp1252.TryGetByte(c) is null)
+            && CoveringFace(ta.text, all) is { } face)
+        {
+            foreach (var line in ta.lines)
+            {
+                var (res, ids) = Aspose.Pdf.Text.Type0FontEmbedder.Embed(ta.fonts, face.ttf, face.name, line, stripSpacesInBaseFont: true);
+                ta.fontRes = res;
+                ta.shown.Add("<" + Compat.ToHexString(ids) + ">");
+            }
+            return;
+        }
+        var font = new PdfDictionary();
+        font.Set("Type", new PdfName("Font"));
+        font.Set("Subtype", new PdfName("Type1"));
+        font.Set("BaseFont", new PdfName(ta.fontName));
+        font.Set("Encoding", new PdfName("WinAnsiEncoding"));
+        ta.fonts.Set("F0", font);
+        foreach (var line in ta.lines)
+            ta.shown.Add("(" + EscapePdfString(new string(line.Select(c => (char)(Aspose.Pdf.Text.Cp1252.TryGetByte(c) ?? (byte)'?')).ToArray())) + ")");
+    }
+
+    /// <summary>A face that draws every character of <paramref name="text"/>: the one the caller asked for, else the
+    /// system face substituted for the missing glyphs; null when none does.</summary>
+    private static (byte[] ttf, string name)? CoveringFace(FormattedText formatted, string text)
+    {
+        var requested = formatted.RequestedFontName ?? formatted.FontName;
+        if (!string.IsNullOrEmpty(requested) && Aspose.Pdf.Text.FontRepository.GetTtfData(requested) is { } own
+            && Aspose.Pdf.Text.FontRepository.CoversText(own, text))
+            return (own, requested);
+        return Aspose.Pdf.Text.FontRepository.SubstituteForMissingGlyphs(text, null) is { TtfData: { } ttf } substitute
+            && Aspose.Pdf.Text.FontRepository.CoversText(ttf, text)
+            ? (ttf, substitute.FontName)
+            : null;
     }
 
     /// <summary>Advance width of <paramref name="line"/> at <paramref name="fontSize"/>
@@ -147,37 +192,30 @@ public sealed partial class PdfFileStamp
     /// <summary>Variant of <see cref="AddTextStampForm"/> with an explicit
     /// [0 0 <paramref name="bboxW"/> <paramref name="bboxH"/>] BBox (the rotated facade
     /// stamp's page-sized form).</summary>
-    private static string AddTextStampFormWithBBox(Page page, string content, string fontName,
+    private static string AddTextStampFormWithBBox(Page page, string content, PdfDictionary fonts,
         double bboxW, double bboxH)
     {
-        return AddTextStampFormCore(page, content, fontName, 0, 0, bboxW, bboxH);
+        return AddTextStampFormCore(page, content, fonts, 0, 0, bboxW, bboxH);
     }
 
     /// <summary>Create a Form XObject holding a text stamp's <paramref name="content"/>
     /// (with its own /Resources/Font/F0), register it on the document, add it to the
     /// page's /Resources/XObject under a fresh Fm{n} name and return that name.</summary>
-    private static string AddTextStampForm(Page page, string content, string fontName,
+    private static string AddTextStampForm(Page page, string content, PdfDictionary fonts,
         double boxW, double fontSize, int lineCount)
     {
-        return AddTextStampFormCore(page, content, fontName,
+        return AddTextStampFormCore(page, content, fonts,
             -fontSize, -lineCount * fontSize - fontSize, boxW + fontSize, fontSize * 1.5);
     }
 
-    private static string AddTextStampFormCore(Page page, string content, string fontName,
+    private static string AddTextStampFormCore(Page page, string content, PdfDictionary fonts,
         double llx, double lly, double urx, double ury)
     {
         var reader = page.Reader;
         var doc = reader.OwnerDocument!;
 
-        var font = new PdfDictionary();
-        font.Set("Type", new PdfName("Font"));
-        font.Set("Subtype", new PdfName("Type1"));
-        font.Set("BaseFont", new PdfName(fontName));
-        font.Set("Encoding", new PdfName("WinAnsiEncoding"));
-        var fontDict = new PdfDictionary();
-        fontDict.Set("F0", font);
         var res = new PdfDictionary();
-        res.Set("Font", fontDict);
+        res.Set("Font", fonts);
 
         var xdict = new PdfDictionary();
         xdict.Set("Type", new PdfName("XObject"));
@@ -189,7 +227,7 @@ public sealed partial class PdfFileStamp
         bbox.Add(new PdfReal(ury));
         xdict.Set("BBox", bbox);
         xdict.Set("Resources", res);
-        var bytes = Encoding.ASCII.GetBytes(content);
+        var bytes = Compat.Latin1.GetBytes(content);
         xdict.Set("Length", new PdfInteger(bytes.Length));
         var stream = new PdfStream(xdict, bytes);
 

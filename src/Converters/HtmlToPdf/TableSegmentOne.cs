@@ -59,7 +59,8 @@ internal static partial class HtmlToPdfConverter
             fbk.list.Add(new Block
             {
                 IsTable = true,
-                TableHtml = RestoreRowMarks(seg, fbk.rowBlocks),
+                WrapperFill = OpenWrapperBackground(segs, segIdx, fbk.cv.css),
+                TableHtml = fbk.cv.profile.uaStdSerif ? WithHostScopes(RestoreRowMarks(seg, fbk.rowBlocks), fbk.hostChain) : RestoreRowMarks(seg, fbk.rowBlocks),
                 FloatFirst = SafeRegex.IsMatch(seg, @"^<table\b[^>]*\balign\s*=\s*[""']?left",
                     RegexOptions.IgnoreCase),
                 FieldGrid = fieldGrid,
@@ -100,6 +101,10 @@ internal static partial class HtmlToPdfConverter
         if (chain is null) return (face, pt);
         foreach (var el in chain)
         {
+            // (a face the wrapper's own style names is inherited as its rule's is - probed: a grid in
+            //  `<div style="font-family: tahoma,arial">` draws its cells in Tahoma)
+            if (el.OwnFamily is { Length: > 0 } own && FirstFontFamily(own) is { Length: > 0 } ownFam
+                && WinMetricsFor(ownFam) is not null) face = ownFam;
             // (the wrapper's ID rule alone - a class-typed wrapper keeps the calibrated grid its greens were measured on)
             var keys = new List<string>();
             if (el.Id is { Length: > 0 } id) { keys.Add("#" + id); keys.Add(el.Tag + "#" + id); }

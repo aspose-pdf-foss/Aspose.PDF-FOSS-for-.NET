@@ -20,6 +20,8 @@ private sealed class ImageBlockState
     public bool rtlOverflow;
     public double padTop;
     public double padBottom;
+    // The picture's CSS border, part of the box it occupies on every side (0 = none).
+    public double border;
     // A RIGHT-floated image hangs off the right content edge, inset by
     // its own margin, instead of starting at the flow cursor.
     public double imgX;

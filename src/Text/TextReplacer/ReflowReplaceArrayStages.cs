@@ -59,7 +59,7 @@ public sealed partial class TextReplacer
                     rr.currentToUnicode, rr.currentFontDict, rr.currentFontName, rr.currentFontSize,
                     rr.tmA, rr.tmB, rr.tmC, rr.tmD, rr.tmTx, rr.tmTy, rr.tcSpacing, rr.twSpacing, reader, pageDict,
                     NeedsTlmRestore(streamBytes, endPos),
-                    anchored: AnchorTrailingOnReplace)))
+                    anchored: AnchorTrailingOnReplace, keepLead: _cutLead)))
                 WriteFontSwitchedReplacement(rr.result, tjReplacedText, rr.currentFontDict,
                     rr.currentFontName, rr.currentFontSize, pageDict, reader, "Tj", AllowSubsetGlyphFallback, ForcedCidFallbackFamily);
             _replacementCount++;

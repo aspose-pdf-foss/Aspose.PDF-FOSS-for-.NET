@@ -335,9 +335,11 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
 
         // Add the field's widget annotation(s) to the page's /Annots array.
         PlaceFieldWidgets(field.Dict, reader, pageIndex);
-        // A radio option placed by its own rectangle shows its caption beside the widget.
+        field.PlacedPage = pageIndex;
+        // A radio option placed by its own rectangle shows its caption beside the widget - written at
+        // save, once the layout has placed the options it owns.
         if (field is RadioButtonField radio && OwnerDocument is { } owner && pageIndex >= 1 && pageIndex <= owner.Pages.Count)
-            radio.PlaceOptionCaptions(owner.Pages[pageIndex]);
+            owner.Pages[pageIndex].RegisterOptionCaptions(radio);
 
         // Add to internal fields list
         _fields.Add(field);

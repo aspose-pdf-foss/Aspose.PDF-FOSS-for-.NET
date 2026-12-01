@@ -234,6 +234,10 @@ public partial class Table
                 else if (TryParseWidthToken(dtok) is { } dpts && dpts > 0)
                     defWidth = dpts;
             }
+            // A table set in a column of a box gives its undeclared columns no more than that
+            // column holds: at the default pitch they ran over the next columns' text.
+            if (FitUndeclaredColumnsToBand && availableWidth > 0 && maxCols * defWidth > availableWidth)
+                defWidth = availableWidth / maxCols;
             var result = new double[maxCols];
             for (var i = 0; i < maxCols; i++) result[i] = defWidth;
             return result;

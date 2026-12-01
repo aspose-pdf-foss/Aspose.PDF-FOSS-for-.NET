@@ -107,7 +107,7 @@ internal static partial class TiffDecoder
                     var expected = tileRowBytes * th;
                     var tile = DecodeSegment(d, stripOffset: tf.tileOffsets[ti],
                         stripCount: tf.tileCounts is not null && ti < tf.tileCounts.Length ? tf.tileCounts[ti] : -1,
-                        tf.compression, tw, th, expected, tf.t4Options, tf.predictor, tf.spp, tf.bps, tf.fillOrder, tf.strictGroup4);
+                        tf.compression, tw, th, expected, tf.t4Options, tf.predictor, tf.spp, tf.bps, tf.fillOrder);
                     // Blit the tile rows into the raster, clipping the right/bottom edges.
                     for (var r = 0; r < th && ty * th + r < tf.h; r++)
                     {
@@ -146,7 +146,7 @@ internal static partial class TiffDecoder
                     {
                         strip = DecodeSegment(d, tf.stripOffsets[si],
                             tf.stripCounts is not null && si < tf.stripCounts.Length ? tf.stripCounts[si] : -1,
-                            tf.compression, tf.w, stripRows, expected, tf.t4Options, tf.predictor, samplesPerRow, tf.bps, tf.fillOrder, tf.strictGroup4);
+                            tf.compression, tf.w, stripRows, expected, tf.t4Options, tf.predictor, samplesPerRow, tf.bps, tf.fillOrder);
                     }
                     catch (Exception) when (tf.blankUnreadable)
                     {

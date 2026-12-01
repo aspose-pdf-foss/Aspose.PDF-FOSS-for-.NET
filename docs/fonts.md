@@ -115,7 +115,8 @@ The collection starts with a `SystemFontSource` (the platform's installed fonts
 — the Windows fonts folders, `/usr/share/fonts`, `/usr/local/share/fonts` and
 the user's font folders on Linux, and the macOS font folders) plus, on Windows,
 a `FolderFontSource` for the per-user fonts folder when it exists.
-`FontRepository.ReloadFonts()` resets it to that default.
+`FontRepository.ReloadFonts()` resets it to that default. With the
+`SystemFontSource` removed, the renderers no longer reach the host's fonts either.
 
 On Linux, where the Windows families are usually not installed, a request for
 Arial / Helvetica, Times New Roman or Courier New resolves to the

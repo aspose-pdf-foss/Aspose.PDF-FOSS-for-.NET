@@ -68,9 +68,12 @@ internal static partial class TaggedContentRenderer
         private const double PageW = 595.0;
         private const double PageH = 842.0;
         private const double ContentLeft = 90.0;
-        private const double ContentRight = 505.0;
-        private const double ContentTop = 770.0;
         private const double ContentBottom = 72.0;
+        // The frame's top and right edges keep the A4 frame's margins (72 pt from the top, 90 pt
+        // from the right) on whatever page is drawn: a caller's pre-added 1000 x 1500 page starts
+        // its text at its own top margin, not 770 pt up from the bottom.
+        private const double TopMargin = 72.0;
+        private const double RightMargin = 90.0;
         private const double LineBox = 1.16;      // clip-box height in em
         private const double DefaultColumnWidth = 100.0;
         private const double DefaultParagraphMargin = 2.0; // P: 2 pt above and below
@@ -102,6 +105,7 @@ internal static partial class TaggedContentRenderer
         private bool _pageHasContent;
 
         // ── flow state ────────────────────────────────────────────────
+        private double _contentRight = PageW - RightMargin;
         private double _flowTop;
         private bool _lineOpen;
         private double _lineBaseline;
@@ -227,7 +231,9 @@ internal static partial class TaggedContentRenderer
             _cs = new ContentStreamBuilder();
             _nextMcid = 0;
             _mcids = new List<(int, LS.StructureElement)>();
-            _flowTop = ContentTop;
+            var box = _page.MediaBox;
+            _contentRight = box.URX - RightMargin;
+            _flowTop = box.URY - TopMargin;
             _pageHasContent = false;
         }
 
@@ -423,7 +429,7 @@ internal static partial class TaggedContentRenderer
             double d = DescentRatio(_headerFont);
             double x = ContentLeft + mLeft;
             if (PlacesBox(header._posHAlign))
-                x = AlignedX(header._posHAlign, x, ContentRight - (margin?.Right ?? 0),
+                x = AlignedX(header._posHAlign, x, _contentRight - (margin?.Right ?? 0),
                     Measure(_headerFont, (float)size, text));
             double baseline = _flowTop - (1 - d) * size;
             var mcid = _nextMcid++;
@@ -432,7 +438,7 @@ internal static partial class TaggedContentRenderer
             cs.SaveState();
             cs.BeginMarkedContent(header.Role, mcid);
             cs.SaveState();
-            cs.Rectangle(x, baseline - d * size, ContentRight - x, LineBox * size);
+            cs.Rectangle(x, baseline - d * size, _contentRight - x, LineBox * size);
             cs.Clip();
             EmitTextChunk(_headerFont, (float)size, x, baseline, 0.3, 0.3, 0.3, text);
             cs.RestoreState();
@@ -478,7 +484,7 @@ internal static partial class TaggedContentRenderer
             double mTop = margin?.Top ?? unstated;
             double mBottom = margin?.Bottom ?? unstated;
             double left = ContentLeft + (margin?.Left ?? 0);
-            double right = ContentRight - (margin?.Right ?? 0);
+            double right = _contentRight - (margin?.Right ?? 0);
             if (right <= left + 10) right = left + 10;
 
             BlockStart(newPage);
@@ -622,13 +628,22 @@ internal static partial class TaggedContentRenderer
                     if (!clipEmitted)
                     {
                         cs.SaveState();
-                        cs.Rectangle(left, clipBottom, ContentRight - left, clipHeight);
+                        cs.Rectangle(left, clipBottom, _contentRight - left, clipHeight);
                         cs.Clip();
                         clipEmitted = true;
                     }
                 }
                 var run = runs[chunk.RunIdx];
                 EmitTextChunk(run.Font, run.Size, chunk.X, chunk.Baseline, 0, 0, 0, chunk.Text);
+                // A link inside a paragraph is a link too: each piece of its text gets the
+                // annotation (and OBJR) a standalone link gets, 1.1 em tall from a descent below
+                // the baseline. Only a link met on its own used to.
+                if (run.El is LS.LinkElement inlineLink && chunk.Text.Trim().Length > 0)
+                {
+                    var d = DescentRatio(run.Font);
+                    _links.Add((inlineLink, _page!, chunk.X, chunk.Baseline - d * run.Size,
+                        chunk.X + Measure(run.Font, run.Size, chunk.Text.TrimEnd()), chunk.Baseline + (1.1 - d) * run.Size));
+                }
             }
             if (clipEmitted) cs.RestoreState();
             if (currentRun >= 0) cs.EndMarkedContent();
@@ -665,7 +680,7 @@ internal static partial class TaggedContentRenderer
                 _lineOpen = true;
             }
             var pieces = PlaceSpan(el._posHAlign, new Run(el, text, font, size), x,
-                ContentRight - (margin?.Right ?? 0), _lineBaseline);
+                _contentRight - (margin?.Right ?? 0), _lineBaseline);
             x = pieces[0].X;
 
             var mcid = _nextMcid++;
@@ -673,7 +688,7 @@ internal static partial class TaggedContentRenderer
             cs.SaveState();
             cs.BeginMarkedContent(el.Role, mcid);
             cs.SaveState();
-            cs.Rectangle(x, _lineBaseline - d * size, ContentRight - x, LineBox * size);
+            cs.Rectangle(x, _lineBaseline - d * size, _contentRight - x, LineBox * size);
             cs.Clip();
             foreach (var piece in pieces)
                 EmitTextChunk(font, size, piece.X, _lineBaseline, 0, 0, 0, piece.Text);
@@ -704,7 +719,7 @@ internal static partial class TaggedContentRenderer
 
             double width = Measure(font, size, text);
             double x = AlignedX(link._posHAlign, ContentLeft + (margin?.Left ?? 0),
-                ContentRight - (margin?.Right ?? 0), width);
+                _contentRight - (margin?.Right ?? 0), width);
             double baseline = _flowTop - (1 - d) * size;
             var mcid = _nextMcid++;
 
@@ -720,7 +735,7 @@ internal static partial class TaggedContentRenderer
             cs.FillEvenOdd();
             cs.RestoreState();
             cs.SaveState();
-            cs.Rectangle(x, baseline - d * size, ContentRight - x, LineBox * size);
+            cs.Rectangle(x, baseline - d * size, _contentRight - x, LineBox * size);
             cs.Clip();
             EmitTextChunk(font, size, x, baseline, 0, 0, 1, text);
             cs.RestoreState();
@@ -738,6 +753,15 @@ internal static partial class TaggedContentRenderer
 
         // ── figures ───────────────────────────────────────────────────
 
+        /// <summary>An SVG file: named .svg, or markup whose first bytes open an svg element.</summary>
+        private static bool IsSvg(string path, byte[] data)
+        {
+            if (path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) return true;
+            var head = System.Text.Encoding.UTF8.GetString(data, 0, Math.Min(data.Length, 512));
+            return head.TrimStart('﻿', ' ', '\r', '\n', '\t').StartsWith("<", StringComparison.Ordinal)
+                && head.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private void RenderFigure(LS.IllustrationElement fig)
         {
             var path = fig.ImagePath;
@@ -747,11 +771,14 @@ internal static partial class TaggedContentRenderer
             try { data = File.ReadAllBytes(path); }
             catch { return; }
 
+            // An SVG figure is rasterised; every other picture goes through the decoders
+            // Page.AddImage uses (GIF, BMP, TIFF and the rest), where it was all read as a
+            // JPEG and an SVG, BMP or GIF figure embedded as an image 0 pixels wide.
+            if (IsSvg(path, data) && ImageRasterizer.RasterizeSvg(data) is { } raster) data = raster;
             ImageStamp stamp;
-            var isPng = data.Length >= 4 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47;
             try
             {
-                stamp = isPng ? ImageStamp.FromPngData(data) : ImageStamp.FromJpegStream(new MemoryStream(data));
+                stamp = ImageStamp.FromEncodedBytes(data);
             }
             catch { return; }
 
@@ -777,7 +804,7 @@ internal static partial class TaggedContentRenderer
             PageBreakIfNeeded(h);
 
             double x = AlignedX(fig._posHAlign, ContentLeft + (margin?.Left ?? 0),
-                ContentRight - (margin?.Right ?? 0), w);
+                _contentRight - (margin?.Right ?? 0), w);
             double top = _flowTop;
             var resName = stamp.RegisterXObject(_page!);
             var mcid = _nextMcid++;
@@ -801,16 +828,7 @@ internal static partial class TaggedContentRenderer
 
         private void RenderTable(LS.TableElement table)
         {
-            // Rows in authored order: row groups (THead/TBody/TFoot) are
-            // transparent, direct TR children participate too.
-            var rows = new List<LS.TableTRElement>();
-            foreach (var child in table.ChildElements)
-            {
-                if (child is LS.TableTRElement tr) rows.Add(tr);
-                else if (child is LS.TableTHeadElement or LS.TableTBodyElement or LS.TableTFootElement)
-                    foreach (var sub in child.ChildElements)
-                        if (sub is LS.TableTRElement str) rows.Add(str);
-            }
+            var rows = TableRows(table);
             if (rows.Count == 0) return;
 
             var (margin, newPage, _) = Position(table);
@@ -822,6 +840,8 @@ internal static partial class TaggedContentRenderer
             int repeating = Math.Max(0, Math.Min(table.RepeatingRowsCount, rows.Count));
 
             var cs = _cs!;
+            // The columns a cell spanning rows still holds, with the rows it holds them for after the current one.
+            var held = new Dictionary<int, int>();
             cs.SaveState();
             // The whole table gets wrapped in its own marked content;
             // the id stays unreferenced in the structure tree (the cells carry
@@ -842,9 +862,9 @@ internal static partial class TaggedContentRenderer
                     cs.SaveState();
                     cs.BeginMarkedContent(table.Role, _nextMcid++);
                     for (var hr = 0; hr < repeating && hr < r; hr++)
-                        RenderTableRow(cs, rows[hr], tableLeft, rowSize, register: false);
+                        RenderTableRow(cs, rows[hr], tableLeft, rowSize, new Dictionary<int, int>(), register: false);
                 }
-                RenderTableRow(cs, rows[r], tableLeft, rowSize, register: true);
+                RenderTableRow(cs, rows[r], tableLeft, rowSize, held, register: true);
             }
 
             cs.EndMarkedContent();
@@ -853,38 +873,142 @@ internal static partial class TaggedContentRenderer
             _flowTop -= margin?.Bottom ?? 0;
         }
 
-        private void RenderTableRow(ContentStreamBuilder cs, LS.TableTRElement row,
-            double tableLeft, double rowSize, bool register)
+        /// <summary>A table's rows in authored order: row groups (THead/TBody/TFoot) are transparent, direct TR
+        /// children take part too.</summary>
+        private static List<LS.TableTRElement> TableRows(LS.TableElement table)
         {
-            double colX = tableLeft;
+            var rows = new List<LS.TableTRElement>();
+            foreach (var child in table.ChildElements)
+            {
+                if (child is LS.TableTRElement tr) rows.Add(tr);
+                else if (child is LS.TableTHeadElement or LS.TableTBodyElement or LS.TableTFootElement)
+                    foreach (var sub in child.ChildElements)
+                        if (sub is LS.TableTRElement str) rows.Add(str);
+            }
+            return rows;
+        }
+
+        private void RenderTableRow(ContentStreamBuilder cs, LS.TableTRElement row,
+            double tableLeft, double rowSize, Dictionary<int, int> held, bool register)
+        {
+            var top = _flowTop;
+            _flowTop = top - DrawTableRow(cs, row, tableLeft, DefaultColumnWidth, rowSize, top, held, register);
+            _pageHasContent = true;
+        }
+
+        /// <summary>Draw a row from <paramref name="top"/> down and return its height. Each cell takes as many
+        /// columns as it spans, after the columns a cell above still holds; its text wraps at its width, the row
+        /// is as tall as its tallest cell, and each cell is centred in the height it spans (the rows below a cell
+        /// spanning rows taken at the default height). A table inside a cell is drawn in it, its columns sharing
+        /// the cell's width.</summary>
+        private double DrawTableRow(ContentStreamBuilder cs, LS.TableTRElement row, double left, double columnWidth,
+            double rowSize, double top, Dictionary<int, int> held, bool register)
+        {
+            var heldAbove = held.Where(h => h.Value > 0).Select(h => h.Key).ToHashSet();
+            var cells = new List<(LS.StructureElement Cell, double X, double Width, int RowSpan, double Height)>();
+            int col = 0;
             foreach (var cell in row.ChildElements)
             {
                 if (cell is not (LS.TableTDElement or LS.TableTHElement)) continue;
-                var text = BlockText(cell);
+                while (heldAbove.Contains(col)) col++;
+                var (colSpan, rowSpan) = CellSpans(cell);
                 var (cellMargin, _, _) = Position(cell);
-                double x = colX + (cellMargin?.Left ?? 0);
-                double width = DefaultColumnWidth - (cellMargin?.Left ?? 0);
-                if (!string.IsNullOrEmpty(text))
-                {
-                    var (font, size) = ResolveRunFont(cell, null, 12f);
-                    double d = DescentRatio(font);
-                    double baseline = _flowTop - (1 - d) * size;
-                    var mcid = _nextMcid++;
-                    cs.SaveState();
-                    cs.BeginMarkedContent(cell.Role, mcid);
-                    cs.SaveState();
-                    cs.Rectangle(x, _flowTop - rowSize, width, LineBox * size);
-                    cs.Clip();
-                    EmitTextChunk(font, size, x, baseline, 0, 0, 0, text);
-                    cs.RestoreState();
-                    cs.EndMarkedContent();
-                    cs.RestoreState();
-                    if (register) RecordMcid(mcid, cell);
-                }
-                colX += DefaultColumnWidth;
+                double x = left + col * columnWidth + (cellMargin?.Left ?? 0);
+                double width = colSpan * columnWidth - (cellMargin?.Left ?? 0);
+                cells.Add((cell, x, width, rowSpan, CellHeight(cell, width, rowSize)));
+                for (var c = col; c < col + colSpan && rowSpan > 1; c++) held[c] = rowSpan - 1;
+                col += colSpan;
             }
-            _flowTop -= rowSize;
-            _pageHasContent = true;
+            foreach (var c in heldAbove) held[c]--;
+            var height = cells.Where(c => c.RowSpan == 1).Select(c => c.Height).DefaultIfEmpty(rowSize).Max();
+            foreach (var (cell, x, width, rowSpan, cellHeight) in cells)
+            {
+                var drop = (height + (rowSpan - 1) * rowSize - cellHeight) / 2;
+                if (cell.ChildElements.OfType<LS.TableElement>().FirstOrDefault() is { } nested)
+                    DrawNestedTable(cs, nested, x, width, rowSize, top - drop, register);
+                else
+                    DrawCellText(cs, cell, x, width, rowSize, top - drop, register);
+            }
+            return height;
+        }
+
+        /// <summary>The height a cell's content takes at <paramref name="width"/>: its wrapped lines one em apart, or
+        /// the rows of a table inside it.</summary>
+        private double CellHeight(LS.StructureElement cell, double width, double rowSize)
+        {
+            if (cell.ChildElements.OfType<LS.TableElement>().FirstOrDefault() is { } nested)
+                return Math.Max(rowSize, TableRows(nested).Count * rowSize);
+            var text = BlockText(cell);
+            if (string.IsNullOrEmpty(text)) return rowSize;
+            var (font, size) = ResolveRunFont(cell, null, 12f);
+            return rowSize + (WrapCellText(font, size, text, width).Count - 1) * size;
+        }
+
+        private static (int ColSpan, int RowSpan) CellSpans(LS.StructureElement cell) => cell switch
+        {
+            LS.TableTDElement td => (Math.Max(1, td.ColSpan), Math.Max(1, td.RowSpan)),
+            LS.TableTHElement th => (Math.Max(1, th.ColSpan), Math.Max(1, th.RowSpan)),
+            _ => (1, 1),
+        };
+
+        /// <summary>A cell's text, its lines wrapped at the cell's width one em apart under one clip, in the cell's
+        /// marked content; the height it takes.</summary>
+        private double DrawCellText(ContentStreamBuilder cs, LS.StructureElement cell, double x, double width,
+            double rowSize, double top, bool register)
+        {
+            var text = BlockText(cell);
+            if (string.IsNullOrEmpty(text)) return rowSize;
+            var (font, size) = ResolveRunFont(cell, null, 12f);
+            double d = DescentRatio(font);
+            var lines = WrapCellText(font, size, text, width);
+            double below = (lines.Count - 1) * size;
+            var mcid = _nextMcid++;
+            cs.SaveState();
+            cs.BeginMarkedContent(cell.Role, mcid);
+            cs.SaveState();
+            cs.Rectangle(x, top - rowSize - below, width, LineBox * size + below);
+            cs.Clip();
+            for (var i = 0; i < lines.Count; i++)
+                EmitTextChunk(font, size, x, top - (1 - d) * size - i * size, 0, 0, 0, lines[i]);
+            cs.RestoreState();
+            cs.EndMarkedContent();
+            cs.RestoreState();
+            if (register) RecordMcid(mcid, cell);
+            return rowSize + below;
+        }
+
+        /// <summary>Greedy word wrap at <paramref name="width"/>; a word wider than the cell stays whole on its line.</summary>
+        private List<string> WrapCellText(FontData font, float size, string text, double width)
+        {
+            var lines = new List<string>();
+            var line = new System.Text.StringBuilder();
+            foreach (var word in text.Split(' '))
+            {
+                var candidate = line.Length == 0 ? word : line + " " + word;
+                if (line.Length > 0 && Measure(font, size, candidate) > width + 0.01)
+                {
+                    lines.Add(line.ToString());
+                    line.Clear().Append(word);
+                }
+                else line.Clear().Append(candidate);
+            }
+            lines.Add(line.ToString());
+            return lines;
+        }
+
+        /// <summary>A table inside a cell: its rows from the cell's top, its columns sharing the cell's width; the height
+        /// it takes.</summary>
+        private double DrawNestedTable(ContentStreamBuilder cs, LS.TableElement table, double left, double width,
+            double rowSize, double top, bool register)
+        {
+            var rows = TableRows(table);
+            if (rows.Count == 0) return rowSize;
+            var columns = rows.Max(r => r.ChildElements.Where(c => c is LS.TableTDElement or LS.TableTHElement).Sum(c => CellSpans(c).ColSpan));
+            var held = new Dictionary<int, int>();
+            var y = top;
+            foreach (var row in rows)
+                y -= DrawTableRow(cs, row, left, width / Math.Max(1, columns), rowSize, y, held, register);
+            return top - y;
         }
 
         // ── structure wiring ──────────────────────────────────────────

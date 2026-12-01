@@ -5,11 +5,48 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>The styled flow: a container that neither paints nor frames hands the bottom margin its sheet states (a UA
+    /// one is the closing gap's) to the last block it
+    /// holds - the larger of the two, the margins collapsing (Chrome: a `margin-bottom: 15px` group round a paragraph of
+    /// `margin-bottom: 5px` stands 11.25 over what follows) - or both, under a class the sheet makes self-clearing with an
+    /// `:after { display: table }` box, which keeps them apart (a framework's `.form-group`: 3.75 + 11.25).</summary>
+    private static void SpendStyledContainerMarginBottom(ParseBlocksState pb, string closingClasses, int blocksBeforeClose)
+    {
+        var own = pb.popped;
+        if (pb.cv is not { uaNoFontDoc: true } cv || !own.UaBoxes || own.UaPadBox || own.MarginBottom <= 0 || !own.MarginBottomAuthored
+            || own.UaPlainPadBottomPt > 0 || pb.blocks.Count != blocksBeforeClose
+            || own.BlocksAtOpen < 0 || pb.blocks.Count <= own.BlocksAtOpen) return;
+        var last = pb.blocks[^1];
+        if (last.IsHardBreak && last.BgSpan == 0 && last.FrameSpan == 0) return;
+        var selfClearing = closingClasses.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(SelfClearingClasses(cv).Contains);
+        last.MarginBottom = selfClearing ? last.MarginBottom + own.MarginBottom : Math.Max(last.MarginBottom, own.MarginBottom);
+    }
+
+    /// <summary>The classes the sheet gives an `:after` (or `::after`) box of `display: table` - the clearfix that keeps a
+    /// container's margins from collapsing with its children's. Read once per conversion.</summary>
+    private static HashSet<string> SelfClearingClasses(ConvertState cv)
+    {
+        if (cv.selfClearingClasses is { } known) return known;
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match block in SafeRegex.Matches(cv.html, @"<style[^>]*>([\s\S]*?)</style>", RegexOptions.IgnoreCase))
+            foreach (Match rule in SafeRegex.Matches(SafeRegex.Replace(block.Groups[1].Value, @"/\*[\s\S]*?\*/", ""), @"([^{}]+)\{([^{}]*)\}"))
+            {
+                if (!SafeRegex.IsMatch(rule.Groups[2].Value, @"(?<![-\w])display\s*:\s*table\s*(?:;|$|!)", RegexOptions.IgnoreCase)) continue;
+                foreach (var sel in rule.Groups[1].Value.Split(','))
+                    if (SafeRegex.Match(sel.Trim(), @"\.([\w-]+)::?after$", RegexOptions.IgnoreCase) is { Success: true } m)
+                        set.Add(m.Groups[1].Value);
+            }
+        cv.selfClearingClasses = set;
+        return set;
+    }
+
     /// <summary>A closing block tag pops its style, flushes the run it held open, closes lists, fieldsets and pending borders, and records the margins the next block inherits.</summary>
     private static void CloseBlockTag(ParseBlocksState pb, string tag)
     {
         pb.popped = pb.styleStack.Count > 1 ? pb.styleStack.Pop() : pb.styleStack.Peek();
+        var closingClasses = pb.divClassStack.Count > 0 ? pb.divClassStack[^1] : "";
         if (pb.divClassStack.Count > 0) pb.divClassStack.RemoveAt(pb.divClassStack.Count - 1);
+        if (pb.divElemCache.Count > pb.divClassStack.Count) pb.divElemCache.RemoveRange(pb.divClassStack.Count, pb.divElemCache.Count - pb.divClassStack.Count);
         if (pb.divTagStack.Count > 0) pb.divTagStack.RemoveAt(pb.divTagStack.Count - 1);
         if (pb.divIdStack.Count > 0) pb.divIdStack.RemoveAt(pb.divIdStack.Count - 1);
         if (pb.divStyleStack.Count > 0) pb.divStyleStack.RemoveAt(pb.divStyleStack.Count - 1);
@@ -25,8 +62,25 @@ internal static partial class HtmlToPdfConverter
             && !(pb.popped.ListKind != 0 && InsideList(pb))
             ? UaBlockMarginEmOf(tag) * pb.popped.FontSize : 0;
         pb.closingElement = true;
+        var blocksBeforeClose = pb.blocks.Count;
         Flush(pb, pb.controlBoxes, pb.uaBlockRhythm, pb.articleRhythm, pb.spanPtTypography,pb.popped);
         pb.closingElement = false;
+        SpendStyledContainerMarginBottom(pb, closingClasses, blocksBeforeClose);
+        if (pb.popped.UaPadBox && pb.popped.UaBoxBottomSpacePt > 0 && pb.popped.BlocksAtOpen >= 0 && pb.blocks.Count > pb.popped.BlocksAtOpen
+            && !(ReferenceEquals(pb.blocks[^1].PadBoxStyle, pb.popped) && pb.blocks[^1].PadBottomPt > 0))
+            pb.blocks[^1].PadBottomPt += pb.popped.UaBoxBottomSpacePt;
+        // (...and so does a box's that neither paints nor frames: its bottom padding stands under its last block)
+        if (pb.popped.UaPlainPadBottomPt > 0 && pb.popped.BlocksAtOpen >= 0 && pb.blocks.Count > pb.popped.BlocksAtOpen)
+            pb.blocks[^1].PadBottomPt += pb.popped.UaPlainPadBottomPt;
+        // (a box that closes holding no block hands the top padding still pending on it - its container's, handed down
+        //  at its open - to the box after it: Chrome: a filled section's 10px top padding stands over its first row
+        //  though an empty search box opened it)
+        // (...and its own box stands as tall as its paddings, at least its min-height: Chrome: an empty Bootstrap
+        //  `.form-control-static` - 7px over 7px, min-height 34px of border box - holds its row 34px open)
+        if (pb.uaBoxes && pb.popped.BlocksAtOpen == pb.blocks.Count && !ReferenceEquals(pb.popped, pb.styleStack.Peek()))
+            CloseEmptyPlainBox(pb);
+        else if (pb.uaBoxes && pb.popped.UaMinBoxHeightPt > 0)
+            CloseAtomicLinePlainBox(pb);
         if (pb.cv?.profile.fieldListDoc == true)
         {
             // (a label whose row holds no value keeps its own row)
@@ -58,6 +112,7 @@ internal static partial class HtmlToPdfConverter
         // colour reached no block and nothing painted it, so bracket the children it did emit.
         // A container that DID flush its own line already paints per line and is left alone.
         CloseBackgroundSpanBox(pb);
+        CloseFrameSpanBox(pb);
         // page-break-after breaks AFTER this element's content — even when
         // it emitted nothing (the empty cover-separator <p>): the break
         // carries to whatever block flushes next.
@@ -69,6 +124,54 @@ internal static partial class HtmlToPdfConverter
             pb.blocks[^1].MarginBottom = Math.Max(pb.blocks[^1].MarginBottom, pb.closingMarginBottom);
         if (pb.closingGapPt > 0 && pb.blocks.Count > 0)
             pb.blocks[^1].UaClosingGapPt = Math.Max(pb.blocks[^1].UaClosingGapPt, pb.closingGapPt);
+    }
+
+    /// <summary>A box that closes holding no block stands its own paddings, floored by its min-height, as space in the
+    /// flow, and hands the top padding its container handed down to the box after it.</summary>
+    private static void CloseEmptyPlainBox(ParseBlocksState pb)
+    {
+        var own = pb.popped;
+        // (a box without a min-height hands its whole pending top padding on, its own included)
+        var handed = own.UaMinBoxHeightPt > 0 ? own.PadTop - own.OwnBoxPadTopPt : own.PadTop;
+        if (handed > 0) pb.styleStack.Peek().PadTop += handed;
+        own.PadTop = 0;
+        if (own.UaMinBoxHeightPt <= 0 || pb.blocks.Count == 0) return;
+        // (the box stands under the block before it, past that block's bottom margin, which the box keeps from
+        //  collapsing with the margins after it)
+        var before = pb.blocks[^1];
+        before.PadBottomPt += Math.Max(own.OwnBoxPadTopPt + own.UaPlainPadBottomPt, own.UaMinBoxHeightPt) + before.MarginBottom;
+        before.MarginBottom = 0;
+    }
+
+    /// <summary>A min-height box whose one line holds only a framed inline-block box (a form's empty tick box) under a
+    /// line of text: its own top padding stands between that text and the frame, and under the frame stand the line's
+    /// strut below its baseline, the box's bottom padding and what its min-height still asks for.</summary>
+    private static void CloseAtomicLinePlainBox(ParseBlocksState pb)
+    {
+        var own = pb.popped;
+        var (open, end) = (own.BlocksAtOpen, pb.blocks.Count);
+        if (open < 1 || end - open < 3 || pb.blocks[open - 1].Text.Length == 0
+            || pb.blocks[open].FrameSpan != 1 || pb.blocks[end - 1].FrameSpan != -1) return;
+        var innerPt = 0.0;
+        for (var i = open; i < end; i++)
+        {
+            var b = pb.blocks[i];
+            if (b.Text.Length > 0 || !b.IsHardBreak || b.HeightFloorStart || b.HeightFloorEnd || b.BgSpan != 0) return;
+            if (b.FrameSides is { Length: 4 } fw) innerPt += b.FrameSpan == 1 ? fw[0] : b.FrameSpan == -1 ? fw[2] : 0;
+            innerPt += b.ExplicitHeight;
+        }
+        // (an inline-block sits on the baseline: the line keeps the strut's half leading and descent under it)
+        var bodyFactor = pb.cv is { } cv ? StyledBodyLineFactor(cv) : 0;
+        var lineBoxPt = bodyFactor > 0 ? bodyFactor * own.FontSize : bodyFactor < 0 ? -bodyFactor : NormalLineHeightPt(own.FontSize);
+        var strutBelowPt = Math.Max(0, (lineBoxPt - (UaStrutAscent + UaStrutDescent) * own.FontSize) / 2 + UaStrutDescent * own.FontSize);
+        var boxPt = Math.Max(own.OwnBoxPadTopPt + innerPt + strutBelowPt + own.UaPlainPadBottomPt, own.UaMinBoxHeightPt);
+        // (a wrapper closing round the same line - a grid column's 1px floor - asks for no more than the box inside it)
+        var underPt = boxPt - own.OwnBoxPadTopPt - innerPt;
+        if (underPt <= pb.blocks[end - 1].PadBottomPt) return;
+        var text = pb.blocks[open - 1];
+        text.PadBottomPt += own.OwnBoxPadTopPt + text.MarginBottom;
+        text.MarginBottom = 0;
+        pb.blocks[end - 1].PadBottomPt = underPt;
     }
 
     /// <summary>True while an open list encloses the current style stack.</summary>
@@ -87,6 +190,15 @@ internal static partial class HtmlToPdfConverter
             pb.emphasisRestorePending = true;
     }
 
+    /// <summary>The open option becomes an entry - its text collapsed, an empty or whitespace-only option a blank
+    /// entry, as a browser lists it; text between options is dropped.</summary>
+    private static void FlushSelectOption(ParseBlocksState pb)
+    {
+        if (pb.optionOpen) pb.selectOptions.Add(CollapseWs(pb.curOptionText.ToString()));
+        pb.curOptionText.Clear();
+        pb.optionOpen = false;
+    }
+
     /// <summary>A closing span closes the underline, bold and italic runs its inline style opened.</summary>
     private static void CloseSpanEmphasisRuns(ParseBlocksState pb)
     {
@@ -97,6 +209,19 @@ internal static partial class HtmlToPdfConverter
             if (pb.inlineUnderDepth > 0 && --pb.inlineUnderDepth == 0
                 && pb.currentText.Length > pb.inlineUnderStart)
                 pb.rawUnders.Add((pb.inlineUnderStart, pb.currentText.Length));
+            if (pb.openUnderColors.Count > 0 && pb.openUnderColors.Peek().depth == pb.spanDepth)
+            {
+                var (_, ucStart, ucColour) = pb.openUnderColors.Pop();
+                if (pb.currentText.Length > ucStart) pb.rawUnderColors.Add((ucStart, pb.currentText.Length, ucColour));
+            }
+        }
+        // ...and the strike run its inline line-through opened.
+        if (pb.uaStrikeSpanDepths.Count > 0 && pb.uaStrikeSpanDepths.Peek() == pb.spanDepth)
+        {
+            pb.uaStrikeSpanDepths.Pop();
+            if (pb.inlineStrikeDepth > 0 && --pb.inlineStrikeDepth == 0
+                && pb.currentText.Length > pb.inlineStrikeStart)
+                pb.rawStrikes.Add((pb.inlineStrikeStart, pb.currentText.Length));
         }
         // …and the bold / italic runs its inline style opened.
         if (pb.styleBoldSpanDepths.Count > 0 && pb.styleBoldSpanDepths.Peek() == pb.spanDepth)
@@ -192,11 +317,7 @@ internal static partial class HtmlToPdfConverter
             pb.inSelect = false; pb.inSelectedOption = false;
             var chosen = CollapseWs(pb.selectedText.ToString());
             pb.selectedText.Clear();
-            if (pb.curOptionText.Length > 0)
-            {
-                pb.selectOptions.Add(CollapseWs(pb.curOptionText.ToString()));
-                pb.curOptionText.Clear();
-            }
+            FlushSelectOption(pb);
             if (pb.controlBoxes)
             {
                 // The combo box occupies its own control box on the line: as
@@ -234,11 +355,7 @@ internal static partial class HtmlToPdfConverter
         }
         if (tag.Equals("option", StringComparison.OrdinalIgnoreCase))
         {
-            if (pb.curOptionText.Length > 0)
-            {
-                pb.selectOptions.Add(CollapseWs(pb.curOptionText.ToString()));
-                pb.curOptionText.Clear();
-            }
+            FlushSelectOption(pb);
             pb.inSelectedOption = false;
             return false;
         }
@@ -307,7 +424,7 @@ internal static partial class HtmlToPdfConverter
             if (pb.blocks.Count > 0)
                 pb.blocks[^1].MarginBottom = Math.Max(pb.blocks[^1].MarginBottom, pMb);
         }
-        if (pb.trackBoldRuns && tag.ToLowerInvariant() is "b" or "strong")
+        if (tag.ToLowerInvariant() is "b" or "strong")
         {
             if (pb.inlineBoldDepth > 0 && --pb.inlineBoldDepth == 0
                 && pb.currentText.Length > pb.inlineBoldStart)
@@ -318,22 +435,22 @@ internal static partial class HtmlToPdfConverter
             if (pb.browserUa || pb.sheetElementTypography || pb.wordMail) return false;
             ArmEmphasisRestore(pb);
         }
-        if (pb.trackBoldRuns && !pb.browserUa && tag.ToLowerInvariant() is "i" or "em")
+        if (!pb.browserUa && tag.ToLowerInvariant() is "i" or "em")
         {
             if (pb.inlineItalicDepth > 0 && --pb.inlineItalicDepth == 0
                 && pb.currentText.Length > pb.inlineItalicStart)
                 pb.rawItalics.Add((pb.inlineItalicStart, pb.currentText.Length));
             ArmEmphasisRestore(pb);
         }
-        if ((pb.inlineEmphasisRuns || pb.browserUa)
-            && tag.Equals("u", StringComparison.OrdinalIgnoreCase))
+        var closing = tag.ToLowerInvariant();
+        if (((pb.inlineEmphasisRuns || pb.browserUa) && closing == "u") || (pb.browserUa && closing == "ins"))
         {
             if (pb.inlineUnderDepth > 0 && --pb.inlineUnderDepth == 0
                 && pb.currentText.Length > pb.inlineUnderStart)
                 pb.rawUnders.Add((pb.inlineUnderStart, pb.currentText.Length));
             return false;
         }
-        if (pb.browserUa && tag.ToLowerInvariant() is "strike" or "s" or "del")
+        if (pb.browserUa && closing is "strike" or "s" or "del")
         {
             if (pb.inlineStrikeDepth > 0 && --pb.inlineStrikeDepth == 0
                 && pb.currentText.Length > pb.inlineStrikeStart)

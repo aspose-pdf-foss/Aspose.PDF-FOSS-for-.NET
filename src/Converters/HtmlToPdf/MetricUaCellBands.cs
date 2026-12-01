@@ -48,7 +48,7 @@ internal static partial class HtmlToPdfConverter
         if (!italic || face is null) return 0;
         var upright = face + (bold ? " Bold" : "");
         var name = upright + " Italic";
-        var exists = _italicFaceExists.GetOrAdd(name, n =>
+        var exists = Text.FontRepository.FaceCache(_italicFaceExists, name).GetOrAdd(name, n =>
         {
             // (the repository resolves a missing style to the family's nearest file: an italic
             // that comes back as the upright's own bytes is no italic)

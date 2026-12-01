@@ -121,7 +121,7 @@ public partial class FloatingBox : BaseParagraph
         // The fragment's own colour, else black: the text used to inherit whatever fill
         // was current, the box's background colour included.
         var fg = textFragment.TextState.ForegroundColor ?? Color.Black;
-        bx.builder.SetFillColor(fg.R / 255.0, fg.G / 255.0, fg.B / 255.0);
+        bx.builder.SetFillColor(fg);
         if (textFragment.TextState.Rotation % FullTurn != 0)
         {
             BuildTurnedTextParagraph(bx, textFragment, faceName, fontResName, fragLines);
@@ -135,7 +135,11 @@ public partial class FloatingBox : BaseParagraph
             var lineText = lines[li];
             // Move down by font size for each line (PDF text is baseline-positioned)
             bx.contentY -= fontSize;
-            if (bx.contentY < bx.boxY + bx.padBottom)
+            // A line taller than the box itself fits no box on any page: it is drawn where it
+            // stands, running over the box's bottom edge, rather than carried to a page that
+            // could not show it either - the text was lost and an empty page opened for it.
+            var tallerThanBox = Height > 0 && fontSize > Height - bx.padTop - bx.padBottom;
+            if (bx.contentY < bx.boxY + bx.padBottom && !tallerThanBox)
             {
                 // Out of box: the rest of the fragment CONTINUES rather than being
                 // dropped. A fixed-height box bounds what it shows, and the remainder

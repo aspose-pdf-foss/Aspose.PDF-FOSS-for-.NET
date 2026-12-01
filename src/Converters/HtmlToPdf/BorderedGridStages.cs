@@ -342,6 +342,10 @@ internal static partial class HtmlToPdfConverter
         {
             RenderGridCellContent(bg, mps, bw, face, boldFace, fm, p, pageWidth, pageHeight, marginTop, marginBottom, baseFontSize, css, doc, docFontDict, loadOptions, invc, stdSerif, wrapperStacks, rmtAnchorColor, r, c);
         }
+        // (a UA form page's controls are fields seated in their cells)
+        if (mps.uaFormCells && c < r.Count && (r[c].InputBoxes is { Count: > 0 } || r[c].LeadCheckboxName is not null))
+            RenderGridCellControls(doc, bg.borderPage, r[c], bg.colXB, pageHeight - bg.rowTopTd, bg.boxW, bg.cellBoxH, bw + p,
+                CellFaceName(face, boldFace, r[c]), r[c].FontSize ?? mps.fontSize);
         // (a collapsed grid's neighbours share one rule: the next box starts a border
         // width inside this one, so their vertical strokes coincide)
         bg.colXB += bg.boxW + s - (mps.attrCollapse ? bw : 0);
@@ -412,7 +416,7 @@ internal static partial class HtmlToPdfConverter
                     pageHeight, marginTop, marginBottom, face, fm,
                     docFontDict, stdSerif, baseFontSize,
                     wrapperStacks: true, symInsetPt: 0,
-                    loadOptions: loadOptions, hostCellPadPt: p);
+                    loadOptions: loadOptions, uaFormCells: mps.uaFormCells, hostCellPadPt: p);
             bg.borderPage = sub.page;
             bg.rowSubBotTd = Math.Max(bg.rowSubBotTd, pageHeight - sub.y);
         }

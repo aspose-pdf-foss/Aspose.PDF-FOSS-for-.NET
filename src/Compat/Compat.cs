@@ -186,19 +186,24 @@ internal static class Compat
 
     // ── Cryptography ──────────────────────────────────────────────────────────────
     // ⚠ The WebAssembly (WASI) build answers System.Security.Cryptography with PlatformNotSupportedException (see
-    // RandomBytes below), and HTML export and the image extractor name each picture by its SHA-1. Where the platform
-    // hash is missing, the library's own SHA-1 (the one its signature and PKCS#12 code already use) answers the same
-    // digest; every platform that has the hash keeps using it.
-    private static readonly bool HasPlatformSha1 = ProbePlatformSha1();
+    // RandomBytes below): HTML export and the image extractor name each picture by its SHA-1, and resource and image
+    // optimization find duplicate streams by their SHA-256. Where a platform hash is missing, the library's own
+    // implementation (the one its signature, PKCS#12 and encryption code already use) answers the same digest; every
+    // platform that has the hash keeps using it.
+    private static readonly bool HasPlatformSha1 = HasPlatformHash(PlatformSha1);
+    private static readonly bool HasPlatformSha256 = HasPlatformHash(PlatformSha256);
+    private static readonly bool HasPlatformMd5 = HasPlatformHash(PlatformMd5);
 
-    private static bool ProbePlatformSha1()
+    private static bool HasPlatformHash(Func<byte[], byte[]> hash)
     {
         try
         {
-            PlatformSha1(Array.Empty<byte>());
+            hash(Array.Empty<byte>());
             return true;
         }
-        catch (PlatformNotSupportedException)
+        // A browser's runtime has the cryptography classes and lacks single algorithms: it answers a hash it does
+        // not carry (MD5) with a CryptographicException naming the algorithm, not with the platform's refusal.
+        catch (Exception e) when (e is PlatformNotSupportedException or CryptographicException)
         {
             return false;
         }
@@ -207,23 +212,29 @@ internal static class Compat
     public static byte[] Sha1(byte[] data) =>
         HasPlatformSha1 ? PlatformSha1(data) : Aspose.Pdf.Security.HmacSha.Sha1Hash(data);
 
+    public static byte[] Sha256(byte[] data) =>
+        HasPlatformSha256 ? PlatformSha256(data) : Aspose.Pdf.Security.ShaDigest.Sha256(data);
+
+    public static byte[] Md5(byte[] data) =>
+        HasPlatformMd5 ? PlatformMd5(data) : Aspose.Pdf.Security.Md5Digest.Hash(data);
+
 #pragma warning disable S4790 // SHA-1 and MD5 as the PDF standard security handler and signature digests require
 #if NET5_0_OR_GREATER
     private static byte[] PlatformSha1(byte[] data) => SHA1.HashData(data);
-    public static byte[] Sha256(byte[] data) => SHA256.HashData(data);
-    public static byte[] Md5(byte[] data) => MD5.HashData(data);
+    private static byte[] PlatformSha256(byte[] data) => SHA256.HashData(data);
+    private static byte[] PlatformMd5(byte[] data) => MD5.HashData(data);
 #else
     private static byte[] PlatformSha1(byte[] data)
     {
         using var sha1 = SHA1.Create();
         return sha1.ComputeHash(data);
     }
-    public static byte[] Sha256(byte[] data)
+    private static byte[] PlatformSha256(byte[] data)
     {
         using var sha256 = SHA256.Create();
         return sha256.ComputeHash(data);
     }
-    public static byte[] Md5(byte[] data)
+    private static byte[] PlatformMd5(byte[] data)
     {
         using var md5 = MD5.Create();
         return md5.ComputeHash(data);
@@ -477,12 +488,22 @@ internal static class Compat
     public static System.Security.Cryptography.X509Certificates.X509Certificate2 LoadPkcs12(
         byte[] pfx, string password, System.Security.Cryptography.X509Certificates.X509KeyStorageFlags flags)
         => System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(pfx, password, flags);
+    public static System.Security.Cryptography.X509Certificates.X509Certificate2Collection LoadPkcs12Collection(
+        byte[] pfx, string password, System.Security.Cryptography.X509Certificates.X509KeyStorageFlags flags)
+        => System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12Collection(pfx, password, flags);
 #else
     public static System.Security.Cryptography.X509Certificates.X509Certificate2 LoadCertificate(byte[] der) => new(der);
     public static System.Security.Cryptography.X509Certificates.X509Certificate2 LoadCertificateFromFile(string path) => new(path);
     public static System.Security.Cryptography.X509Certificates.X509Certificate2 LoadPkcs12(
         byte[] pfx, string password, System.Security.Cryptography.X509Certificates.X509KeyStorageFlags flags)
         => new(pfx, password, flags);
+    public static System.Security.Cryptography.X509Certificates.X509Certificate2Collection LoadPkcs12Collection(
+        byte[] pfx, string password, System.Security.Cryptography.X509Certificates.X509KeyStorageFlags flags)
+    {
+        var collection = new System.Security.Cryptography.X509Certificates.X509Certificate2Collection();
+        collection.Import(pfx, password, flags);
+        return collection;
+    }
 #endif
 
     // ── DSA / ECDSA signatures in RFC 3279 DER form ───────────────────────────────

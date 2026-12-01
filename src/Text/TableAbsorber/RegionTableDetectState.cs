@@ -44,5 +44,7 @@ private sealed class RegionTableDetectState
     public List<TextRun> runs = default!;
     public List<HEdge> hEdges = default!;
     public List<VEdge> vEdges = default!;
+    // The boxes of the grids nested in this region's lattice: the row holding one is one cell round it.
+    public List<RuleBox> nestedBoxes = new();
 }
 }

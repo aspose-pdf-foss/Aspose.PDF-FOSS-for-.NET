@@ -418,6 +418,9 @@ public partial class TextStamp : Stamp
     // Uses the block's real (metrics-derived, post-scale) width so Right/Center
     // alignment keeps the text inside the page instead of overflowing — the old
     // 0.5-em-per-char estimate placed a 42pt right-aligned stamp off the page.
+    /// <summary>The height of a stamp line's box, in ems.</summary>
+    private const double LineBoxEm = 1.1;
+
     private (double originX, double topBaseline) ComputeBlockOrigin(
         Page page, double scaledBlockWidth, double fontSize, double lineHeight, int rowCount,
         string baseFontName)
@@ -434,7 +437,7 @@ public partial class TextStamp : Stamp
             HorizontalAlignment.Right => pageWidth - scaledBlockWidth - RightMargin,
             // LeftMargin stands in when no XIndent is set — the same fallback the
             // CID-stamp block placement applies.
-            _ => XIndent > 0 ? XIndent : LeftMargin,
+            _ => XIndent != 0 ? XIndent : LeftMargin,
         };
 
         // topBaseline is the first line's baseline. Top: one line below the top
@@ -445,9 +448,11 @@ public partial class TextStamp : Stamp
         // declared YIndent to BE the baseline, which seats exactly there.
         var d = Aspose.Pdf.Text.Standard14Fonts.GetDescent(baseFontName);
         var descentInset = (d < 0 ? -d / 1000.0 : 0.2) * fontSize;
+        // Top: a line's box is 1.1 em tall with the baseline a descent above its foot, and the box hangs from
+        // the top margin - a 28 pt Arial line under a margin of 7 seats its baseline 31.89 below the edge.
         var topBaseline = VerticalAlignment switch
         {
-            VerticalAlignment.Top => pageHeight - TopMargin - fontSize,
+            VerticalAlignment.Top => pageHeight - TopMargin - (LineBoxEm * fontSize - descentInset),
             VerticalAlignment.Center => (pageHeight + blockHeight) / 2 - fontSize,
             VerticalAlignment.Bottom => YIndent + BottomMargin + blockHeight - fontSize
                 + (YIndentIsBaseline ? 0 : descentInset),

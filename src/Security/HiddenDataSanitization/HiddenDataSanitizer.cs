@@ -269,6 +269,16 @@ public sealed class HiddenDataSanitizer
         foreach (var dict in Dictionaries(document)) dict.Remove("PieceInfo");
     }
 
+    /// <summary>The optimizer's private-information step: the page-piece data (/PieceInfo) of
+    /// pages, forms and every other object below the catalog. The catalog's own document-level
+    /// entry stays - this pass shrinks the content, the sanitizer above removes everything.</summary>
+    internal static void RemovePagePieceInfo(Document document)
+    {
+        var catalog = document.Catalog;
+        foreach (var dict in Dictionaries(document))
+            if (!ReferenceEquals(dict, catalog)) dict.Remove("PieceInfo");
+    }
+
     /// <summary>Every dictionary reachable from the trailer, each once (a stream by its
     /// dictionary). Each is handed out before the walk goes into it, so an entry removed from it
     /// is not walked.</summary>

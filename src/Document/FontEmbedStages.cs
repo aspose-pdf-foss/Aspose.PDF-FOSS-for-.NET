@@ -85,6 +85,9 @@ public sealed partial class Document
     private void EmbedOneFont(FontEmbedState ef, PdfDictionary fontDict)
     {
         if (!ef.done.Add(fontDict)) return;
+        // A font this session embedded to re-face text carries its program already: embedding
+        // "the face it names" again would put a stand-in in its place.
+        if (IsReplacementFont(fontDict)) return;
         // Consume the transient "embed full, don't subset" marker (set by
         // Font.IsSubset = false). Removed here so it never reaches the output.
         var embedFull = fontDict.GetBool("AsposeEmbedFull");

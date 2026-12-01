@@ -57,6 +57,10 @@ public sealed partial class ParagraphAbsorber
     /// bearing alone moves a left edge by a few tenths of a point.</summary>
     private const double MinShiftEm = 0.1;
 
+    /// <summary>How many of the paragraph's own line pitches a line must stand below a short line to open a paragraph
+    /// (the sample's 19.4 pt after a 14.4 pt pitch is 1.35).</summary>
+    private const double ParagraphGapPitches = 1.3;
+
     /// <summary>The shift a non-capital lead needs after a short line (a half-em
     /// page number stays, a 26 em table row leaves).</summary>
     private const double LargeShiftEm = 2.0;

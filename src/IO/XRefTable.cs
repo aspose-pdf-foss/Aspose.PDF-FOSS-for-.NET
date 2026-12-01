@@ -281,6 +281,54 @@ internal sealed partial class XRefTable
         ReadXrefStream(data, offset, visited);
     }
 
+    // The file the table is read from when the file is read through a source; every
+    // section is then found by its offset there and parsed from a window of its own.
+    private PdfSource? _source;
+
+    private const int StartXrefReach = 1024;
+    private const int SectionHeadReach = 32;
+
+    /// <summary>
+    /// Read the entire xref structure of a file read through a source. Only a file whose final
+    /// startxref leads to a readable chain is read this way; anything else throws, and the caller
+    /// loads the file whole to repair it.
+    /// </summary>
+    internal static XRefTable Read(PdfSource source)
+    {
+        var tail = source.ReadBytes(Math.Max(0, source.Length - StartXrefReach), StartXrefReach);
+        var table = new XRefTable { _source = source };
+        table.ReadXrefAtSource(FindStartXref(tail), new HashSet<long>());
+        if (table._trailer is null || !table._trailer.ContainsKey("Root"))
+            throw new InvalidOperationException("The root object missing or invalid");
+        return table;
+    }
+
+    private void ReadXrefAtSource(long offset, HashSet<long> visited)
+    {
+        if (!visited.Add(offset))
+            return; // circular chain protection
+
+        var source = _source!;
+        var head = source.ReadBytes(offset, SectionHeadReach);
+        var pos = (int)SkipWhitespace(head, 0);
+        if (pos + 4 > head.Length || !head.AsSpan(pos, 4).SequenceEqual("xref"u8))
+        {
+            ReadXrefStream([], offset, visited);
+            return;
+        }
+
+        // A table runs to its trailer, and the trailer to the startxref that closes the section.
+        var start = offset + pos;
+        var trailerAt = source.IndexOf("trailer"u8, start, source.Length);
+        if (trailerAt < 0)
+            throw new InvalidOperationException($"Cross-reference table at offset {start} has no trailer");
+        var closing = source.IndexOf("startxref"u8, trailerAt, source.Length);
+        var end = closing < 0 ? source.Length : closing;
+        if (end - start > PdfSource.LargestWholeFile)
+            throw new InvalidOperationException($"Cross-reference table at offset {start} is not bounded");
+        ReadTraditionalXref(source.ReadBytes(start, (int)(end - start)), 0, visited);
+    }
+
     /// <summary>
     /// Read the entire xref structure from raw PDF bytes.
     /// </summary>
@@ -380,6 +428,12 @@ internal sealed partial class XRefTable
 
     private void ReadXrefAt(byte[] data, long offset, HashSet<long> visited)
     {
+        if (_source is not null)
+        {
+            ReadXrefAtSource(offset, visited);
+            return;
+        }
+
         if (!visited.Add(offset))
             return; // circular chain protection
 
@@ -430,10 +484,16 @@ internal sealed partial class XRefTable
         xs.data = data;
         xs.offset = offset;
         xs.visited = visited;
-        xs.parser = new PdfParser(xs.data);
-        xs.parser.Lexer.Position = xs.offset;
-
-        xs.indirectObj = xs.parser.ParseIndirectObject();
+        if (_source is not null)
+        {
+            xs.indirectObj = PdfParser.ParseIndirectAt(_source, xs.offset, lengthResolver: null, lenient: true);
+        }
+        else
+        {
+            xs.parser = new PdfParser(xs.data);
+            xs.parser.Lexer.Position = xs.offset;
+            xs.indirectObj = xs.parser.ParseIndirectObject();
+        }
         if (xs.indirectObj.Value is not PdfStream stream)
             throw new InvalidOperationException($"Expected xref stream at offset {xs.offset}");
 

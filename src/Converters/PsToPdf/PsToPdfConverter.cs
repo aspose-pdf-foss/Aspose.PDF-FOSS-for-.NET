@@ -42,12 +42,67 @@ internal static class PsToPdfConverter
         source = EncapsulatedSection(source ?? new byte[0]);
         var graphics = new PsGraphics();
         ApplyEncapsulatedExtent(graphics, source);
-        var interpreter = new PsInterpreter(graphics)
+        // A spool file may hold several print jobs, each opened by the printer's exit escape and a PJL header: each
+        // runs as a job of its own - a fresh interpreter on the same run of pages - so a fault in one ends that job,
+        // not the ones after it.
+        foreach (var job in PostScriptJobs(source))
         {
-            Fonts = new PsFontLibrary(options?.FontsFolders ?? new string[0]),
-        };
-        RunGuarded(interpreter, source);
+            var interpreter = new PsInterpreter(graphics)
+            {
+                Fonts = new PsFontLibrary(options?.FontsFolders ?? new string[0]),
+            };
+            RunGuarded(interpreter, job);
+        }
         return BuildDocument(graphics);
+    }
+
+    /// <summary>The Universal Exit Language escape a printer job opens (and closes) with: ESC %-12345X.</summary>
+    private static readonly byte[] UniversalExit = { 0x1B, (byte)'%', (byte)'-', (byte)'1', (byte)'2', (byte)'3', (byte)'4', (byte)'5', (byte)'X' };
+
+    /// <summary>The PostScript of each job in <paramref name="source"/>: the parts between exit escapes, each without
+    /// its PJL command lines (<c>@PJL ...</c>, up to the one that enters PostScript). A source with no escape is one
+    /// job, whole.</summary>
+    private static IEnumerable<byte[]> PostScriptJobs(byte[] source)
+    {
+        var cuts = new List<int>();
+        for (var k = source.AsSpan().IndexOf(UniversalExit); k >= 0;)
+        {
+            cuts.Add(k);
+            var next = source.AsSpan(k + UniversalExit.Length).IndexOf(UniversalExit);
+            k = next < 0 ? -1 : k + UniversalExit.Length + next;
+        }
+        if (cuts.Count == 0)
+        {
+            yield return source;
+            yield break;
+        }
+        var start = 0;
+        foreach (var cut in cuts.Append(source.Length))
+        {
+            var job = SkipPjl(source.AsSpan(start, cut - start));
+            if (job.Any(c => !IsLineSpace(c))) yield return job;
+            start = Math.Min(source.Length, cut + UniversalExit.Length);
+        }
+    }
+
+    private static bool IsLineSpace(byte c) => c is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
+
+    /// <summary>A job's text without its leading PJL lines.</summary>
+    private static byte[] SkipPjl(ReadOnlySpan<byte> part)
+    {
+        var at = 0;
+        while (at < part.Length)
+        {
+            var line = part[at..];
+            var end = line.IndexOfAny((byte)'\r', (byte)'\n');
+            var text = end < 0 ? line : line[..end];
+            var lead = 0;
+            while (lead < text.Length && text[lead] is (byte)' ' or (byte)'\t') lead++;
+            if (!text[lead..].StartsWith("@PJL"u8)) break;
+            at += end < 0 ? line.Length : end + 1;
+            while (at < part.Length && part[at] is (byte)'\r' or (byte)'\n') at++;
+        }
+        return part[at..].ToArray();
     }
 
     /// <summary>Convert to the PDF bytes the document loader wants.</summary>

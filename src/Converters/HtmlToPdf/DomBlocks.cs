@@ -121,8 +121,9 @@ internal static partial class HtmlToPdfConverter
         IReadOnlyDictionary<string, Dictionary<string, string>>? css)
     {
         var fg = new FlexGrid();
+        var modelled = new HashSet<HtmlNode>();
         foreach (var h in host.Descendants())
-            if (h.Tag == "h1") { fg.Title = DomText(h, css); break; }
+            if (h.Tag == "h1") { fg.Title = DomText(h, css); modelled.Add(h); break; }
 
 
         foreach (var row in host.Descendants())
@@ -135,12 +136,34 @@ internal static partial class HtmlToPdfConverter
             foreach (var cell in row.Children)
 #pragma warning restore S3267
             {
+                var before = fr.Cells.Count;
                 if (!ParseFlexGridCell(fr, cell, css)) break;
+                if (fr.Cells.Count > before) modelled.Add(cell);
             }
             if (fr.Cells.Count > 0) fg.Rows.Add(fr);
         }
-        return fg.Rows.Count >= 4 ? new Block { Text = "", Flex = fg } : null;
+        return fg.Rows.Count >= 4 && !HasInkOutside(host, modelled) ? new Block { Text = "", Flex = fg } : null;
     }
+
+    /// <summary>Whether the host carries ink the grid does not draw: text or a picture standing outside
+    /// every cell and the title, or a plain cell built of blocks of its own, whose lines the cell's one
+    /// wrapping paragraph would run together. Such a container is no waybill grid and goes to the flow.</summary>
+    private static bool HasInkOutside(HtmlNode host, HashSet<HtmlNode> modelled)
+    {
+        foreach (var n in host.Descendants())
+        {
+            var block = n.Tag is "div" or "p" or "table" or "ul" or "ol" or "img";
+            var ink = n.Tag == "img" || (n.Tag.Length == 0 && !string.IsNullOrWhiteSpace(DecodeEntities(n.Text)));
+            if (!block && !ink) continue;
+            HtmlNode? cell = null;
+            for (var p = n.Parent; p is not null && p != host && cell is null; p = p.Parent)
+                if (modelled.Contains(p)) cell = p;
+            if (cell is null ? ink && !modelled.Contains(n) : block && !HasDefinitionList(cell)) return true;
+        }
+        return false;
+    }
+
+    private static bool HasDefinitionList(HtmlNode cell) => cell.Tag == "h1" || cell.Children.Exists(c => c.Tag == "dl");
 
     /// <summary>Build a centered search-form block from a &lt;form&gt; with a text
     /// input and submit buttons. All geometry comes from the stylesheet: the centered

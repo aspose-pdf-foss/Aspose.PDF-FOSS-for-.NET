@@ -22,7 +22,23 @@ public sealed partial class Document
 
     /// <summary>Resolve a family in a style for this flow, under a resource name of its own.</summary>
     private static UaFace? TryLoadInlineFace(HtmlInlineFlowState st, string family, bool bold, bool italic) =>
-        UaFace.TryLoad(family, bold, italic, "FUa" + (st.faceCount + 1)) is { } face && ++st.faceCount > 0 ? face : null;
+        (TryLoadDeclaredFace(st, family, bold, italic) ?? UaFace.TryLoad(family, bold, italic, "FUa" + (st.faceCount + 1))) is { } face && ++st.faceCount > 0 ? face : null;
+
+    /// <summary>The weight from which a declared face is named a bold one.</summary>
+    private const int DeclaredBoldWeight = 600;
+
+    /// <summary>A face the fragment's own sheet declares for the family (@font-face, also behind an
+    /// @import) comes before an installed one of the same name: its program is read once per flow.</summary>
+    private static UaFace? TryLoadDeclaredFace(HtmlInlineFlowState st, string family, bool bold, bool italic)
+    {
+        st.declaredFaces ??= Converters.HtmlToPdfConverter.FragmentFaces(st.hl.html.HtmlContent ?? "", st.hl.html.HtmlLoadOptions);
+        if (Converters.HtmlToPdfConverter.ChooseFragmentFace(st.declaredFaces, family, bold, italic) is not { } declared) return null;
+        if (!st.declaredPrograms.TryGetValue(declared, out var program))
+            st.declaredPrograms[declared] = program = Converters.HtmlToPdfConverter.FragmentFaceProgram(declared);
+        if (program is null) return null;
+        var name = declared.Family + (declared.Weight >= DeclaredBoldWeight ? " Bold" : "") + (declared.Italic ? " Italic" : "");
+        return UaFace.FromProgram(program, name, "FUa" + (st.faceCount + 1));
+    }
 
     /// <summary>The pair-kerned advance of <paramref name="text"/> in the run's face at its size.</summary>
     private static double InlineTextWidth(HtmlInlineFlowState st, HtmlInlineItem item, string text)
@@ -68,18 +84,22 @@ public sealed partial class Document
         {
             var thick = size * FlowLayout.HtmlDecoThicknessEm;
             var y = baseline - size * FlowLayout.HtmlUnderlineDropEm;
-            csb.SetStrokeColor(fore ?? Color.FromArgb(0, 0, 0)).SetLineWidth(thick)
+            csb.SetStrokeColor(item.UnderlineColor ?? fore ?? Color.FromArgb(0, 0, 0)).SetLineWidth(thick)
                .MoveTo(x0, y).LineTo(x0 + c.W, y).Stroke();
         }
         csb.RestoreState();
         if (item.Href is { Length: > 0 } href)
             st.flow.QueueLink(new Rectangle(x0, baseline - face.Descent(size), x0 + c.W, baseline + face.Ascent(size)),
-                new WebHyperlink(InlineHrefUrl(href, st.hl.html.HtmlLoadOptions?.BasePath)));
+                new WebHyperlink(InlineHrefUrl(href, st.hl.html.HtmlContent, st.hl.html.HtmlLoadOptions?.BasePath)));
     }
 
-    /// <summary>A relative href becomes a file URI under the fragment's base path.</summary>
-    private static string InlineHrefUrl(string href, string? basePath)
+    /// <summary>A relative href joins the fragment's web base, else becomes a file URI under its base path.</summary>
+    private static string InlineHrefUrl(string href, string? html, string? basePath)
     {
+        // A web base - the fragment's own <base href>, else a URL base path - joins the href as a browser
+        // joins it (a root-relative path goes to the site root).
+        if (Converters.HtmlToPdfConverter.LinkBase(html ?? string.Empty, basePath) is { } web)
+            return Converters.HtmlToPdfConverter.ResolveLinkUrl(href, web);
         if (SafeRegex.IsMatch(href, @"^[a-zA-Z][a-zA-Z0-9+.-]*:") || string.IsNullOrEmpty(basePath))
             return href;
         try { return new Uri(System.IO.Path.Combine(basePath, href)).AbsoluteUri; }
@@ -94,10 +114,14 @@ public sealed partial class Document
         var bottom = item.ImageMiddle
             ? baseline - st.strut.XHeightPt(st.basePt) / 2 - item.ImageH / 2
             : baseline;
-        st.flow.QueueImageAt(item.ImageData!, new Rectangle(x0, bottom, x0 + item.ImageW, bottom + item.ImageH));
+        if (item.ImageBroken)
+            st.flow.InjectContentAtCursor(System.Text.Encoding.ASCII.GetBytes(
+                Converters.HtmlToPdfConverter.BrokenImageBoxOps(st.hl.doc, st.flow.CurrentPage, x0, bottom + item.ImageH)));
+        else
+            st.flow.QueueImageAt(item.ImageData!, new Rectangle(x0, bottom, x0 + item.ImageW, bottom + item.ImageH));
         if (item.Href is { Length: > 0 } href)
             st.flow.QueueLink(new Rectangle(x0, bottom, x0 + item.ImageW, bottom + item.ImageH),
-                new WebHyperlink(InlineHrefUrl(href, st.hl.html.HtmlLoadOptions?.BasePath)));
+                new WebHyperlink(InlineHrefUrl(href, st.hl.html.HtmlContent, st.hl.html.HtmlLoadOptions?.BasePath)));
         return System.Math.Max(0, baseline - bottom);
     }
 

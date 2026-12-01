@@ -168,7 +168,10 @@ public sealed class NamedDestination : Aspose.Pdf.Annotations.IAppointment
 /// </summary>
 public sealed class NamedDestinationCollection : IEnumerable<NamedDestination>
 {
-    private readonly NamedDestination[] _destinations;
+    // The destinations the document holds as the collection was made - or, for one made only to look a name up
+    // (see ForLookup), as they are when first asked for: a name finds its own entry in the catalog without them.
+    private NamedDestination[]? _read;
+    private NamedDestination[] Destinations => _read ??= ReadDestinations();
     private readonly PdfDictionary? _catalog;
     private readonly PdfReader? _reader;
 
@@ -176,6 +179,22 @@ public sealed class NamedDestinationCollection : IEnumerable<NamedDestination>
     {
         _catalog = catalog;
         _reader = reader;
+        _read = ReadDestinations();
+    }
+
+    private NamedDestinationCollection(PdfReader reader)
+    {
+        _catalog = reader.Catalog;
+        _reader = reader;
+    }
+
+    /// <summary>A collection made to look one name up and be let go: it reads the document's destinations only when
+    /// the name has no entry of its own in the catalog.</summary>
+    internal static NamedDestinationCollection ForLookup(PdfReader reader) => new(reader);
+
+    private NamedDestination[] ReadDestinations()
+    {
+        var (catalog, reader) = (_catalog!, _reader!);
         // Build a map from page object number to 0-based page index.
         // This allows resolving indirect page references in destination arrays.
         var pageObjNumToIndex = BuildPageObjectNumberMap(catalog, reader);
@@ -204,7 +223,7 @@ public sealed class NamedDestinationCollection : IEnumerable<NamedDestination>
             }
         }
 
-        _destinations = ResolveAliases(list, reader).ToArray();
+        return ResolveAliases(list, reader).ToArray();
     }
 
     /// <summary>The destinations with every alias - an entry whose /D is another name rather than an array - read as the
@@ -225,23 +244,23 @@ public sealed class NamedDestinationCollection : IEnumerable<NamedDestination>
     }
 
     /// <summary>Number of named destinations.</summary>
-    public int Count => _destinations.Length;
+    public int Count => Destinations.Length;
 
     /// <summary>Get a named destination by index.</summary>
-    public NamedDestination this[int index] => _destinations[index];
+    public NamedDestination this[int index] => Destinations[index];
 
     /// <summary>Get a destination by 1-based index. Throws RangeError if out of bounds.</summary>
     public NamedDestination At(int index)
     {
-        if (index < 1 || index > _destinations.Length)
+        if (index < 1 || index > Destinations.Length)
             throw new ArgumentOutOfRangeException(nameof(index),
-                $"Index {index} is out of range [1..{_destinations.Length}]");
-        return _destinations[index - 1];
+                $"Index {index} is out of range [1..{Destinations.Length}]");
+        return Destinations[index - 1];
     }
 
 #pragma warning disable S2365 // public API: a fresh copy per read is the published contract
     /// <summary>All destinations as an array.</summary>
-    public NamedDestination[] All => (NamedDestination[])_destinations.Clone();
+    public NamedDestination[] All => (NamedDestination[])Destinations.Clone();
 #pragma warning restore S2365
 
     private readonly System.Collections.Generic.Dictionary<string, Aspose.Pdf.Annotations.IAppointment> _userAdded = new();
@@ -251,8 +270,8 @@ public sealed class NamedDestinationCollection : IEnumerable<NamedDestination>
     {
         get
         {
-            var names = new System.Collections.Generic.List<string>(_destinations.Length + _userAdded.Count);
-            foreach (var d in _destinations) names.Add(d.Name);
+            var names = new System.Collections.Generic.List<string>(Destinations.Length + _userAdded.Count);
+            foreach (var d in Destinations) names.Add(d.Name);
             foreach (var k in _userAdded.Keys) names.Add(k);
             return names.ToArray();
         }
@@ -335,7 +354,7 @@ public sealed class NamedDestinationCollection : IEnumerable<NamedDestination>
             for (var i = 0; i + 1 < arr.Count; i += 2)
             {
                 var k = _reader.Resolve(arr[i]) as Aspose.Pdf.Core.PdfString;
-                if (k?.ToText() == key)
+                if (k is not null && k.TextIs(key))
                     return _reader.Resolve(arr[i + 1]);
             }
         }
@@ -465,10 +484,10 @@ public sealed class NamedDestinationCollection : IEnumerable<NamedDestination>
 
     /// <summary>Find a destination by name.</summary>
     public NamedDestination? FindByName(string name) =>
-        _destinations.FirstOrDefault(d => d.Name == name);
+        Destinations.FirstOrDefault(d => d.Name == name);
 
     public IEnumerator<NamedDestination> GetEnumerator() =>
-        ((IEnumerable<NamedDestination>)_destinations).GetEnumerator();
+        ((IEnumerable<NamedDestination>)Destinations).GetEnumerator();
 
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 

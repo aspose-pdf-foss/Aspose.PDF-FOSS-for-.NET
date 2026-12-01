@@ -10,20 +10,22 @@
 
     <!-- Package / release metadata -->
     <PackageId>Aspose.PDF.FOSS</PackageId>
-    <Version>26.11.0</Version>
+    <Version>26.12.0</Version>
     <Product>Aspose.PDF FOSS for .NET</Product>
     <PackageReleaseNotes>
-26.11.0 - fidelity release: XFA forms, HTML in and out, PDF/A and text.
+26.12.0 - scripting and layout release: form JavaScript, HTML-to-PDF layout, text extraction and large files.
 
-New: LinkAnnotation.Hyperlink; UpdateAppearances on underline and squiggly annotations; ChoiceField.SetValue; StructureElement.Remove; Page.ProcessSpecialSymbols; ExtGState.FillOpacity and StrokeOpacity; PdfFunction.ClampInput and ClampOutput; ImageLoadException, raised for image bytes no decoder can read instead of an image that silently draws nothing.
-XFA: dynamic forms render and convert to standard forms closer to their design - load-time scripts run before the pages are painted, fields and text draws continue across content areas and pages, captions, check boxes and radio buttons take the sizes they declare, and a converted form lists exactly the fields its template defines, filled from their data bindings.
-HTML: HTML-to-PDF and HTML import read more real-world pages - stylesheet selectors and exclusions, list markers, preformatted blocks that clip, form controls at their CSS sizes, bordered, spanning and block-laid table cells; PDF-to-HTML ships the fonts widget appearances use, keeps right-to-left text in its order and keeps page text out of PNG backgrounds; SVG import handles nested svg viewports, symbols drawn through use, text-only foreignObject and SVG images in data URIs.
-PDF/A and fonts: conversions repair TrueType and Type 1 font dictionaries (CharSet, CIDToGIDMap, encodings), restate soft masks and trim oversized Indexed palettes; the standard Asian faces are found by name; font fallback prefers installed broad-coverage faces and never puts a fixed-pitch face in place of a proportional one.
-Text: replacements keep right-to-left lines shaped and in visual order and move the rest of their line by the width they gained; sub- and superscripts set on a segment draw as scripts; auto-tagging reads raised marks, list labels and suffixes on the lines they belong to; the table absorber finds column boundaries and spanned cells inside ruled tables.
-Signing and redaction: SHA-1 PKCS#1 and PKCS#7 signatures are written as their handlers define, a nested signature field is found by its full name, and a signing update keeps the form dictionary's entries; an applied redaction draws its overlay appearance and removes its own mark, and JPEG images in CMYK, palette or Lab colour stay lossless in their own colour space.
-Also: CMYK colours are written as CMYK; generated layouts read correctly on rotated pages; rendering fixes for clip paths, thin strokes and indexed images; faster saves of dense pages, duplicate-stream optimization and XFA field reads.
+New: HtmlLoadOptions.WithoutExternalResources and DisableUseOfScripts; ExtGState.SetsSoftMask; Document.FlattenTransparency now flattens; HtmlSaveOptions.FixedLayout = false writes a flow document; Form.AutoRecalculate is honoured; PdfFileEditor.CopyLogicalStructure brings structure trees along; signature verification checks OCSP and CRL revocation.
+Form JavaScript: a built-in interpreter runs AcroForm calculate and format scripts as a viewer does, document-level scripts first, and XFA scripts the form runner cannot read; QR, Data Matrix and PDF417 barcode fields draw their symbols.
+HTML: absolutely positioned pages, CSS grid and columns, pages wider than the sheet and whole-page boxes lay out as a browser prints them; deeper selector chains, frames, rounded and dashed borders, repeated table heads, @font-face web fonts, backgrounds; fragments in headers, footers and floating boxes are set like body text.
+Text: fonts without Unicode data are read by glyph shape (Latin, Hebrew, Russian); better word gaps, rows and duplicate-text handling; edits change one occurrence, span lines and keep kerning; font changes cover whole phrases.
+Tables and tagging: the table absorber reads unruled columns, close rows and nested grids; auto-tagging keeps author tables and marks diagonal watermarks as artifacts; PDF/UA validation reports more.
+PDF to HTML and SVG: subset system fonts, condensed text, spot and Lab colours, soft masks, patterns and transparency groups in SVG.
+Signing and import: PFX chains sign with the keyed certificate and are embedded; custom and rotated signature appearances; imported widgets keep their field tree.
+PostScript and rendering: Type 42 and CID fonts downloaded by drivers draw; Group 4 fax images no longer shift a column; rotated images placed exactly.
+Large files: files of 64 MB or more are read in place, merges may exceed 2 GB; PDF/X-1a and PDF/X-3 conversion restates RGB in process inks.
 
-Full release notes: https://github.com/aspose-pdf-foss/Aspose.PDF-FOSS-for-.NET/releases/tag/v26.11.0
+Full release notes: https://github.com/aspose-pdf-foss/Aspose.PDF-FOSS-for-.NET/releases/tag/v26.12.0
     </PackageReleaseNotes>
     <Authors>Aspose</Authors>
     <Company>Aspose Pty Ltd</Company>
@@ -73,6 +75,13 @@ Full release notes: https://github.com/aspose-pdf-foss/Aspose.PDF-FOSS-for-.NET/
        KeyValuePair.Deconstruct, ...). Everything they cannot cover lives in src/Compat. -->
   <PackageReference Include="PolySharp" Version="1.16.0" PrivateAssets="all" />
   <PackageReference Include="Polyfill" Version="7.33.0" PrivateAssets="all" />
+</ItemGroup>
+<!-- Build-time only (PrivateAssets=all): a call that renames, links, copies with its times or sets
+     a file's times fails the build - the WebAssembly hosts answer a closed list of file calls, and
+     such a call turns up there only as a module that no longer loads. BannedSymbols.txt lists them. -->
+<ItemGroup>
+  <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="3.3.4" PrivateAssets="all" />
+  <AdditionalFiles Include="BannedSymbols.txt" />
 </ItemGroup>
 <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
   <Reference Include="System.Net.Http" />

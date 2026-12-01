@@ -46,6 +46,16 @@ public sealed class PageInfo
         get => _authoredWidth ?? (_page is not null && !BoundSizeAssigned ? _width : BoxWidth);
         set
         {
+            if (_page is not null && _authoredWidth is not null && _authoredHeight is not null)
+            {
+                // Landscape has already turned the box and the reads are the caller's portrait
+                // numbers: a new width is one of those numbers, so it lands on the turned box's
+                // height and the page stays landscape (Width = Width changes nothing).
+                _authoredWidth = value;
+                WidthAssigned = true;
+                _page.MediaBox = new Rectangle(0, 0, _page.MediaBox.Width, value);
+                return;
+            }
             LandscapeSwapApplied = false;
             _authoredWidth = _authoredHeight = null;
             WidthAssigned = true;
@@ -103,6 +113,13 @@ public sealed class PageInfo
         get => _authoredHeight ?? (_page is not null && !BoundSizeAssigned ? _height : BoxHeight);
         set
         {
+            if (_page is not null && _authoredWidth is not null && _authoredHeight is not null)
+            {
+                // See Width: a portrait height lands on the turned box's width.
+                _authoredHeight = value;
+                _page.MediaBox = new Rectangle(0, 0, value, _page.MediaBox.Height);
+                return;
+            }
             LandscapeSwapApplied = false;
             _authoredWidth = _authoredHeight = null;
             if (_page is not null)

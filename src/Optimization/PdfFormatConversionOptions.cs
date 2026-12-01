@@ -79,7 +79,11 @@ public sealed class PdfFormatConversionOptions
     /// Internal — not part of the public API surface.</summary>
     internal List<PdfAViolation> ConversionLog { get; } = new();
 
-    /// <summary>Path to an ICC color profile file for PDF/X conversion.</summary>
+    /// <summary>Path to the ICC profile of the press for a PDF/X conversion. When given, the profile is
+    /// embedded as the output intent and colours stated in RGB are converted to CMYK through it. When
+    /// absent, the output intent names the registered condition "CGATS TR 001" (US web offset) without a
+    /// profile, and the conversion uses the library's built-in CMYK table, which approximates that
+    /// condition; pass the printer's own profile where colour must be exact.</summary>
     public string? IccProfileFileName { get; set; }
 
     /// <summary>Output intent for PDF/X conversion.</summary>

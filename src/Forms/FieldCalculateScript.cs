@@ -26,23 +26,27 @@ internal static class FieldCalculateScript
     {
         var script = ExtractCalculateScript(fieldDict, reader);
         if (script is null) return null;
+        // A paper-barcode field's content script (the form application's tab-delimited or XFDF export).
+        if (PaperBarcodeScript.TryCompute(script, reader) is { } content) return content;
+        // The script itself, run as the viewer runs it; the readings below cover what it does not finish.
+        if (AcroFormScriptHost.For(reader).Calculate(fieldDict, FullName(fieldDict, reader), script) is { } scripted) return scripted;
         // A script that reads its sources as text joins them; as numbers an address came out
         // as nothing and a postcode would lose its leading zero.
         if (script.Contains(TextProperty, StringComparison.Ordinal)
             && TryJoinText(script, name => SourceText(name, reader)) is { } joined)
             return joined;
-        // A source the form no longer holds (flattened, removed) cannot be read: the script fails in
-        // a viewer and the stored value stands, where counting the source as zero recomputed a
-        // total from nothing.
+        // A source the form no longer holds (flattened, removed) cannot be read: a field that holds a
+        // value keeps it rather than recompute a total from nothing. A field holding none computes
+        // from the sources it still has, as the viewer's built-in skips what it cannot read.
         var sourceMissing = false;
-        double Source(string name)
+        double? Source(string name)
         {
             var value = ResolveNumber(name, reader, new HashSet<string>());
-            if (!double.IsNaN(value)) return value;
-            sourceMissing = true;
-            return 0;
+            if (value is { } n && double.IsNaN(n)) { sourceMissing = true; return null; }
+            return value;
         }
-        if (TryEvaluate(script, Source) is not { } result || sourceMissing)
+        if (TryEvaluate(script, Source) is not { } result
+            || (sourceMissing && !string.IsNullOrEmpty(ReadRawValue(fieldDict, reader))))
             return null;
         return FormatNumber(result);
     }
@@ -166,7 +170,10 @@ internal static class FieldCalculateScript
     }
 
     /// <summary>Evaluate a calculate script given a numeric field-value resolver.</summary>
-    internal static double? TryEvaluate(string script, Func<string, double> getNum)
+    /// <summary>Evaluate a calculate script given a numeric field-value resolver: null for a source that holds no
+    /// number (blank, or not a number), which the built-in aggregates skip as the viewer's do - a product of
+    /// blanks is 1, a sum of blanks 0 - and which an expression reads as 0.</summary>
+    internal static double? TryEvaluate(string script, Func<string, double?> getNum)
     {
         double result = 0;
         if (string.IsNullOrEmpty(script)) return null;
@@ -180,7 +187,7 @@ internal static class FieldCalculateScript
             var op = simple.Groups[1].Value.ToUpperInvariant();
             var names = SafeRegex.Matches(simple.Groups[2].Value, @"""([^""]*)""")
                              .Cast<Match>().Select(m => m.Groups[1].Value).ToList();
-            var vals = names.Select(getNum).ToList();
+            var vals = names.Select(getNum).Where(v => v is { } n && !double.IsNaN(n)).Select(v => v!.Value).ToList();
             result = Aggregate(op, vals);
             return result;
         }
@@ -190,20 +197,20 @@ internal static class FieldCalculateScript
         var vars = new Dictionary<string, double>();
         foreach (var groups in SafeRegex.Matches(script,
             @"var\s+(\w+)\s*=\s*(?:AFMakeNumber\s*\(\s*)?(?:this\.)?getField\s*\(\s*""([^""]*)""\s*\)\s*\.\s*value").Select(vm => vm.Groups))
-            vars[groups[1].Value] = getNum(groups[2].Value);
+            vars[groups[1].Value] = getNum(groups[2].Value) ?? 0;
         // var X = Number(this.getField("F").valueAsString.replace("$", "")): the field's text made a number, its
         // currency and grouping marks stripped - what the number a field holds is read as anyway.
         foreach (var groups in SafeRegex.Matches(script,
             @"var\s+(\w+)\s*=\s*(?:Number|AFMakeNumber)\s*\(\s*(?:this\.)?getField\s*\(\s*""([^""]*)""\s*\)\s*\.\s*value(?:AsString)?"
             + @"(?:\s*\.\s*replace\s*\(\s*""[^""]*""\s*,\s*""[^""]*""\s*\))*\s*\)\s*;").Select(vm => vm.Groups))
-            vars[groups[1].Value] = getNum(groups[2].Value);
+            vars[groups[1].Value] = getNum(groups[2].Value) ?? 0;
 
         // Field-OBJECT declarations: var X = this.getField("F");  (no .value) — the
         // expression then reads X.value. Bind X.value up front so the substitution
         // pass below sees a plain variable.
         foreach (var vmGroups in SafeRegex.Matches(script,
             @"var\s+(\w+)\s*=\s*(?:this\.)?getField\s*\(\s*""([^""]*)""\s*\)\s*;").Where(vm => !vars.ContainsKey(vm.Groups[1].Value + ".value")).Select(vm => vm.Groups))
-            vars[vmGroups[1].Value + ".value"] = getNum(vmGroups[2].Value);
+            vars[vmGroups[1].Value + ".value"] = getNum(vmGroups[2].Value) ?? 0;
 
         // event.value = <expression>. There may be several (e.g. an if/else that
         // clears the field); take the first non-empty-string assignment that
@@ -220,7 +227,8 @@ internal static class FieldCalculateScript
 
     private static double Aggregate(string op, List<double> vals)
     {
-        if (vals.Count == 0) return 0;
+        // (the product of no numbers is 1, as the viewer's built-in leaves it)
+        if (vals.Count == 0) return op == "PRD" ? 1 : 0;
         return op switch
         {
             "SUM" => vals.Sum(),
@@ -235,14 +243,14 @@ internal static class FieldCalculateScript
     /// <summary>Substitute <c>AFMakeNumber(this.getField("X").value)</c> /
     /// <c>getField("X").value</c> occurrences and any declared variables with their
     /// numeric values, then evaluate the arithmetic.</summary>
-    private static double? TryEvalExpression(string expr, Func<string, double> getNum,
+    private static double? TryEvalExpression(string expr, Func<string, double?> getNum,
         Dictionary<string, double> vars)
     {
         // AFMakeNumber(this.getField("X").value), Number(...) and  this.getField("X").value
         expr = SafeRegex.Replace(expr, @"(?:AFMakeNumber|Number)\s*\(\s*(?:this\.)?getField\s*\(\s*""([^""]*)""\s*\)\s*\.\s*value\s*\)",
-            m => Num(getNum(m.Groups[1].Value)));
+            m => Num(getNum(m.Groups[1].Value) ?? 0));
         expr = SafeRegex.Replace(expr, @"(?:this\.)?getField\s*\(\s*""([^""]*)""\s*\)\s*\.\s*value",
-            m => Num(getNum(m.Groups[1].Value)));
+            m => Num(getNum(m.Groups[1].Value) ?? 0));
         // Substitute declared variables (whole-word), longest names first so a
         // variable name that is a prefix of another doesn't partially match.
         foreach (var kv in vars.OrderByDescending(k => k.Key.Length))
@@ -266,8 +274,9 @@ internal static class FieldCalculateScript
 
     // ── field-value resolution ──────────────────────────────────────────
 
-    /// <summary>The number a named field holds or calculates; NaN when the form has no such field.</summary>
-    private static double ResolveNumber(string name, PdfReader reader, HashSet<string> visiting)
+    /// <summary>The number a named field holds or calculates; null when it holds none (blank, not a number),
+    /// NaN when the form has no such field.</summary>
+    private static double? ResolveNumber(string name, PdfReader reader, HashSet<string> visiting)
     {
         if (!visiting.Add(name)) return 0; // cycle guard
         try
@@ -276,16 +285,14 @@ internal static class FieldCalculateScript
             if (dict is null) return double.NaN;
             var calc = ExtractCalculateScript(dict, reader);
             if (calc is not null &&
-                TryEvaluate(calc, n => OrZero(ResolveNumber(n, reader, visiting))) is { } r)
+                TryEvaluate(calc, n => ResolveNumber(n, reader, visiting)) is { } r)
                 return r;
             return ParseNumber(ReadRawValue(dict, reader));
         }
         finally { visiting.Remove(name); }
     }
 
-    private static double OrZero(double value) => double.IsNaN(value) ? 0 : value;
-
-    private static string? ReadRawValue(PdfDictionary dict, PdfReader reader)
+    internal static string? ReadRawValue(PdfDictionary dict, PdfReader reader)
         => reader.Resolve(dict.Get("V")) switch
         {
             PdfString s => s.ToText(),
@@ -293,17 +300,30 @@ internal static class FieldCalculateScript
             _ => null,
         };
 
-    private static double ParseNumber(string? s)
+    /// <summary>The number a field's text holds, or null for a blank or a text that is no number.</summary>
+    internal static double? ParseNumber(string? s)
     {
-        if (string.IsNullOrWhiteSpace(s)) return 0;
+        if (string.IsNullOrWhiteSpace(s)) return null;
         // Tolerate thousands separators / stray currency; keep digits, sign, dot.
         var cleaned = SafeRegex.Replace(s, @"[^\d.\-]", "");
-        return double.TryParse(cleaned, NumberStyles.Any, CultureInfo.InvariantCulture, out var d) ? d : 0;
+        return double.TryParse(cleaned, NumberStyles.Any, CultureInfo.InvariantCulture, out var d) ? d : null;
+    }
+
+    /// <summary>A field's fully qualified name: its /T and its parents', joined with dots.</summary>
+    internal static string FullName(PdfDictionary dict, PdfReader reader)
+    {
+        var parts = new List<string>();
+        var visited = new HashSet<PdfDictionary>();
+        for (var d = dict; d is not null && visited.Add(d); d = reader.ResolveDict(d.Get("Parent")))
+        {
+            if ((reader.Resolve(d.Get("T")) as PdfString)?.ToText() is { } t) parts.Insert(0, t);
+        }
+        return string.Join(".", parts);
     }
 
     /// <summary>Locate a field dictionary in the AcroForm field tree by its fully
     /// qualified name (parent.child…) or, failing that, its leaf /T.</summary>
-    private static PdfDictionary? FindFieldByName(PdfReader reader, string name)
+    internal static PdfDictionary? FindFieldByName(PdfReader reader, string name)
     {
         PdfDictionary? acroForm;
         try { acroForm = reader.ResolveDict(reader.Catalog?.Get("AcroForm")); }

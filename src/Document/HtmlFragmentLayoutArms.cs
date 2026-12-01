@@ -250,7 +250,8 @@ public sealed partial class Document
                 uaWideBoxPt = Math.Max(uaWideBoxPt,
                     double.Parse(uwm.Groups[1].Value,
                         System.Globalization.CultureInfo.InvariantCulture) * 0.75);
-        uaSerifFrag &= uaWideBoxPt > hl.page.LayoutFrameWidth - hl.marginLeft - hl.marginRight;
+        uaSerifFrag &= uaWideBoxPt > hl.page.LayoutFrameWidth - hl.marginLeft - hl.marginRight
+            && UaSerifColumnsDeclared(hl.htmlContent);
         // The segments concatenate back to htmlContent, so a running
         // offset places each one in the source — which is how the
         // framed-block spans above are expressed.
@@ -286,7 +287,7 @@ public sealed partial class Document
         // table model between them (a section report); one piece the flow declines keeps
         // the whole fragment on the calibrated engines.
         hl.uaFlowProse = Converters.HtmlToPdfConverter.SegmentHtmlTables(hl.htmlContent)
-            .All(s => s.isTable || IsUaFlowHtml(s.html) || IsContentFreeHtml(s.html));
+            .All(s => s.isTable || IsUaFlowHtml(s.html, betweenTables: true) || IsContentFreeHtml(s.html));
         foreach (var (isTable, chunk) in Converters.HtmlToPdfConverter.SegmentHtmlTables(hl.htmlContent))
         {
             if (!LayoutHtmlTableChunk(hl, inlineSvgs, vgDoc, uaSerifFrag, uaWideBoxPt, vgWrapClose, isTable, chunk)) break;
@@ -434,7 +435,7 @@ public sealed partial class Document
             LayoutTableSegment(hl, inlineSvgs, vgDoc, uaSerifFrag, uaWideBoxPt, vgWrapClose, chunk);
         }
         else if (uaSerifFrag) RenderUaSerifChunk(chunk, uaWideBoxPt, hl.flow, hl.marginLeft);
-        else if (!vgDoc && TryLayoutUaFlowFragment(hl, chunk, lastPiece: chunkEnd >= hl.htmlContent.Length))
+        else if (!vgDoc && TryLayoutUaFlowFragment(hl, chunk, lastPiece: chunkEnd >= hl.htmlContent.Length, betweenTables: true))
         {
             // A prose piece between the tables of a mixed fragment sets on the UA
             // flow's line boxes (a section report: Times 12 strut, its tables between).
@@ -568,6 +569,7 @@ public sealed partial class Document
         }
         if (t is not null)
         {
+            ApplyFragmentRowSpans(t, chunk);
             PlaceTableSegment(hl, t, layoutAvail, isLayout, chunk);
         }
     }
@@ -794,7 +796,6 @@ public sealed partial class Document
     {
         if (isLayout)
         {
-            if (hl.html.Margin is { Top: > 0 } lmt) hl.flow.AdvanceY(lmt.Top);
             // breaks written between rows sit above the table
             var fostered = Converters.HtmlToPdfConverter.FosterParentedBreaks(chunk);
             if (fostered > 0) hl.flow.AdvanceY(fostered * 11.25);

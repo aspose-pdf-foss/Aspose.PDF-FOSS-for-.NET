@@ -196,6 +196,8 @@ public sealed partial class TextBuilder
         bboxArr.Add(new PdfInteger(1000));
         bboxArr.Add(new PdfInteger(ascent));
         descriptorDict.Set("FontBBox", bboxArr);
+        // the program's own box, angle and style flags replace the placeholders above
+        FontDescriptorFacts.Apply(descriptorDict, ttfData, flags);
 
         // Embed raw TTF as FontFile2
         var fontFileStream = new PdfStream(new PdfDictionary(), ttfData);

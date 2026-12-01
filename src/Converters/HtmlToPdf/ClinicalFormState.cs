@@ -24,6 +24,9 @@ private sealed class ClinicalFormState
     public List<string> headCells = null!;
     public System.Text.RegularExpressions.Match mainTextM = null!;
     public string mainText = null!;
+    // the footer: its text lines and its logo's alt text
+    public List<string> footerLines = null!;
+    public string footerAlt = null!;
     // sections: h3 title + the <ol>'s <li>s parsed into inline/block atoms
     public List<(string Title, List<List<Aspose.Pdf.Converters.HtmlToPdfConverter.CfAtom>> Items)> sections = null!;
     // ── layout ───────────────────────────────────────────────────────────
@@ -54,6 +57,9 @@ private sealed class ClinicalFormState
     public Document doc = null!;
     public byte[]? segoeBold;
     public byte[]? segoeItalic;
+    public byte[]? segoeSemibold;
+    // each section band's <small> tail, beside its title (empty when it has none)
+    public List<string> sectionSmalls = new();
     public string[] restParts = null!;
     public bool markerPending;
     public List<(Aspose.Pdf.Converters.HtmlToPdfConverter.CfAtom Atom, double X)> lineAtoms = null!;

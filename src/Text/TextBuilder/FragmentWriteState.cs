@@ -12,12 +12,12 @@ public sealed partial class TextBuilder
     private const double SubscriptDropEm = 0.245;
 
     /// <summary>The size a run draws at for <paramref name="state"/>: reduced for a sub- or superscript.</summary>
-    private static double ScriptSize(TextState state, double size)
+    internal static double ScriptSize(TextState state, double size)
         => state.Superscript || state.Subscript ? size * ScriptScale : size;
 
     /// <summary>The text rise for <paramref name="state"/> at base size <paramref name="size"/>: up for a
     /// superscript, down for a subscript, none otherwise.</summary>
-    private static double ScriptRise(TextState state, double size)
+    internal static double ScriptRise(TextState state, double size)
     {
         if (state.Superscript) return size * SuperscriptRiseEm;
         if (state.Subscript) return -size * SubscriptDropEm;

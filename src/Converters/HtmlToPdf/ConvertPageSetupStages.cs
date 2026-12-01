@@ -38,6 +38,12 @@ internal static partial class HtmlToPdfConverter
             foreach (var prop in new[] { "background", "background-color" })
                 if (bodyRule.TryGetValue(prop, out var bgv) && ParseCssColor(bgv) is { } cssBg)
                     cv.bodyBackground = cssBg;
+        // The canvas takes the root element's background where the body states none (probed:
+        // `html { background: #e6e6e6 }` over plain text paints the whole sheet grey).
+        if (cv.bodyBackground is null && cv.css.TryGetValue("html", out var rootRule))
+            foreach (var prop in new[] { "background", "background-color" })
+                if (rootRule.TryGetValue(prop, out var rootBg) && ParseCssColor(rootBg) is { } rootColor)
+                    cv.bodyBackground = rootColor;
         if (cv.bodyBackground is { R: 255, G: 255, B: 255 }) cv.bodyBackground = null;
     }
 
@@ -112,10 +118,25 @@ internal static partial class HtmlToPdfConverter
             RegexOptions.IgnoreCase);
     }
 
+    /// <summary>A web-linked sheet that gave no answer, on a page whose own style block sets the body's
+    /// face: the link goes, as an empty answer would take it. Such a page is typed whether the linked
+    /// sheet answers or not (the mail that links a web-font sheet and carries its typography itself); a
+    /// page whose typography lived in the unanswered sheet - a saved article with its widget rules
+    /// inline - keeps the tag, and with it the UA defaults it is then laid out in.</summary>
+    private static string DropUnansweredSheetLinks(string html)
+    {
+        const string webSheetLink = @"<link(?=[^>]*\brel\s*=\s*[""']?stylesheet)(?=[^>]*\bhref\s*=\s*[""']?https?://)[^>]*>";
+        if (html.IndexOf("<link", StringComparison.OrdinalIgnoreCase) < 0
+            || !SafeRegex.IsMatch(html, webSheetLink, RegexOptions.IgnoreCase)) return html;
+        return ParseStyleSheet(html).TryGetValue("body", out var bodyRule) && (bodyRule.ContainsKey("font-family") || bodyRule.ContainsKey("font"))
+            ? SafeRegex.Replace(html, webSheetLink, "", RegexOptions.IgnoreCase)
+            : html;
+    }
+
     /// <summary>Linked stylesheets inline, rowless tables unwrap, font shorthands expand, and the horizontal-form, sectioned-report and escaped-attribute dialects set their body sizes; a horizontal form renders through its own path.</summary>
     private static Document? PreparePageMarkup(ConvertState cv, HtmlLoadOptions? options)
     {
-        cv.html = InlineLinkedStylesheets(cv.html, options);
+        cv.html = DropUnansweredSheetLinks(InlineLinkedStylesheets(cv.html, options));
 
         // A rowless <table> is a wrapper tag, not a grid — the HTML parser
         // foster-parents its illegal children out of the table and the table
@@ -475,7 +496,7 @@ internal static partial class HtmlToPdfConverter
         // form-container of banded sections whose <ol> items carry form-control
         // boxes, bare inline inputs and radio circles.
         if (!cv.marginsExplicit
-            && TryRenderClinicalForm(cv.html) is { } clinDoc)
+            && TryRenderClinicalForm(cv.html, cv.singlePage) is { } clinDoc)
             return clinDoc;
 
         // The metrics-portal homepage export (see MetricsHomepage.cs): a

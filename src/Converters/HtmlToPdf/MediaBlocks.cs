@@ -76,6 +76,10 @@ internal static partial class HtmlToPdfConverter
             if (ctl.InputDrawValue)
                 field.DefaultAppearance = new Annotations.DefaultAppearance(
                     ctl.InputValueMono ? "Courier" : "Helvetica", 10);
+            // A textarea whose value the field itself shows sets in the UA monospace at its 13.33 px
+            // (probed: a five-row textarea flattens five Courier 10 lines on a 12 pt step, not four Helvetica 12).
+            else if (ctl.InputMultiline)
+                field.DefaultAppearance = new Annotations.DefaultAppearance("Courier", 10);
             // The control's own colour is the ink of whatever is typed into the field.
             if (ctl.InputColor is { } ink)
                 field.DefaultAppearance = new Annotations.DefaultAppearance(
@@ -215,22 +219,26 @@ internal static partial class HtmlToPdfConverter
             if (svgHeadM.Success
                 && !SafeRegex.IsMatch(svgHeadM.Value, @"\bwidth\s*=\s*[""']?\d"))
             {
-                var vpWpx = Math.Max(100.0, flow.contentWidth - 2 * UaBodyMarginPt) / 0.75;
-                // height:100% of an AUTO parent is auto — the replaced
-                // element falls back to the CSS default 150 px, and the
+                // The used size, side by side: a side the root declares (its style, else its attribute)
+                // stands; an undeclared width is the containing block's; an undeclared height follows the
+                // viewBox's aspect from that width (probed: a viewBox-only 20 x 20 drawing draws content-wide
+                // and as tall, a 400 px high one content-wide and 300 pt tall, a 300 x 400 px one at that size).
+                var (declWpx, declHpx) = SvgRootDeclaredSizePx(svgHeadM.Value);
+                var vbAspect = SvgViewBoxAspect(svgHeadM.Value);
+                var vpWpx = declWpx > 0 ? declWpx : Math.Max(100.0, flow.contentWidth - 2 * UaBodyMarginPt) / 0.75;
+                // height:100% of an AUTO parent is auto — a drawing with no viewBox to take its aspect
+                // from falls back to the CSS default 150 px, and the
                 // svg CLIPS at it (measured: the list box cuts
                 // at svg y=150, only row 1 and the ascenders of row 2
-                // survive). An absolute height attribute stands.
-                var svgHAttr = SafeRegex.Match(svgHeadM.Value,
-                    @"\bheight\s*=\s*[""']?([\d.]+)");
-                var vpHpx = svgHAttr.Success && double.TryParse(
-                        svgHAttr.Groups[1].Value,
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        out var svgHv) && svgHv > 0
-                    ? svgHv : 150.0;
+                // survive). A declared height stands.
+                double vpHpx;
+                if (declHpx > 0) vpHpx = declHpx;
+                else if (vbAspect > 0) vpHpx = vpWpx * vbAspect;
+                else vpHpx = 150.0;
                 var svgFull = Encoding.UTF8.GetString(svgSrc);
-                var vpTag = svgHeadM.Value.Insert("<svg".Length,
+                // (the root's own height attribute gives way to the one resolved here)
+                var bareHead = SafeRegex.Replace(svgHeadM.Value, @"\sheight\s*=\s*(?:""[^""]*""|'[^']*'|[^\s>]+)", "", RegexOptions.IgnoreCase);
+                var vpTag = bareHead.Insert("<svg".Length,
                     Compat.Format(System.Globalization.CultureInfo.InvariantCulture,
                         $" width=\"{vpWpx:0.##}\" height=\"{vpHpx:0.##}\""));
                 svgSrc = Encoding.UTF8.GetBytes(svgFull
@@ -249,7 +257,17 @@ internal static partial class HtmlToPdfConverter
                 svgNatW = vw * 0.75; svgNatH = vh * 0.75;
             }
         }
-        if (bytes is not null)
+        // A data URI whose payload decodes to no picture (empty, truncated, a placeholder string) is a broken
+        // image: the UA flow draws the browser's 34 x 34 box for it (probed: one image counted, the box at the
+        // content origin), where a file the page cannot reach draws nothing.
+        if (profile.uaStdSerif && block.ImageSrc.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && svgVector is null
+            && (bytes is null || (!IsSvgBytes(bytes) && TryReadImagePixelSize(bytes) is null)))
+        {
+            flow.page.AddContentStream(Encoding.ASCII.GetBytes(BrokenImageBoxOps(doc, flow.page, marginLeft + block.ImageIndentPt, flow.y)));
+            flow.y -= BrokenImageBoxPt;
+            flow.contentPage = flow.page;
+        }
+        else if (bytes is not null)
         {
             if (!PlaceImage(bytes, svgNatW, svgNatH, block, flow, profile, doc, docFontDict, bandStack, marginBottom, marginLeft, marginTop, pageHeight, pageWidth, svgVector?.Pages.Count > 0 ? svgVector.Pages[1] : null)) return;
         }
@@ -297,13 +315,41 @@ internal static partial class HtmlToPdfConverter
         else if ((profile.ptStyledFragment || profile.dwFormDoc) && blk.EmItalic
             && !family.EndsWith(" Italic", StringComparison.OrdinalIgnoreCase))
             family += " Italic";
+        return EmbedFamilyFace(pg, blk.FontFamily, family, blk.FontRes == "F2" || blk.EmBold, blk.EmItalic, blk.FontRes,
+            flow, profile, doc, embeddedFonts, fontFileCache);
+    }
+
+    /// <summary>The font resource of an emphasis run inside a block: the family's Bold / Italic /
+    /// Bold Italic variant when it is installed, else the face the block draws in; a family-free
+    /// block's runs take the Standard-14 bold and oblique faces.</summary>
+    private static string RunFontRes(BlockTextState bt, bool bold, bool italic)
+    {
+        if (!bold && !italic) return bt.fontRes;
+        var standard = bold ? "F2" : "F3";
+        if (string.IsNullOrEmpty(bt.block.FontFamily)) return standard;
+        var variant = bt.block.FontFamily + (bold ? " Bold" : "") + (italic ? " Italic" : "");
+        var res = EmbedFamilyFace(bt.flow.page, bt.block.FontFamily, variant, bold, italic, bt.block.FontRes,
+            bt.flow, bt.profile, bt.doc, bt.embeddedFonts, bt.fontFileCache);
+        if (res != bt.block.FontRes) return res;
+        // (a family with no installed program draws in the Standard-14 faces: its runs take their variants)
+        return bt.fontRes == bt.block.FontRes ? standard : bt.fontRes;
+    }
+
+    /// <summary>The font resource of an installed family face (or the sheet's data: URI face of
+    /// <paramref name="declaredFamily"/> in the weight and slant), embedded once per document and
+    /// registered on the page; <paramref name="blockRes"/> when no such face exists.</summary>
+    private static string EmbedFamilyFace(Page pg, string declaredFamily, string family, bool bold, bool italic, string blockRes,
+        HtmlFlowCursor flow, HtmlDocProfile profile, Document doc,
+        Dictionary<string, (string resName, Core.PdfIndirectRef fontRef)> embeddedFonts,
+        Dictionary<string, (int objNum, string embedName)> fontFileCache)
+    {
         // A face the sheet carries as a data: URI stands before any installed face of that name.
-        var dataFace = DataFaceFor(profile, blk.FontFamily, blk.FontRes == "F2" || blk.EmBold, blk.EmItalic);
+        var dataFace = DataFaceFor(profile, declaredFamily, bold, italic);
         if (dataFace is { } df) family = df.key;
         if (!embeddedFonts.TryGetValue(family, out var entry))
         {
             var ttf = dataFace?.ttf ?? Text.FontRepository.GetTtfData(family);
-            if (ttf is null) { embeddedFonts[family] = default; return blk.FontRes; }
+            if (ttf is null) { embeddedFonts[family] = default; return blockRes; }
             // /BaseFont: a style-qualified PostScript name (contains '-', e.g.
             // "HelveticaNeueLTStd-Roman") is used verbatim; an unqualified face
             // keeps the space-stripped family ("Arial", not "ArialMT").
@@ -328,7 +374,7 @@ internal static partial class HtmlToPdfConverter
             entry = ($"FE{embeddedFonts.Count + 1}", new Core.PdfIndirectRef(objNum, 0));
             embeddedFonts[family] = entry;
         }
-        if (entry.fontRef is null) return blk.FontRes; // unresolvable family (cached miss)
+        if (entry.fontRef is null) return blockRes; // unresolvable family (cached miss)
         RegisterPageFont(pg, entry.resName, entry.fontRef);
         flow.usedCustomFont = true;
         return entry.resName;

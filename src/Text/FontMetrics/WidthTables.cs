@@ -77,6 +77,8 @@ internal sealed partial class FontMetrics
             : sm.encObj is PdfDictionary encDict && encDict.GetName("BaseEncoding") == "MacRomanEncoding";
         sm.metrics._standardEncoding = sm.encObj is null && TextAbsorber.IsStandardLatinType1(sm.fontDict)
             && !HasEmbeddedProgram(sm.fontDict, sm.reader);
+        sm.metrics._simpleDict = sm.fontDict;
+        sm.metrics._reader = sm.reader;
         if (sm.reader is not null)
             PopulateDescriptorMetrics(sm.metrics, sm.fontDict, sm.reader);
         return sm.metrics;
@@ -135,6 +137,8 @@ internal sealed partial class FontMetrics
             if (fontDict.GetName("Encoding") is { } cmapName
                 && !cmapName.StartsWith(IdentityCMapPrefix, StringComparison.Ordinal))
                 metrics._codeCMap = PredefinedCMap.TryGet(cmapName);
+            else if (PredefinedCMap.DeclaredBy(fontDict, reader) is { } carried)
+                metrics._codeCMap = carried;
             else if (ShowCodespace.Of(fontDict, reader) is { IsTwoByte: false } codespace)
                 metrics._codespace = codespace;
             // Keep the embedded program for the Unicode-measure char->GID lookup.

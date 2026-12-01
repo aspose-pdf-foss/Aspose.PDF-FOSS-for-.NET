@@ -328,7 +328,7 @@ public sealed class GoToAction : PdfAction
             if (Reader is not null && dest is PdfString or PdfName)
             {
                 var name = dest is PdfString s ? s.ToText() : ((PdfName)dest).Value;
-                return new NamedDestinationCollection(Reader.Catalog, Reader)[name]
+                return NamedDestinationCollection.ForLookup(Reader)[name]
                     ?? new NamedDestination(name);
             }
             return null;

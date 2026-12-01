@@ -84,7 +84,7 @@ internal sealed partial class PsInterpreter
     public bool PopBool()
     {
         var v = Pop();
-        if (v.Type != PsType.Boolean) throw new PsErrorException("typecheck");
+        if (v.Type != PsType.Boolean) throw new PsErrorException("typecheck", "a boolean expected, " + v.Type + " " + (v.Text ?? string.Empty) + " found");
         return v.ToBool();
     }
 

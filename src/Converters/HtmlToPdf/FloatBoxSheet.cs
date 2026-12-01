@@ -65,6 +65,8 @@ internal static partial class HtmlToPdfConverter
         public Dictionary<string, List<FbSheetRule>>? RulesByKey;    // the rules by their subject's id, class or tag ("" = any element), built on first use
         public bool KeepsUniversal;                           // `*` is a compound: `a * b` and a bare `*` rule match as written
         public Dictionary<string, (int objNum, string embedName)> FontFileCache = new();
+        public string Medium = "print";                       // the media type the queries are read in: the caller's, print unless screen
+        public Dictionary<string, string>? PageDecls;         // the `@page` rule's declarations (no page selector), later ones winning
     }
 
     /// <summary>Why the styled-sheet claim declines a document, or null when it claims it: standards
@@ -84,12 +86,12 @@ internal static partial class HtmlToPdfConverter
 
     // ── the media context ────────────────────────────────────────────────────────────────────
 
-    /// <summary>Does a media query hold in the print context? Types: print / all (and `not screen`) yes,
-    /// anything else no; a comma list holds when one term does; width / height are the viewport, device
-    /// sizes the fixed device, orientation landscape; colour, grid, scan and resolution always hold;
-    /// monochrome, aspect ratios, hover, pointer, preferences, vendor and unknown features never; the
-    /// numeral of a value is read as px whatever its unit.</summary>
-    private static bool FbMediaApplies(string query, double vpW, double vpH)
+    /// <summary>Does a media query hold in the context (print unless the caller asked for screen)? Types:
+    /// the medium's own / all (and `not` another) yes, anything else no; a comma list holds when one term
+    /// does; width / height are the viewport, device sizes the fixed device, orientation landscape;
+    /// colour, grid, scan and resolution always hold; monochrome, aspect ratios, hover, pointer,
+    /// preferences, vendor and unknown features never; the numeral of a value is read as px whatever its unit.</summary>
+    private static bool FbMediaApplies(string query, double vpW, double vpH, string medium = "print")
     {
         query = query.Trim();
         if (query.Length == 0) return true;
@@ -105,7 +107,7 @@ internal static partial class HtmlToPdfConverter
             {
                 var part = partRaw.Trim();
                 if (part.Length == 0) continue;
-                if (part[0] != '(') { holds &= part is "print" or "all"; continue; }
+                if (part[0] != '(') { holds &= part == medium || part == "all"; continue; }
                 holds &= FbMediaFeatureHolds(part.Trim('(', ')').Trim(), vpW, vpH);
                 if (!holds) break;
             }
@@ -151,11 +153,12 @@ internal static partial class HtmlToPdfConverter
     private static FbSheet FbReadSheet(string html, HtmlLoadOptions? options, double vpW, double vpH, bool keepsUniversal = false)
     {
         var sheet = new FbSheet { Options = options, KeepsUniversal = keepsUniversal };
+        if (options is { HtmlMediaType: HtmlMediaType.Screen }) sheet.Medium = "screen";
         var order = 0;
         foreach (var groups in SafeRegex.Matches(html, @"<style\b([^>]*)>([\s\S]*?)</style>", RegexOptions.IgnoreCase).Select(block => block.Groups))
         {
             var mediaAttr = SafeRegex.Match(groups[1].Value, @"\bmedia\s*=\s*[""']([^""']*)[""']", RegexOptions.IgnoreCase);
-            if (mediaAttr.Success && !FbMediaApplies(mediaAttr.Groups[1].Value, vpW, vpH)) continue;
+            if (mediaAttr.Success && !FbMediaApplies(mediaAttr.Groups[1].Value, vpW, vpH, sheet.Medium)) continue;
             var css = SafeRegex.Replace(groups[2].Value, @"/\*[\s\S]*?\*/", "");
             css = SafeRegex.Replace(css, @"@(import|charset)\b[^;]*;", "", RegexOptions.IgnoreCase);
             FbReadCssBlock(sheet, css, ref order, vpW, vpH);
@@ -176,11 +179,16 @@ internal static partial class HtmlToPdfConverter
             i = end + 1;
             if (head.StartsWith("@media", StringComparison.OrdinalIgnoreCase))
             {
-                if (FbMediaApplies(head[6..], vpW, vpH)) FbReadCssBlock(sheet, body, ref order, vpW, vpH);
+                if (FbMediaApplies(head[6..], vpW, vpH, sheet.Medium)) FbReadCssBlock(sheet, body, ref order, vpW, vpH);
                 continue;
             }
             if (head.StartsWith("@font-face", StringComparison.OrdinalIgnoreCase)) { FbReadFontFace(sheet, body); continue; }
-            if (head.StartsWith("@", StringComparison.Ordinal)) continue;     // keyframes, page, supports: not laid out
+            if (head.Equals("@page", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var (name, value) in FbParseDecls(body).decls) (sheet.PageDecls ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase))[name] = value;
+                continue;
+            }
+            if (head.StartsWith("@", StringComparison.Ordinal)) continue;     // keyframes, a page selector's rule, supports: not laid out
             var (decls, important) = FbParseDecls(body);
             if (decls.Count == 0 && important is null) continue;
             foreach (var selRaw in head.Split(','))
@@ -348,7 +356,8 @@ internal static partial class HtmlToPdfConverter
         {
             var url = u.Groups[1].Value.Trim();
             var lower = url.ToLowerInvariant();
-            if (lower.Contains(".eot") || lower.Contains(".svg") || lower.StartsWith("http:") || lower.StartsWith("https:")) continue;
+            // (a protocol-relative source - `//cdn.example/face.woff2` - is a remote one too)
+            if (lower.Contains(".eot") || lower.Contains(".svg") || lower.StartsWith("http:") || lower.StartsWith("https:") || lower.StartsWith("//")) continue;
             var bytes = LoadConverterImage(url, sheet.Options);
             if (bytes is null || bytes.Length < 12) continue;
             var sfnt = TryReadWoff(bytes) ?? (bytes[0] == 0x00 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00 ? bytes : null);
@@ -578,6 +587,9 @@ internal static partial class HtmlToPdfConverter
             case "border-top": case "border-right": case "border-bottom": case "border-left":
                 foreach (var part in new[] { "-width", "-style", "-color" }) merged.Remove(name + part);
                 break;
+            case "border-color":
+                FbMergeSideColors(merged, value);
+                break;
             case "background":
                 foreach (var k in new List<string>(merged.Keys).Where(k => k.StartsWith("background-", StringComparison.Ordinal))) merged.Remove(k);
                 break;
@@ -586,6 +598,20 @@ internal static partial class HtmlToPdfConverter
                 break;
         }
         merged[name] = value;
+    }
+
+    /// <summary>`border-color` sets each side's colour longhand (one to four values, top right bottom left), so it
+    /// outranks a side shorthand merged before it - an `!important` theme colour over the framework's
+    /// `border-top: 1px solid #eee` - as a side shorthand merged after it outranks it.</summary>
+    private static void FbMergeSideColors(Dictionary<string, string> merged, string value)
+    {
+        var parts = SafeRegex.Split(value.Trim(), @"\s+(?![^(]*\))").Where(part => part.Length > 0).ToArray();
+        if (parts.Length is 0 or > 4) return;
+        string t = parts[0], r = parts.Length > 1 ? parts[1] : t, b = parts.Length > 2 ? parts[2] : t, l = parts.Length > 3 ? parts[3] : r;
+        merged["border-top-color"] = t;
+        merged["border-right-color"] = r;
+        merged["border-bottom-color"] = b;
+        merged["border-left-color"] = l;
     }
 
     // ── generated content ────────────────────────────────────────────────────────────────────

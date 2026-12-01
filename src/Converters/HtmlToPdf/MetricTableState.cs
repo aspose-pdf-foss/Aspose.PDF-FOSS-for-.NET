@@ -32,6 +32,10 @@ private sealed class MetricTableState
     public double frameW;
     public double frameRadius;
     public Color frameColor = Color.Black;
+    // An `inset` (1) or `outset` (-1) frame shades its sides in two tones; 0 = one colour.
+    public int frameBevel;
+    // The sheet's table rule centres the box: both side margins `auto`.
+    public bool sheetCentred;
     // width: 100% from the sheet's table rule — the grid fills the content box.
     public bool tableFills;
     // Parse the table structure. Geometry attributes sit on the <table> tag; a
@@ -96,6 +100,8 @@ private sealed class MetricTableState
     public double[] rowSpanExtra = null!;
     // The table inputs, captured from the method parameters (page and y stay ref parameters).
     public Document doc = null!;
+    /// <summary>The grid's markup as its tokens index it (stripped of what is no content).</summary>
+    public string tokenMarkup = "";
     public string tableHtml = null!;
     public IReadOnlyDictionary<string, Dictionary<string, string>> css = null!;
     public double marginLeft;

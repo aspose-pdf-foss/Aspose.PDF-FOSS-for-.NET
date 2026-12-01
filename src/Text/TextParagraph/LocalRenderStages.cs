@@ -89,7 +89,7 @@ public sealed partial class TextParagraph
                 rl.builder.SetExtGState(alphaGsName);
             rl.builder.BeginText();
             if (fgColor is not null)
-                rl.builder.SetFillColor(fgColor.R / 255.0, fgColor.G / 255.0, fgColor.B / 255.0);
+                rl.builder.SetFillColor(fgColor);
             rl.builder.SetFont(fontResName, fontSize);
             if (ts.CharacterSpacing != 0)
                 rl.builder.SetCharSpacing(ts.CharacterSpacing);

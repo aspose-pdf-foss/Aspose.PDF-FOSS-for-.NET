@@ -46,7 +46,7 @@ public sealed partial class Document
     {
         var margins = (p.Margin?.Top ?? 0) + (p.Margin?.Bottom ?? 0);
         return margins + (p is Heading heading
-            ? heading.MeasureHeight(lc.pl.flow.CurrentPage, lc.pl.marginLeft)
+            ? heading.MeasureHeight(lc.pl.flow.CurrentPage, lc.pl.marginLeft, lc.pl.marginRight)
             : lc.pl.flow.LinesHeightOf((Text.TextFragment)p));
     }
 
@@ -60,7 +60,7 @@ public sealed partial class Document
         return p switch
         {
             Text.TextFragment tf => top + FlowLayout.FirstLineNeedOf(tf),
-            Heading heading => top + heading.MeasureHeight(lc.pl.flow.CurrentPage, lc.pl.marginLeft),
+            Heading heading => top + heading.MeasureHeight(lc.pl.flow.CurrentPage, lc.pl.marginLeft, lc.pl.marginRight),
             Table table => last is Text.TextFragment ? table.GetHeight() : table.GetStartHeight(lc.pl.flow.CurrentPage),
             HtmlFragment html => top + (html.TextState?.FontSize > 0 ? html.TextState.FontSize : HtmlFragmentBodyFontPt)
                 * Table.CssNormalLineHeight,

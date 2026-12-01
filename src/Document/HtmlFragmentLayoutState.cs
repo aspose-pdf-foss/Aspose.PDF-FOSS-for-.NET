@@ -30,11 +30,12 @@ private sealed class HtmlFragmentLayoutState
     // inside it — over as many pages as that content takes. The spans
     // are in the SOURCE's coordinates, so the chunked render below can
     // say when each frame opens and closes by where the chunk sits.
-    public List<(int Start, int End, double BorderWidthPt, Aspose.Pdf.Color BorderColor, double PadTopPt)> htmlFrames = null!;
+    public List<(int Start, int End, double BorderWidthPt, Aspose.Pdf.Color BorderColor, double PadTopPt, Aspose.Pdf.Color? BackColor)> htmlFrames = null!;
     // The frames open so far, each with the slot and Y it opened at.
     public List<(int Index, int Slot, double Top)> htmlOpenFrames = null!;
     // The fragment layout inputs, captured from the method parameters.
     public HtmlFragment html = null!;
+    public Document doc = null!;
     public FlowLayout flow = null!;
     public Page page = null!;
     public Text.TextBuilder tb = null!;

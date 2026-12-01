@@ -10,10 +10,11 @@ namespace Aspose.Pdf.Facades;
 public sealed partial class PdfFileEditor
 {
     /// <summary>Write the concatenated document: every input's pages remapped into one tree, then the merged catalog, forms, outlines, structure and labels.</summary>
-    private void WriteConcatenation(Stream output, byte[][] inputFiles, List<int> allPageObjNums)
+    /// <param name="inputs">One opener per input, called in order when its turn comes: it parses the input, or hands over a reader already open.</param>
+    private void WriteConcatenation(Stream output, IReadOnlyList<Func<PdfReader>> inputs, List<int> allPageObjNums)
     {
         var cc = new ConcatenationState();
-        OpenWriterAndRemapInputs(cc, output, inputFiles, allPageObjNums);
+        OpenWriterAndRemapInputs(cc, output, inputs, allPageObjNums);
 
         WritePageTreeAndEmbeddedFiles(cc, allPageObjNums);
 
@@ -354,7 +355,7 @@ public sealed partial class PdfFileEditor
     }
 
     /// <summary>Open the writer, then parse every input and write its pages remapped into the output, collecting the readers, page counts, outline seeds and struct-parent bases the later merges need.</summary>
-    private void OpenWriterAndRemapInputs(ConcatenationState cc, Stream output, byte[][] inputFiles, List<int> allPageObjNums)
+    private void OpenWriterAndRemapInputs(ConcatenationState cc, Stream output, IReadOnlyList<Func<PdfReader>> inputs, List<int> allPageObjNums)
     {
         cc.writer = new PdfWriter(output);
         // Concatenated output is written as PDF 1.7 regardless
@@ -372,13 +373,12 @@ public sealed partial class PdfFileEditor
         cc.inputOutlineSeeds = new List<Dictionary<int, int>>();
         cc.structParentBases = new List<int>();
         cc.structParentNext = 0;
-        for (var inputIndex = 0; inputIndex < inputFiles.Length; inputIndex++)
+        for (var inputIndex = 0; inputIndex < inputs.Count; inputIndex++)
         {
-            var inputData = inputFiles[inputIndex];
             PdfReader reader;
             try
             {
-                reader = PdfReader.FromBytes(inputData);
+                reader = inputs[inputIndex]();
             }
             catch (Exception ex)
             {

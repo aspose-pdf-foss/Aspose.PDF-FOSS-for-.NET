@@ -31,7 +31,8 @@ public sealed partial class TableAbsorber
     /// <summary>Detected tables (returns the mutable backing list).</summary>
     public IList<AbsorbedTable> TableList => _tables;
 
-    /// <summary>Search options controlling case sensitivity, regex use, and bounded-search rectangle. Stored only.</summary>
+    /// <summary>Search options; detection does not use them, but <c>IgnoreShadowText</c> reads text drawn a
+    /// second time just off the first (a bold look) once in the cell text.</summary>
     public TextSearchOptions? TextSearchOptions { get; set; }
 
     /// <summary>Whether the flow engine is used during table detection. Stored only.</summary>
@@ -42,7 +43,7 @@ public sealed partial class TableAbsorber
     {
         _tables.Remove(table);
         if (_page is not null && table.Rect is not null)
-            RemoveTableContent(_page, table.Rect);
+            RemoveTableContent(_page, table.Rect, reach: TableEdgeReach);
     }
 
     /// <summary>Replace <paramref name="oldTable"/> on <paramref name="page"/> with
@@ -55,7 +56,7 @@ public sealed partial class TableAbsorber
         if (oldTable is null) throw new ArgumentNullException(nameof(oldTable));
         if (newTable is null) throw new ArgumentNullException(nameof(newTable));
         if (oldTable.Rect is not { } rect) return;
-        RemoveTableContent(page, rect);
+        RemoveTableContent(page, rect, reach: TableEdgeReach);
         _tables.Remove(oldTable);
         // The replacement's box sits on the old table's edges; its cell borders
         // stroke inside that box, which is what puts the re-absorbed rule half a
@@ -102,9 +103,12 @@ public sealed partial class TableAbsorber
         var tables = DetectTables(textRuns, hEdges, vEdges, page.Width, page.Height);
         DropFigureFrames(tables, drawn);
         var pageFragments = tables.Count > 0 || UseFlowEngine ? AbsorbPageFragments(page) : null;
+        if (pageFragments is not null && TextSearchOptions?.IgnoreShadowText == true)
+            pageFragments = DropShadowCopies(pageFragments);
         if (tables.Count > 0)
         {
-            SplitUnruledColumns(tables, pageFragments!);
+            var opened = JoinColumnsTextRunsAcross(tables, vEdges, pageFragments!);
+            SplitUnruledColumns(tables, pageFragments!, opened);
             FillCellsFromPageFragments(tables, pageFragments!);
         }
         if (UseFlowEngine)
@@ -176,24 +180,60 @@ public sealed partial class TableAbsorber
             }
 
         foreach (var table in tables)
-            foreach (var row in table.Rows)
-                foreach (var cell in row.Cells)
+        {
+            // A fragment belongs to the one row whose band holds its centre; the slack past the rules serves only
+            // a fragment no row holds (a 4 pt row of 3 pt text takes its own line and none of the rows beside it).
+            var bands = table.Rows.Select(r => r.Rectangle).Where(r => r is not null).Select(r => (r!.LLY, r.URY)).ToList();
+            bool InRowBand(double cy, Rectangle rect) =>
+                cy >= rect.LLY && cy < rect.URY
+                || cy >= rect.LLY - CellSlack && cy <= rect.URY + CellSlack && !bands.Any(b => cy >= b.LLY && cy < b.URY);
+            // A fragment goes to ONE cell: the one whose box holds the centre of its ink, else the nearest within the
+            // slack past the rules - a word centred a point left of a rule is that column's, not both columns'.
+            // The ink leaves out the fragment's own spaces: a value drawn in a kerned TJ or under a wide word spacing
+            // carries the gap to the next value as a trailing space, which would carry its centre into that column.
+            var cells = table.Rows.SelectMany(r => r.Cells).Where(c => c.Rect is not null).ToList();
+            var owned = cells.ToDictionary(c => c, _ => new List<TextFragment>());
+            foreach (var f in fragments)
+            {
+                var (cx, cy) = InkCentre(f);
+                AbsorbedCell? best = null;
+                var bestDistance = double.MaxValue;
+                foreach (var cell in cells)
                 {
-                    if (cell.Rect is not { } rect) continue;
-                    var inside = fragments.Where(f =>
-                    {
-                        var r = f.Rectangle!;
-                        var cx = (r.LLX + r.URX) / 2;
-                        var cy = (r.LLY + r.URY) / 2;
-                        return cx >= rect.LLX - CellSlack && cx <= rect.URX + CellSlack
-                            && cy >= rect.LLY - CellSlack && cy <= rect.URY + CellSlack;
-                    })
-                    .OrderByDescending(f => f.Rectangle!.URY)
-                    .ThenBy(f => f.Rectangle!.LLX)
-                    .ToList();
-                    cell.TextFragments.Inner.Clear();
-                    cell.TextFragments.Inner.AddRange(inside);
+                    var rect = cell.Rect!;
+                    if (!InRowBand(cy, rect) || cx < rect.LLX - CellSlack || cx > rect.URX + CellSlack) continue;
+                    var distance = Math.Max(0, Math.Max(rect.LLX - cx, cx - rect.URX));
+                    if (distance < bestDistance) { best = cell; bestDistance = distance; }
                 }
+                if (best is not null) owned[best].Add(f);
+            }
+            foreach (var cell in cells)
+            {
+                cell.TextFragments.Inner.Clear();
+                cell.TextFragments.Inner.AddRange(owned[cell].OrderByDescending(f => f.Rectangle!.URY).ThenBy(f => f.Rectangle!.LLX));
+            }
+        }
+    }
+
+    /// <summary>The centre of a fragment's ink: the box of its characters other than spaces, when its one segment
+    /// carries a box per character; else the centre of its box.</summary>
+    private static (double X, double Y) InkCentre(TextFragment f)
+    {
+        var r = f.Rectangle!;
+        var text = f.Text ?? string.Empty;
+        if (f.Segments.Count == 1 && f.Segments[1].Characters is { } chars && chars.Count == text.Length)
+        {
+            double llx = double.MaxValue, urx = double.MinValue;
+            for (var k = 0; k < text.Length; k++)
+            {
+                if (char.IsWhiteSpace(text[k])) continue;
+                var cr = chars[k + 1].Rectangle;
+                llx = Math.Min(llx, cr.LLX);
+                urx = Math.Max(urx, cr.URX);
+            }
+            if (llx <= urx) return ((llx + urx) / 2, (r.LLY + r.URY) / 2);
+        }
+        return ((r.LLX + r.URX) / 2, (r.LLY + r.URY) / 2);
     }
 
     /// <summary>Cut a single-segment fragment at the given x boundaries by its
@@ -212,8 +252,12 @@ public sealed partial class TableAbsorber
         {
             if (to <= from) return;
             double llx = double.MaxValue, lly = double.MaxValue, urx = double.MinValue, ury = double.MinValue;
+            // The piece's box is its ink: a space after a value in a kerned TJ spans the gap to the next value, and
+            // a box taking it in would sit across the column rule it was cut at.
+            var inked = Enumerable.Range(from, to - from).Any(k => !char.IsWhiteSpace(text[k]));
             for (var k = from; k < to; k++)
             {
+                if (inked && char.IsWhiteSpace(text[k])) continue;
                 var cr = chars[k + 1].Rectangle;
                 llx = Math.Min(llx, cr.LLX); lly = Math.Min(lly, cr.LLY);
                 urx = Math.Max(urx, cr.URX); ury = Math.Max(ury, cr.URY);
@@ -228,7 +272,7 @@ public sealed partial class TableAbsorber
             if (piece.Segments.Count > 0)
             {
                 piece.Segments[1].Rectangle = piece.Rectangle;
-                piece.Segments[1].Position = piece.Position;
+                piece.Segments[1].SetPositionModel(piece.Position);
             }
             result.Add(piece);
         }

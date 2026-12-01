@@ -9,12 +9,14 @@ public sealed partial class PdfSigner
     /// <summary>Patches the ByteRange, hashes the covered bytes with the resolved digest, signs the hash (a custom signer or the PKCS#7 builder), checks the reserved size and writes the hex signature into the placeholder.</summary>
     private static void EmbedSignature(SignFlowState sg)
     {
+        // The bytes of the signed file that precede what the flow holds: the original, when it was left in its file.
+        var before = sg.original?.Length ?? 0;
         sg.byteRange = new long[]
         {
             0,
             sg.contentsOffset,
             sg.contentsOffset + sg.contentsLength,
-            sg.fileBytes.Length - (sg.contentsOffset + sg.contentsLength)
+            before + sg.fileBytes.Length - (sg.contentsOffset + sg.contentsLength)
         };
 
         // Step 4: Patch the ByteRange in the signature value dict
@@ -23,12 +25,10 @@ public sealed partial class PdfSigner
 
         sg.digest = CmsBuilder.ResolveDigest(
             sg.certificate.KeyKind, sg.options.Digest, DigestForSubFilter(sg.options.SubFilter));
-        sg.hashInput = new byte[(int)sg.byteRange[1] + (int)sg.byteRange[3]];
-        Array.Copy(sg.fileBytes, 0, sg.hashInput, 0, (int)sg.byteRange[1]);
-        Array.Copy(sg.fileBytes, (int)sg.byteRange[2], sg.hashInput, (int)sg.byteRange[1], (int)sg.byteRange[3]);
-        sg.hash = HashByteRange(sg.hashInput, sg.digest);
+        var signed = new SignedRanges(sg.original, sg.fileBytes, sg.byteRange);
+        sg.hash = signed.Hash(sg.digest);
 
-        sg.signatureBytes = CreateSignatureContents(sg.hashInput, sg.hash, sg.certificate, sg.digest, sg.options);
+        sg.signatureBytes = CreateSignatureContentsFitting(signed, sg.hash, sg.certificate, sg.digest, sg.options, sg.contentsSize);
 
         if (sg.signatureBytes.Length > sg.contentsSize)
             throw sg.options.AvoidEstimating
@@ -42,7 +42,7 @@ public sealed partial class PdfSigner
         sg.hexSignature = sg.hexSignature.PadRight(sg.contentsSize * 2, '0');
 
         sg.hexBytes = Encoding.ASCII.GetBytes(sg.hexSignature);
-        Array.Copy(sg.hexBytes, 0, sg.fileBytes, (int)sg.contentsOffset + 1, sg.hexBytes.Length);
+        Array.Copy(sg.hexBytes, 0, sg.fileBytes, (int)(sg.contentsOffset - before) + 1, sg.hexBytes.Length);
     }
 
     /// <summary>Writes the updated catalog (AcroForm, a DocMDP Perms entry, a DSS with the certificate stream under LTV), then the cross-reference section and trailer of the incremental update.</summary>
@@ -73,7 +73,7 @@ public sealed partial class PdfSigner
         sg.offsets[sg.catalogObjNum] = sg.ms.Position;
         WriteIndirectObject(sg.ms, sg.catalogObjNum, sg.catalogDict);
 
-        sg.originalStartXref = XRefTable.FindStartXref(sg.pdfData);
+        sg.originalStartXref = OriginalStartXref(sg.pdfData, sg.original);
         WriteXRefAndTrailer(sg.ms, sg.offsets, sg.trailer, sg.nextObj, sg.originalStartXref);
 
         sg.fileBytes = sg.ms.ToArray();
@@ -115,7 +115,7 @@ public sealed partial class PdfSigner
     /// <summary>Copies the original bytes and writes the signature value (with its contents placeholder), the signature field (with the banner appearance), the AcroForm and the banner objects, recording every offset.</summary>
     private static void WriteSignatureObjects(SignFlowState sg)
     {
-        sg.ms.Write(sg.pdfData);
+        if (sg.original is null) sg.ms.Write(sg.pdfData);
 
         sg.sigValDict = BuildSignatureValueDict(sg.certificate, sg.options, sg.contentsSize);
         // An encrypted document's reader decrypts every string but /Contents: the signer's
@@ -214,7 +214,7 @@ public sealed partial class PdfSigner
         sg.dssCertObjNum = sg.options.UseLtv ? sg.nextObj++ : 0;
 
         sg.banner = sg.existingFieldDict is not null
-            ? BuildBannerObjects(sg.existingFieldDict, sg.reader, sg.options, sg.certificate, sg.nextObj)
+            ? BuildBannerObjects(sg.existingFieldDict, sg.reader, sg.options, sg.certificate, sg.nextObj, sg.pageRef)
             : null;
         if (sg.banner is { } built) sg.nextObj = built.NextObj;
     }

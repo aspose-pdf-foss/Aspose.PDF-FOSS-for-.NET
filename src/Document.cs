@@ -19,6 +19,35 @@ public sealed partial class Document : IDisposable
 {
     private byte[] _data;
 
+    // True while the file the document was opened from is read where it lies (see PdfSource)
+    // and _data was never filled from it.
+    private bool _dataInFile;
+
+    // The first bytes of such a file: its header line.
+    private byte[] _fileHead = [];
+
+    private const int HeaderReach = 16;
+
+    /// <summary>
+    /// The bytes of the file the document was opened from. A file read where it lies is loaded
+    /// whole on the first use: the work that asks for this needs it that way.
+    /// </summary>
+    private byte[] FileBytes
+    {
+        get
+        {
+            if (_dataInFile)
+            {
+                _data = _reader.RawData;
+                _dataInFile = false;
+            }
+            return _data;
+        }
+    }
+
+    /// <summary>True when the document reads a large file where it lies, holding only what was used.</summary>
+    internal bool ReadsFileInPlace => _reader.Source is not null;
+
     private readonly PdfReader _reader;
 
     private PageCollection? _pages;
@@ -26,6 +55,9 @@ public sealed partial class Document : IDisposable
     private DocumentInfo? _info;
 
     private Form? _form;
+
+    /// <summary>The form when it has been read already, else null - for a check that must not read it.</summary>
+    internal Form? LoadedForm => _form;
 
     private OutlineCollection? _outlines;
 
@@ -137,13 +169,14 @@ public sealed partial class Document : IDisposable
             if (catalogVersion is not null) return catalogVersion;
 
             // Fall back to file header: %PDF-X.Y
-            if (_data.Length >= 8 && _data[0] == '%' && _data[1] == 'P' &&
-                _data[2] == 'D' && _data[3] == 'F' && _data[4] == '-')
+            var head = _dataInFile ? _fileHead : _data;
+            if (head.Length >= 8 && head[0] == '%' && head[1] == 'P' &&
+                head[2] == 'D' && head[3] == 'F' && head[4] == '-')
             {
                 var end = 5;
-                while (end < _data.Length && end < 12 && _data[end] != '\r' && _data[end] != '\n')
+                while (end < head.Length && end < 12 && head[end] != '\r' && head[end] != '\n')
                     end++;
-                return System.Text.Encoding.ASCII.GetString(_data, 5, end - 5);
+                return System.Text.Encoding.ASCII.GetString(head, 5, end - 5);
             }
 
             return null;
@@ -352,6 +385,9 @@ public sealed partial class Document : IDisposable
             }
             value.OwnerDocument = this;
             _reader.Catalog.Set("Collection", value.Dict);
+            // A portfolio opens on its cover page: a document that has none yet gets a blank one,
+            // ahead of any page added after it, so the file is a viewable PDF and not a page-less one.
+            if (Pages.Count == 0) Pages.Add();
         }
     }
 

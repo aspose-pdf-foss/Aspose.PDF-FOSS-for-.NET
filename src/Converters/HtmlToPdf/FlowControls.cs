@@ -87,15 +87,16 @@ internal static partial class HtmlToPdfConverter
             return control;
         }
         control.Options = new List<string>();
+        string? chosen = null;
         foreach (Match option in SafeRegex.Matches(FlowOptionRx, inner))
         {
+            // An empty or whitespace-only option is a blank entry, as a browser lists it.
             var entry = CollapseWs(DecodeEntities(option.Groups[2].Value));
-            if (entry.Length == 0) continue;
             control.Options.Add(entry);
-            if (control.Value.Length == 0 && SafeRegex.IsMatch(option.Groups[1].Value, @"\bselected\b", RegexOptions.IgnoreCase))
-                control.Value = entry;
+            if (chosen is null && SafeRegex.IsMatch(option.Groups[1].Value, @"\bselected\b", RegexOptions.IgnoreCase))
+                chosen = entry;
         }
-        if (control.Value.Length == 0 && control.Options.Count > 0) control.Value = control.Options[0];
+        control.Value = chosen ?? (control.Options.Count > 0 ? control.Options[0] : "");
         return control;
     }
 

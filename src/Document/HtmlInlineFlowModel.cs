@@ -18,12 +18,16 @@ public sealed partial class Document
         public bool Bold;
         public bool Italic;
         public bool Underline;
+        /// <summary>The underline's own colour (text-decoration-color); null = the run's colour.</summary>
+        public Color? UnderlineColor;
         /// <summary>Font size in points; 0 = the fragment's base size.</summary>
         public double SizePt;
         public Color? Fore;
         public Color? Back;
         public string? Href;
         public byte[]? ImageData;
+        // A data URI that decodes to no picture: the browser's broken-image box stands in the line.
+        public bool ImageBroken;
         public double ImageW;
         public double ImageH;
         /// <summary>vertical-align: middle on a picture (centred on the x-height).</summary>
@@ -67,6 +71,10 @@ public sealed partial class Document
         public double basePt = UaInlineBasePt;
         public UaFace strut = null!;
         public Dictionary<string, UaFace?> faces = new();
+        /// <summary>The faces the fragment's sheet declares, read on the first face lookup, and the
+        /// programs fetched for them (null = no source answered).</summary>
+        public List<Converters.HtmlToPdfConverter.FragmentFace>? declaredFaces;
+        public Dictionary<Converters.HtmlToPdfConverter.FragmentFace, byte[]?> declaredPrograms = new();
         public Aspose.Pdf.Core.PdfDictionary fontDict = null!;
         public Content.ContentStreamBuilder csb = null!;
         public Color? defaultColor;
@@ -115,6 +123,12 @@ public sealed partial class Document
     private const double UaListMarginEm = 1.12;
     private const double UaListMarkerGapPt = 4.5;
     private const string UaBulletMarker = "•";
+    /// <summary>The UA monospace face a <c>pre</c> sets in, its size in em of the base size (probed:
+    /// 10.4 pt in a 12 pt fragment), its box margin in em of its own size, and the columns a tab spans.</summary>
+    private const string UaMonospaceFamily = "Courier New";
+    private const double UaMonospaceSizeEm = 13.0 / 15.0;
+    private const double UaPreMarginEm = 1.0;
+    private const int PreTabColumns = 8;
     /// <summary>Points per <c>&lt;font size=N&gt;</c> step, index 1..7.</summary>
     private static readonly double[] HtmlFontSizeStepsPt = { 0, 6.75, 9.75, 12, 13.5, 18, 24, 36 };
 }

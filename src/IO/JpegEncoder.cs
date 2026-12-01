@@ -14,7 +14,7 @@ internal delegate (byte r, byte g, byte b) PixelGetter(int x, int y);
 /// Encodes RGB pixels (provided either as a flat RGBA byte[] or via a
 /// streaming PixelGetter) into a JFIF byte stream.
 /// </summary>
-internal static class JpegEncoderImpl
+internal static partial class JpegEncoderImpl
 {
     /// <summary>Encode RGBA pixels (4 bytes per pixel) to JPEG.</summary>
     public static byte[] Encode(byte[] rgba, int width, int height, int quality, int xDpi = 0, int yDpi = 0)
@@ -54,7 +54,7 @@ internal static class JpegEncoderImpl
         return ms.ToArray();
     }
 
-    private sealed class JpegWriter
+    private sealed partial class JpegWriter
     {
         private readonly Stream _out;
         private readonly int _width, _height;

@@ -55,14 +55,14 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
     }
 
     /// <summary>
-    /// Composite an image onto the page with the Multiply blend used to approximate
-    /// overprint (PDF 32000 §8.6.7): out = dst·src/255. A "white" (no-ink) source
-    /// pixel leaves the destination unchanged, so an overprinted spot plate tints the
-    /// process colour beneath it instead of knocking it out. The image is rasterised
+    /// Composite an image onto the page through a blend mode (PDF 32000 §11.3.5) at opacity
+    /// <paramref name="alpha"/>. Multiply also stands for overprint (§8.6.7): out = dst·src/255, so a
+    /// "white" (no-ink) source pixel leaves the destination unchanged and an overprinted spot plate
+    /// tints the process colour beneath it instead of knocking it out. The image is rasterised
     /// into a scratch layer (honouring the active transform and clip, matching the
-    /// native blit) then multiplied into the backing bitmap per pixel.
+    /// native blit) then blended into the backing bitmap per pixel.
     /// </summary>
-    private void BlitImageMultiply(Bitmap bmp, GdiMatrix world, PointF[] dest)
+    private void BlitImageBlended(Bitmap bmp, GdiMatrix world, PointF[] dest, Rasterizer.BlendMode mode, double alpha)
     {
         if (DeferToPageImage()) return;
         int w = _bitmap.Width, h = _bitmap.Height;
@@ -119,19 +119,27 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
                     int i = x * 4;
                     int sa = srow[i + 3]; // BGRA: scratch coverage/alpha
                     if (sa == 0) continue;
-                    double a = sa / 255.0;
-                    // Overprint Multiply weighted by backdrop coverage, writing alpha. Over
+                    double a = sa / 255.0 * alpha;
+                    if (a <= 0.0) continue;
+                    // The blend weighted by backdrop coverage, writing alpha. Over
                     // bare paper (dn=0) the image keeps its own colour and raises coverage; over
-                    // content it multiplies. Without the alpha write it would vanish at
+                    // content it blends. Without the alpha write it would vanish at
                     // flatten on the coverage-alpha page.
                     double dn = drow[i + 3] / 255.0;
                     double outA = a + dn * (1 - a);
                     if (outA <= 0.0) continue;
                     double inv = dn * (1 - a);
+                    // BGRA: the blend takes (r, g, b), the bytes run b, g, r.
+                    var mixed = mode == Rasterizer.BlendMode.Multiply
+                        ? default
+                        : Rasterizer.BlendModes.Blend(mode, drow[i + 2], drow[i + 1], drow[i], srow[i + 2], srow[i + 1], srow[i]);
                     for (int c = 0; c < 3; c++)
                     {
                         int s = srow[i + c];
-                        double bb = dn > 0.0 ? (1 - dn) * s + dn * (drow[i + c] * s / 255.0) : s;
+                        double blended = mode == Rasterizer.BlendMode.Multiply
+                            ? drow[i + c] * s / 255.0
+                            : c == 0 ? mixed.b : c == 1 ? mixed.g : mixed.r;
+                        double bb = dn > 0.0 ? (1 - dn) * s + dn * blended : s;
                         drow[i + c] = (byte)((bb * a + drow[i + c] * inv) / outA + 0.5);
                     }
                     drow[i + 3] = (byte)(outA * 255 + 0.5);
@@ -151,7 +159,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
     /// <summary>
     /// Blit an image while modulating its coverage by an ExtGState soft mask (and the /ca
     /// fill alpha) per pixel — the image source-over the backing bitmap, scaled by the
-    /// page-aligned mask alpha. Mirrors <see cref="BlitImageMultiply"/>'s scratch approach.
+    /// page-aligned mask alpha. Mirrors <see cref="BlitImageBlended"/>'s scratch approach.
     /// </summary>
     private void BlitImageMasked(Bitmap bmp, GdiMatrix world, PointF[] dest, double alpha, byte[] softMask)
     {
@@ -273,11 +281,16 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
             gf.formScope.ColorSpaces ??= gf.savedScope.ColorSpaces;
             gf.formScope.Properties ??= gf.savedScope.Properties;
             _scope = gf.formScope;
+            gf.savedPatternBase = _patternBaseCtm;
 
             gf.formMatrix = ExtractFormMatrix(gf.formStream.Dict);
             gf.effectiveCtm = gf.formMatrix is not null
                 ? GraphicsState.MultiplyMatrices(gf.formMatrix, gf.state.Ctm)
                 : (double[])gf.state.Ctm.Clone();
+            // A pattern the form's content uses is laid out in the form's own space at its Do - the default space of
+            // the content stream that names it (PDF 32000 §8.7.3.1) - not the page's: a form scaled or moved by its
+            // Do carries its patterns with it.
+            if (_patternBaseCtm is not null) _patternBaseCtm = gf.effectiveCtm;
 
             gf.bboxClip = BuildBBoxClip(gf.formStream.Dict, gf.effectiveCtm);
 
@@ -318,6 +331,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
         finally
         {
             _scope = gf.savedScope;
+            _patternBaseCtm = gf.savedPatternBase;
             _g.Restore(gf.savedGdi);
             _formDepth--;
         }

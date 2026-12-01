@@ -112,4 +112,133 @@ public partial class TextFragment
         }
         if (changed) ops.FlushToPage();
     }
+
+    /// <summary>The move of a fragment's only segment, which stands for the whole run: the
+    /// fragment moves by the same displacement (see <see cref="TryMoveSourceRun"/>).</summary>
+    internal bool TryMoveSoleSegment(TextSegment segment, Position from, Position to)
+    {
+        if (_segments.Count != 1 || !ReferenceEquals(_segments[1], segment) || _position is not { } own) return false;
+        return TryMoveSourceRun(new Position(own.XIndent + to.XIndent - from.XIndent, own.YIndent + to.YIndent - from.YIndent));
+    }
+
+    /// <summary>How far, in points, a run's origin may stand from the fragment's position and still be its run.</summary>
+    private const double RunOriginTolerance = 1.0;
+
+    /// <summary>The most a face's descent takes of its size: how far above a fragment's position its baseline may stand.</summary>
+    private const double DescentRoomEm = 0.35;
+
+    /// <summary>The size a run that states none is taken to have.</summary>
+    private const double DefaultRunSize = 12;
+
+    /// <summary>Whether a move this small leaves the run where it is, in points.</summary>
+    private const double PositionMoveTolerance = 1e-6;
+
+    /// <summary>A position given to a fragment read off a page moves its run there, in the
+    /// page content: the show operator that draws the run is given a text matrix of its own,
+    /// displaced by the move, and the matrix it stood under is set again after it, so the
+    /// text round it stays where it was. Returns false - the content untouched - for a
+    /// fragment that is not such a run, one that does not move, or one whose run does not
+    /// open at a text position of its own (it continues another run's line).</summary>
+    private bool TryMoveSourceRun(Position value)
+    {
+        if (!_readOffPage || SourcePage is not { } page || AttachedSegment is not null || SourceXObjStream is not null) return false;
+        if (_position is not { } from || string.IsNullOrEmpty(_text)) return false;
+        double dx = value.XIndent - from.XIndent, dy = value.YIndent - from.YIndent;
+        if (Math.Abs(dx) < PositionMoveTolerance && Math.Abs(dy) < PositionMoveTolerance) return false;
+
+        var ops = page.Contents;
+        ops.EnsureMaterialized();
+        var baselineY = (BaselinePosition ?? from).YIndent;
+        var descentRoom = (TextState.FontSize > 0 ? TextState.FontSize : DefaultRunSize) * DescentRoomEm;
+        var walk = new RunWalk();
+        foreach (var op in ops)
+        {
+            if (!walk.Step(op) || op is not Aspose.Pdf.Operators.TextShowOperator) continue;
+            if (op is Aspose.Pdf.Operators.MoveToNextLineShowText or Aspose.Pdf.Operators.SetSpacingMoveToNextLineShowText) continue;
+            var (x, y) = walk.Origin();
+            // The run's baseline stands at the fragment's position or above it by the face's
+            // descent, which a fragment whose text was replaced no longer reports.
+            if (Math.Abs(x - from.XIndent) > RunOriginTolerance || y < from.YIndent - RunOriginTolerance
+                || y > Math.Max(baselineY, from.YIndent + descentRoom) + RunOriginTolerance) continue;
+            if (walk.Displaced(dx, dy) is not { } moved) return false;
+            var at = op.Index;
+            ops.Insert(at + 1, new Aspose.Pdf.Operators.SetTextMatrix(walk.Tm[0], walk.Tm[1], walk.Tm[2], walk.Tm[3], walk.Tm[4], walk.Tm[5]));
+            ops.Insert(at, new Aspose.Pdf.Operators.SetTextMatrix(moved[0], moved[1], moved[2], moved[3], moved[4], moved[5]));
+            ops.FlushToPage();
+            SetPositionModel(value);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>The graphics and text matrices of a content stream as its operators are walked,
+    /// enough to say where each show operator's run opens on the page.</summary>
+    private sealed class RunWalk
+    {
+        private readonly Stack<double[]> _saved = new();
+        private double[] _ctm = [1, 0, 0, 1, 0, 0];
+        private double[] _line = [1, 0, 0, 1, 0, 0];
+        private double _leading;
+        private bool _placed;
+
+        /// <summary>The text matrix the next show operator draws under.</summary>
+        public double[] Tm { get; private set; } = [1, 0, 0, 1, 0, 0];
+
+        /// <summary>Take one operator; true when the text position it leaves was stated by a
+        /// positioning operator - false after a show, whose advance is not known here.</summary>
+        public bool Step(Operator op)
+        {
+            switch (op)
+            {
+                case Aspose.Pdf.Operators.GSave: _saved.Push(_ctm); break;
+                case Aspose.Pdf.Operators.GRestore: if (_saved.Count > 0) _ctm = _saved.Pop(); break;
+                case Aspose.Pdf.Operators.ConcatenateMatrix cm when cm.Matrix is { } m:
+                    _ctm = Multiply([m.A, m.B, m.C, m.D, m.E, m.F], _ctm);
+                    break;
+                case Aspose.Pdf.Operators.BT: SetLine([1, 0, 0, 1, 0, 0]); break;
+                case Aspose.Pdf.Operators.SetTextMatrix tm: SetLine([tm.A, tm.B, tm.C, tm.D, tm.E, tm.F]); break;
+                case Aspose.Pdf.Operators.MoveTextPosition td: SetLine(Multiply([1, 0, 0, 1, td.X, td.Y], _line)); break;
+                case Aspose.Pdf.Operators.MoveTextPositionSetLeading tdl:
+                    _leading = -tdl.Y;
+                    SetLine(Multiply([1, 0, 0, 1, tdl.X, tdl.Y], _line));
+                    break;
+                case Aspose.Pdf.Operators.SetTextLeading tl: _leading = tl.Leading; break;
+                case Aspose.Pdf.Operators.MoveToNextLine: SetLine(Multiply([1, 0, 0, 1, 0, -_leading], _line)); break;
+                case Aspose.Pdf.Operators.TextShowOperator:
+                    var placed = _placed;
+                    _placed = false;
+                    return placed;
+            }
+            return _placed;
+        }
+
+        private void SetLine(double[] matrix)
+        {
+            _line = matrix;
+            Tm = matrix;
+            _placed = true;
+        }
+
+        /// <summary>Where the run under the current text matrix opens, in page space.</summary>
+        public (double X, double Y) Origin() =>
+            (Tm[4] * _ctm[0] + Tm[5] * _ctm[2] + _ctm[4], Tm[4] * _ctm[1] + Tm[5] * _ctm[3] + _ctm[5]);
+
+        /// <summary>The current text matrix with its origin moved by a page-space displacement;
+        /// null under a graphics matrix that cannot be undone.</summary>
+        public double[]? Displaced(double dx, double dy)
+        {
+            var det = _ctm[0] * _ctm[3] - _ctm[1] * _ctm[2];
+            if (Math.Abs(det) < double.Epsilon) return null;
+            var u = (dx * _ctm[3] - dy * _ctm[2]) / det;
+            var v = (dy * _ctm[0] - dx * _ctm[1]) / det;
+            return [Tm[0], Tm[1], Tm[2], Tm[3], Tm[4] + u, Tm[5] + v];
+        }
+
+        private static double[] Multiply(double[] m, double[] n) =>
+        [
+            m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3],
+            m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3],
+            m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5],
+        ];
+    }
 }

@@ -404,6 +404,7 @@ public partial class Annotation : BaseParagraph
                 bs.Set("D", d);
             }
             _dict.Set("BS", bs);
+            if (!ReferenceEquals(value.Owner, this)) SetBorderEffectValue(value.Effect, value.EffectIntensity);
             OnBorderChanged();
         }
     }

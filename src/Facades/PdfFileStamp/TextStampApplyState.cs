@@ -26,6 +26,11 @@ private sealed class TextStampApplyState
     public double oy;
     // Every line of the (possibly multi-line) FormattedText; .Text is only the first.
     public List<string> lines = null!;
+    // The stamp form's fonts, the resource the text is shown in, and each line as the string operand of its Tj:
+    // a WinAnsi literal for the base face, or the glyph ids of an embedded face that covers the text.
+    public Core.PdfDictionary fonts = null!;
+    public string fontRes = "F0";
+    public List<string> shown = null!;
     public System.Text.StringBuilder sb = null!;
     public Page page = default!;
     public Stamp stamp = default!;

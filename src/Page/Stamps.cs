@@ -213,6 +213,19 @@ public sealed partial class Page
             if (rectArr is null || rectArr.Count < 4) continue;
 
             var rect = Rectangle.FromPdfArray(rectArr);
+
+            // An appearance with a box is drawn as the form it is, under its own resources: the box run
+            // through its /Matrix is fitted to the Rect (PDF 32000 §12.5.5). Its content poured into the
+            // page would name its fonts and forms among the page's own, where an /Fm1 of another
+            // appearance or of the page already stands - every label then draws the first one's text.
+            if (FittedAppearance(rect, appearanceStream) is var (fsx, fsy, ftx, fty))
+            {
+                var formName = Forms.Form.RegisterAppearanceAsXForm(_dict, appearanceStream, _reader);
+                var drawn = System.Text.Encoding.ASCII.GetBytes(
+                    $"q {Format(fsx)} 0 0 {Format(fsy)} {Format(ftx)} {Format(fty)} cm /{formName} Do Q\n");
+                appendContent.Write(drawn);
+                continue;
+            }
             var streamData = _reader.DecodeStream(appearanceStream);
 
             // Compute the CTM that maps the appearance BBox to the annotation Rect.

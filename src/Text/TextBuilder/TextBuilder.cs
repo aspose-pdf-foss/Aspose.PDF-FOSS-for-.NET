@@ -272,15 +272,17 @@ public sealed partial class TextBuilder
         if (paragraph.AttachedSegment is { } segment)
         {
             segment.ReplaceData(bytes);
+            // A previously materialised operator view of the page would flush the
+            // stale operators back over the rewritten segment at save.
+            _page.ResetContentsCache();
         }
         else if (bytes.Length > 0)
         {
+            // An added stream keeps its place after the operators held in Contents (an image added
+            // there before the paragraph), which are written with it at save - not dropped.
             _page.AddContentStream(bytes);
             paragraph.AttachedSegment = _page.LastContentStreamSegment();
         }
-        // A previously materialised operator view of the page would flush the
-        // stale operators back over the rewritten segment at save.
-        _page.ResetContentsCache();
         paragraph.AttachedSignature = paragraph.LayoutSignature();
     }
 

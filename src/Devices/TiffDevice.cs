@@ -472,9 +472,15 @@ public sealed partial class TiffDevice : ImageDevice
     {
         if (!output.CanSeek)
         {
-            // Non-seekable output: fall back to the byte[] path.
-            var tiff = ProcessRange(document, startPage, endPage);
-            output.Write(tiff);
+            // An output that cannot seek (a compressing or network stream) cannot take the
+            // page offsets patched in as the pages are written, so the file is built in
+            // memory first - page by page, each raster let go once it is encoded - and
+            // then copied out. Holding every page's raster until the end cost a gigabyte
+            // for a hundred pages; the encoded file is a fraction of one raster a page.
+            using var encoded = new MemoryStream();
+            ProcessRange(document, startPage, endPage, encoded);
+            encoded.Position = 0;
+            encoded.CopyTo(output);
             return;
         }
 

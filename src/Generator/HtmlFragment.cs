@@ -126,6 +126,11 @@ public sealed class HtmlLoadOptions : LoadOptions
     /// context only.</summary>
     internal bool BasePathAutoDerived { get; set; }
 
+    /// <summary>The directory of the page file the document was loaded from, when it was loaded from a path: a
+    /// relative resource that is not under <see cref="BasePath"/> is looked for beside the page, as a browser
+    /// serves a saved page's own folder whatever base an application names.</summary>
+    internal string? PageDirectory { get; set; }
+
     /// <summary>Whether to embed fonts used in the HTML (on by default, as the engine does).</summary>
     public bool IsEmbedFonts { get => _isEmbedFonts ?? true; set => _isEmbedFonts = value; }
     private bool? _isEmbedFonts;
@@ -144,6 +149,15 @@ public sealed class HtmlLoadOptions : LoadOptions
     /// (shadows the LoadOptions base-class flag for legacy callers that
     /// read HtmlLoadOptions.DisableFontLicenseVerifications directly).</summary>
     public new bool DisableFontLicenseVerifications { get; set; }
+
+    /// <summary>Whether the page's scripts are left unused. The conversion never runs a script or
+    /// fetches one, so the page comes out the same either way. Stored only.</summary>
+    public bool DisableUseOfScripts { get; set; }
+
+    /// <summary>Whether the page is converted without the resources it names on a web server: none
+    /// is asked for, and a picture or stylesheet that lives there is left unloaded as one that did
+    /// not answer.</summary>
+    public bool WithoutExternalResources { get; set; }
 
     /// <summary>HTML media type for rendering (Screen or Print).</summary>
     public HtmlMediaType HtmlMediaType { get; set; } = HtmlMediaType.Print;

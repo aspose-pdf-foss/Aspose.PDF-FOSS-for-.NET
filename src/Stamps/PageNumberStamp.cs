@@ -40,6 +40,9 @@ public sealed class PageNumberStamp : Stamp
         var current = StartingNumber + page.Number - 1;
         var total = page.OwnerDocument?.Pages.Count ?? page.Number;
         var text = FormatNumber(current, total);
+        // Text the single-byte writer below cannot spell, in a face opened with its program.
+        if (TextState?.Font is { SourceFontData.TtfData.Length: > 0 } && text.Any(ch => ch > LastSingleByteCode))
+            return AsTextStamp(text).BuildContentStream(page);
         var size = EffectiveFontSize;
         // The stamp's own TextState names the face it must be drawn in (with its
         // bold/italic flags), so the page-registered Helvetica the caller passed in
@@ -68,6 +71,30 @@ public sealed class PageNumberStamp : Stamp
             .RestoreState();
 
         return builder.Build();
+    }
+
+    /// <summary>The last character code a single-byte encoding reaches.</summary>
+    private const char LastSingleByteCode = (char)0xFF;
+
+    /// <summary>The number drawn as a text stamp: the route for text beyond a single-byte
+    /// encoding in a face opened with its program (a file, a stream), which the text stamp
+    /// embeds and writes any script in, where the writer below knows the Standard-14 faces
+    /// and their single-byte encoding only. The stamp's placement, colour and style go with it.</summary>
+    private TextStamp AsTextStamp(string text)
+    {
+        var stamp = new TextStamp(text)
+        {
+            HorizontalAlignment = HorizontalAlignment, VerticalAlignment = VerticalAlignment,
+            LeftMargin = LeftMargin, RightMargin = RightMargin, TopMargin = TopMargin, BottomMargin = BottomMargin,
+            XIndent = XIndent, YIndent = YIndent, IsBackground = IsBackground, Opacity = Opacity,
+            Rotate = Rotate, RotateAngle = RotateAngle,
+        };
+        stamp.TextState.Font = TextState.Font;
+        stamp.TextState.FontSize = (float)EffectiveFontSize;
+        stamp.TextState.FontStyle = TextState.FontStyle;
+        stamp.TextState.ForegroundColor = TextState.ForegroundColor is { } fg && !fg.IsEmpty
+            ? fg : Aspose.Pdf.Color.FromRgb(Color.R, Color.G, Color.B);
+        return stamp;
     }
 
     /// <summary>The stamp's rendered text. <c>#</c> is the page-number placeholder

@@ -81,6 +81,12 @@ public sealed partial class Document
             _reader.Catalog.Remove("Metadata");
         }
 
+        // The private application data that pages and forms carry (/PieceInfo).
+        if (options.RemovePrivateInfo)
+        {
+            Aspose.Pdf.Security.HiddenDataSanitization.HiddenDataSanitizer.RemovePagePieceInfo(this);
+        }
+
         // Link duplicate streams
         if (options.LinkDuplicateStreams)
         {
@@ -508,10 +514,14 @@ public sealed partial class Document
             if (obj is null) continue;
             objects.Add(obj);
             if (obj is PdfStream stream) AddLinkCandidate(ls, entry.ObjectNumber, entry.Generation, stream);
+            else if (IsFontDictionary(obj)) ls.dicts.Add((entry.ObjectNumber, entry.Generation, (PdfDictionary)obj));
         }
         if (_pages is not null)
             foreach (var (objNum, obj) in _pages.ImportedObjects)
+            {
                 if (obj is PdfStream stream) AddLinkCandidate(ls, objNum, 0, stream);
+                else if (IsFontDictionary(obj)) ls.dicts.Add((objNum, 0, (PdfDictionary)obj));
+            }
         var visited = new HashSet<PdfObject>(ReferenceEqualityComparer.Instance);
         foreach (var page in Pages)
             CollectInlineStreams(ls, page.Dict.Get("Resources"), visited);
@@ -533,6 +543,15 @@ public sealed partial class Document
                 else
                     hashToId[hash] = id;
             }
+            // (a font descriptor links once its program has, and a font once its descriptor has)
+            foreach (var (id, _, dict) in ls.dicts)
+            {
+                var hash = "dict " + StreamIdentity(dict, ls);
+                if (hashToId.TryGetValue(hash, out var canonicalId))
+                    linked[id] = canonicalId;
+                else
+                    hashToId[hash] = id;
+            }
             // A pass can only add links (references become equal, never different), so an
             // unchanged count is the fixed point.
             var settled = linked.Count == ls.redirections.Count;
@@ -541,11 +560,12 @@ public sealed partial class Document
         }
 
         if (ls.redirections.Count == 0) return;
-        var kept = ls.streams.ToDictionary(s => s.id, s => (s.generation, s.stream));
+        var kept = ls.streams.ToDictionary(s => s.id, s => (s.generation, (PdfObject)s.stream));
+        foreach (var (id, generation, dict) in ls.dicts) kept[id] = (generation, dict);
         foreach (var (duplicate, canonical) in ls.redirections)
         {
-            var (generation, stream) = kept[canonical];
-            ls.targets[duplicate] = canonical < 0 ? stream : new PdfIndirectRef(canonical, generation);
+            var (generation, target) = kept[canonical];
+            ls.targets[duplicate] = canonical < 0 ? target : new PdfIndirectRef(canonical, generation);
         }
 
         // Phase 2: Replace the references throughout the document: the catalog and the pages, every
@@ -562,6 +582,10 @@ public sealed partial class Document
         foreach (var (_, obj) in _newObjects)
             RedirectWithin(obj, ls);
     }
+
+    /// <summary>A font or font descriptor dictionary held as an object of its own.</summary>
+    private static bool IsFontDictionary(PdfObject obj) =>
+        obj is PdfDictionary dict && dict.GetName("Type") is "Font" or "FontDescriptor";
 
     /// <summary>Hash one stream's decoded content for <see cref="LinkDuplicateStreams"/>.</summary>
     private void AddLinkCandidate(StreamLinkState ls, int id, int generation, PdfStream stream)

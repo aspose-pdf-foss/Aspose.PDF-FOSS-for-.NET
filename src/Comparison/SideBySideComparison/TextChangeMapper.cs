@@ -130,14 +130,18 @@ namespace Aspose.Pdf.Comparison.SideBySideComparison
             int totalLength, int position)
         {
             if (fragments.Count == 0 || totalLength == 0) return null;
-            if (position >= totalLength) position = totalLength - 1;
+            // A position past the last character (text appended at the end) sits at that
+            // character's right edge, not on its left one inside the word.
+            var atEnd = position >= totalLength;
+            if (atEnd) position = totalLength - 1;
             if (position < 0) position = 0;
             var index = FindFragment(starts, position);
             var fragment = fragments[index];
             var inFragment = Math.Min(position - starts[index], fragment.Text.Length - 1);
             if (inFragment < 0) return null;
             var rect = fragment.FindCharRect(inFragment);
-            return rect.IsTrivial ? null : rect;
+            if (rect.IsTrivial) return null;
+            return atEnd ? new Rectangle(rect.URX, rect.LLY, rect.URX, rect.URY) : rect;
         }
 
         private static int FindFragment(int[] starts, int position)

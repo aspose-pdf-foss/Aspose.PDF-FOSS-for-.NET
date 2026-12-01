@@ -79,8 +79,13 @@ public sealed partial class TableAbsorber
             // verticals mean the sparse row is the pass-through interior of
             // row-span cells, not a caption spanning the grid.
             && !bt.rowRuled;
+        // The row holding a nested grid's box is one cell round it: the grid is the row's content, not its
+        // columns (a parts table in the corner of a frame leaves the frame's row one cell).
+        if (bt.nestedBoxes.Any(box => box.InBand(bt.yBot, bt.yTop)
+                && box.Left >= bt.colBounds[bt.gridMinCol] - EdgeTol && box.Right <= bt.colBounds[gridMaxCol + 1] + EdgeTol))
+            bt.spanning = true;
         bt.cellSpans = bt.spanning
-            ? new List<(int cFrom, int cTo)> { (bt.colsInRow[0], bt.colsInRow[^1]) }
+            ? new List<(int cFrom, int cTo)> { (bt.gridMinCol, gridMaxCol) }
             : RowCellSpans(bt, r);
 
         bt.cells = new List<AbsorbedCell>();
@@ -94,6 +99,17 @@ public sealed partial class TableAbsorber
     }
 
     /// <summary></summary>
+    /// <summary>Whether the run's baseline lies in the band between the two heights: inside it, or within the
+    /// slack of it when no row band of the grid holds the baseline (text seated a touch past the grid's edge).</summary>
+    private static bool RunBaselineInBand(TableComponentBuildState bt, TextRun run, double yBot, double yTop)
+    {
+        if (run.Y >= yBot && run.Y < yTop) return true;
+        if (run.Y < yBot - RunSlackPt || run.Y > yTop + RunSlackPt) return false;
+        var gridBot = bt.rowBounds[bt.rowIndices[0]];
+        var gridTop = bt.rowBounds[bt.rowIndices[^1] + 1];
+        return run.Y < gridBot || run.Y >= gridTop;
+    }
+
     private static bool BuildComponentCell(TableComponentBuildState bt, int r, int cFrom, int cTo)
     {
         if (bt.consumed.Contains((r, cFrom))) return true;
@@ -132,12 +148,14 @@ public sealed partial class TableAbsorber
         if (xRightSnap - xLeftSnap < MinCellW) { xLeftSnap = xLeft; xRightSnap = xRight; }
 
         var cellRect = new Rectangle(xLeftSnap, cellBot, xRightSnap, bt.yTop);
-        // Match text runs whose CENTER X falls within cell, and Y is within cell
+        // Match text runs whose CENTER X falls within the cell and whose baseline's row is one of the cell's: a
+        // run belongs to the one row band holding its baseline (a row of 4 pt holding 3 pt text keeps its own
+        // line and takes none of the rows beside it), the slack past the rules only for a baseline no band holds.
         var cellRuns = bt.runs.Where(run =>
         {
             var runCenterX = run.X + run.W / 2;
-            return runCenterX >= cellRect.LLX - 2 && runCenterX <= cellRect.URX + 2 &&
-                   run.Y >= cellRect.LLY - 2 && run.Y <= cellRect.URY + 2;
+            return runCenterX >= cellRect.LLX - RunSlackPt && runCenterX <= cellRect.URX + RunSlackPt &&
+                   RunBaselineInBand(bt, run, cellRect.LLY, cellRect.URY);
         }).ToList();
         // Merge adjacent same-line text runs into single fragments.
         // CID fonts often produce one run per character; merge them into words.

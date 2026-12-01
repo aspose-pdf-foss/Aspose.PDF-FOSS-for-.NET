@@ -104,9 +104,9 @@ internal static partial class JpxDecoder
             }
 
             if (tiles.Count == 0 || _comps.Length == 0) return false;
-            // Constrained subset: any precincts and quality layers; the LRCP (0), RLCP (1)
-            // and RPCL (2) progressions, read in the order each dictates (PacketOrder).
-            if (_progOrder < 0 || _progOrder > 2 || _numLayers < 1) return false;
+            // Constrained subset: any precincts and quality layers; all five progressions
+            // (LRCP, RLCP, RPCL, PCRL, CPRL), read in the order each dictates (PacketOrder).
+            if (_progOrder < 0 || _progOrder > ProgressionCprl || _numLayers < 1) return false;
             if (_comps.Length != 1 && _comps.Length != 3 && _comps.Length != 4) return false;
             foreach (var c in _comps) if (c.Dx != 1 || c.Dy != 1) return false;
             if (_xtsiz <= 0 || _ytsiz <= 0 || Width <= 0 || Height <= 0) return false;

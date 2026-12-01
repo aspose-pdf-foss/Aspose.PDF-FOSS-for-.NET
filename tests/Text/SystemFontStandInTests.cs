@@ -65,6 +65,22 @@ public class SystemFontStandInTests
         Assert.Equal(9.0, font.MeasureString("W", 10f), 3);
     }
 
+    [Fact]
+    public void OpenedFont_MeasuresACharacterPastTheSingleByteCodesByItsOwnGlyph()
+    {
+        // A CJK and a Cyrillic character the face maps measure by their glyphs' advances, not each as a
+        // question mark; a character the face does not map still measures as one.
+        var program = TrueTypeFaceBuilder.WithWideCharacters(
+            new Dictionary<char, int> { ['~'] = 1000, ['}'] = 750, ['?'] = 400 },
+            new Dictionary<char, char> { ['\u6539'] = '~', ['\u0416'] = '}' });
+        var font = FontRepository.OpenFont(new MemoryStream(program), FontTypes.TTF);
+
+        Assert.Equal(10.0, font.MeasureString("\u6539", 10f), 3);
+        Assert.Equal(7.5, font.MeasureString("\u0416", 10f), 3);
+        Assert.Equal(22.5, font.MeasureString("A\u6539\u0416", 10f), 3);
+        Assert.Equal(4.0, font.MeasureString("\u4E00", 10f), 3);
+    }
+
     /// <summary>Replaces the first letter of every occurrence of <paramref name="token"/> with Q:
     /// an ASCII name's first byte, a UTF-16BE name's second (its first is the zero high byte).</summary>
     private static void Renamed(byte[] bytes, byte[] token)

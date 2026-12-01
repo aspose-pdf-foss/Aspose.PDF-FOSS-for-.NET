@@ -59,7 +59,9 @@ public sealed partial class Document
         {
             var glyphs = Optimization.PdfAValidator.EmbeddedGlyphCount(_reader.DecodeStream(program));
             if (glyphs <= 0) return null;
-            var held = _reader.Resolve(cidFont.Get("CIDToGIDMap")) switch
+            // A map this session wrote is not in the file yet: it waits among the new objects.
+            var stated = cidFont.Get("CIDToGIDMap");
+            var held = (_reader.Resolve(stated) ?? (stated is PdfIndirectRef waiting ? ResolvePendingStream(waiting.ObjectNumber) : null)) switch
             {
                 PdfStream map => MappedCidSet(_reader.DecodeStream(map), glyphs),
                 null or PdfName { Value: "Identity" } => MappedCidSet(null, glyphs),

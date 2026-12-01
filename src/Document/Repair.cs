@@ -225,12 +225,12 @@ public sealed partial class Document
         int eofCount = 0;
         var marker = "%%EOF"u8;
         int i = 0;
-        while (i <= _data.Length - marker.Length)
+        while (i <= FileBytes.Length - marker.Length)
         {
             bool match = true;
             for (int j = 0; j < marker.Length; j++)
             {
-                if (_data[i + j] != marker[j]) { match = false; break; }
+                if (FileBytes[i + j] != marker[j]) { match = false; break; }
             }
             if (match)
             {
@@ -251,8 +251,8 @@ public sealed partial class Document
         // generation file produced by Optimize(), not an incremental update. Its
         // linearization parameter dictionary (/Linearized) is the first body object, so
         // detect it near the start of the raw data (which is what the %%EOF count reflects).
-        bool isLinearized = ContainsMarker(_data, "/Linearized"u8,
-            System.Math.Min(_data.Length, 2048));
+        bool isLinearized = ContainsMarker(FileBytes, "/Linearized"u8,
+            System.Math.Min(FileBytes.Length, 2048));
 
         int threshold = (isHybrid || isLinearized) ? 2 : 1;
         return eofCount > threshold;

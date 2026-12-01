@@ -49,13 +49,18 @@ public sealed partial class SvgDevice
                     switch (op)
                     {
                         case "q": case "Q": case "cm": case "gs": case "w": case "J": case "j": case "d":
+                        {
+                            var setState = op == "gs" && sv.operands.Count >= 1 && sv.operands[0] is PdfName stateName
+                                && sv.extGStates.TryGetValue(stateName.Value, out var stateDict) ? stateDict : null;
                             if (RenderSvgStateOperator(sv, usedBlendModes, op)) return;
+                            if (setState is not null) ApplySoftMask(sv, setState, resources, reader, depth, usedBlendModes);
                             break;
+                        }
                         case "Tf": case "Tc": case "Tw": case "Tz": case "Ts": case "Tr": case "BT": case "Td": case "TD": case "Tm": case "TL": case "T*": case "'": case "Tj": case "TJ":
                             if (RenderSvgTextOperator(sv, sb, reader, links, op)) return;
                             break;
                         case "rg": case "RG": case "g": case "G": case "k": case "K": case "cs": case "CS": case "sc": case "scn": case "SC": case "SCN":
-                            if (RenderSvgColorOperator(sv, resources, reader, op)) return;
+                            if (RenderSvgColorOperator(sv, resources, reader, op, depth, usedBlendModes)) return;
                             break;
                         // --- Text show: " (set word+char spacing, next line, show) ---
                         case "\"":
@@ -196,8 +201,13 @@ public sealed partial class SvgDevice
         // with the fill colour, which hides it when that colour is the background's.
         if (TextModePaintsFill(gs.RenderMode))
         {
-            var fill = gs.FillPaint ?? FormatHex(gs.FillR, gs.FillG, gs.FillB, gs.FillAlpha);
-            style.Append($"fill:{fill};font-family:{FamilyList(gs)};{FaceStyle(gs)}");
+            // The colour is opaque, the alpha its companion property, as for a path: SVG 1.1 knows no
+            // #RRGGBBAA, and a viewer dropping it paints the run opaque black.
+            var fill = gs.FillPaint ?? FormatOpaqueHex(gs.FillR, gs.FillG, gs.FillB);
+            style.Append($"fill:{fill};");
+            if (gs.FillAlpha < 1.0)
+                style.Append($"fill-opacity:{F(gs.FillAlpha)};");
+            style.Append($"font-family:{FamilyList(gs)};{FaceStyle(gs)}");
         }
         else
         {
@@ -205,9 +215,12 @@ public sealed partial class SvgDevice
         }
         if (TextModePaintsStroke(gs.RenderMode))
         {
-            var stroke = FormatHex(gs.StrokeR, gs.StrokeG, gs.StrokeB, gs.StrokeAlpha);
+            var stroke = FormatOpaqueHex(gs.StrokeR, gs.StrokeG, gs.StrokeB);
+            style.Append($"stroke:{stroke};");
+            if (gs.StrokeAlpha < 1.0)
+                style.Append($"stroke-opacity:{F(gs.StrokeAlpha)};");
             // The pen width is in user space: the CTM scales it, the text matrix does not.
-            style.Append($"stroke:{stroke};stroke-width:{F(gs.LineWidth * gs.CtmScale)};");
+            style.Append($"stroke-width:{F(gs.LineWidth * gs.CtmScale)};");
         }
         if (gs.BlendMode != "Normal")
             style.Append($"mix-blend-mode:{MapBlendMode(gs.BlendMode)};");
@@ -240,7 +253,13 @@ public sealed partial class SvgDevice
             style.Append($"font-size:{FD(fs)}px;");
             var transform = $"matrix({F(t2[0])},{F(t2[1])},{F(Neg(t2[2]))},{F(Neg(t2[3]))},{F(t2[4])},{F(t2[5])})";
             if (link is not null) sb.AppendLine($"<a xlink:href=\"{EscapeXml(link.Uri)}\" target=\"_blank\" >");
-            sb.AppendLine($"<text{ClipAttribute(gs)} transform=\"{transform}\"{SpaceAttribute(text)} style=\"{style}\">{text}</text>");
+            // The clip is in page space: on the <text> it would be read through the run's own transform (a
+            // clip-path resolves in the user space of the element it sits on) and clip the run away, so it goes
+            // on a wrapping group, as for a placed image.
+            var clip = ClipAttribute(gs);
+            if (clip.Length > 0) sb.AppendLine($"<g{clip}>");
+            sb.AppendLine($"<text transform=\"{transform}\"{SpaceAttribute(text)} style=\"{style}\">{text}</text>");
+            if (clip.Length > 0) sb.AppendLine("</g>");
             if (link is not null) sb.AppendLine("</a>");
         }
     }

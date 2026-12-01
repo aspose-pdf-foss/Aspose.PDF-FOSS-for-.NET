@@ -15,14 +15,26 @@ public sealed partial class PageCollection : IEnumerable<Page>
     private readonly HashSet<int> _deletedIndices = [];
     private readonly List<(int objNum, PdfObject obj)> _importedObjects = [];
 
-    /// <summary>The fields materialised so far by one multi-page import, keyed by the
-    /// SOURCE field they came from (source reader + the widget's /Parent object). A
-    /// foreign field whose widgets sit on several imported pages must end up as ONE
-    /// field with kids, not one renamed field per widget - the map lives for a batch
-    /// Add/Insert and is page-local for a single-page import.</summary>
-    private Dictionary<(PdfReader reader, int parentObjNum),
-        (PdfIndirectRef fieldRef, PdfDictionary fieldDict, int fieldsIndex, bool promoted)>?
-        _importedFieldOwners;
+    /// <summary>The fields materialised so far by imports from each source document, keyed by the
+    /// SOURCE field they came from (the widget's /Parent object under its reader). A foreign field
+    /// whose widgets sit on several imported pages must end up as ONE field with kids, not one
+    /// renamed field per widget - whether the pages come in one Add or one Add per page, as the
+    /// reference merges them. The table holds a reader only while something else does: an entry
+    /// dies with its source document and pins nothing.</summary>
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PdfReader,
+        Dictionary<int, (PdfIndirectRef fieldRef, PdfDictionary fieldDict, int fieldsIndex, bool promoted)>> _importedFieldOwners = new();
+
+    /// <summary>The field nodes cloned from each source document for the named kids imported under
+    /// them (a widget with a /T of its own below a field), by the source node's object number: a
+    /// kid keeps its place in its tree - Conumber.2 stays Conumber.2 - and the tree is cloned once.</summary>
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PdfReader,
+        Dictionary<int, (PdfIndirectRef nodeRef, PdfDictionary nodeDict)>> _importedFieldParents = new();
+
+    /// <summary>How a widget imported under a name the form already has is named: folded into the
+    /// field of that name as one more widget, or renamed with the suffix (its %NUM% the collision's
+    /// ordinal); null keeps the plain numbered rename. The facade's Concatenate sets it for the
+    /// duration of its Adds (KeepFieldsUnique = false folds, an explicit UniqueSuffix names).</summary>
+    internal (bool Fold, string? Suffix)? ImportFieldNaming;
 
     /// <summary>Field-level entries that move from the first imported widget onto the
     /// promoted field dictionary (the widget keeps its appearance keys).</summary>
@@ -287,9 +299,6 @@ public sealed partial class PageCollection : IEnumerable<Page>
         foreach (var page in otherPages.Where(page => page is not null))
             snapshot.Add(page);
 
-        _importedFieldOwners = new();
-        try
-        {
         foreach (var page in snapshot)
         {
             // Expected behaviour (probed): the merge resolves source pages strictly
@@ -309,8 +318,6 @@ public sealed partial class PageCollection : IEnumerable<Page>
             BindImportedPageSlot(added, page.Reader, page.SourceObjectNumber);
             ImportFormFieldsFromPage(clonedDict, page.Dict, page.Reader);
         }
-        }
-        finally { _importedFieldOwners = null; }
     }
 
     /// <summary>
@@ -345,8 +352,14 @@ public sealed partial class PageCollection : IEnumerable<Page>
     /// </summary>
     private static void CarryOverPendingContent(Page source, Page target)
     {
+        // The copy gets a list of its own: sharing the source's let a later Add to either page
+        // land on both, and laying out one page emptied the other's list.
         if (source.Paragraphs is { Count: > 0 })
-            target.Paragraphs = source.Paragraphs;
+        {
+            var copy = new Paragraphs();
+            foreach (var paragraph in source.Paragraphs) copy.Add(paragraph);
+            target.Paragraphs = copy;
+        }
         // The margins the paragraphs are laid out at travel with them; the size is
         // already the copied page's own.
         if (source.HasPageInfo)
@@ -359,9 +372,6 @@ public sealed partial class PageCollection : IEnumerable<Page>
         foreach (var page in pages.Select(ImportSource))
             snapshot.Add((page.Dict, page.Reader, page.SourceObjectNumber));
 
-        _importedFieldOwners = new();
-        try
-        {
         foreach (var (dict, reader, srcObjNum) in snapshot)
         {
             EnsurePages();
@@ -371,8 +381,6 @@ public sealed partial class PageCollection : IEnumerable<Page>
             BindImportedPageSlot(added, reader, srcObjNum);
             ImportFormFieldsFromPage(clonedDict, dict, reader);
         }
-        }
-        finally { _importedFieldOwners = null; }
     }
 
     /// <summary>The page an import from another document copies: a page of a form a viewer has to build from

@@ -42,11 +42,10 @@ public sealed partial class TextAbsorber
         tj.tjRel = new List<double>();
         ArmShowTextArraySynth(xs, tj, tjArr);
         tj.tjDbg = GridDebug ? new StringBuilder() : null;
-#pragma warning disable S3267 // a step loop: each call does the work and returns false to stop - as a LINQ predicate the side effects would hide in a query
-        foreach (var item in tjArr)
-#pragma warning restore S3267
+        for (var tjIdx = 0; tjIdx < tjArr.Count; tjIdx++)
         {
-            if (!ShowTextArrayItem(xs, tj, item)) break;
+            tj.tjNextItem = tjIdx + 1 < tjArr.Count ? tjArr[tjIdx + 1] : null;
+            if (!ShowTextArrayItem(xs, tj, tjArr[tjIdx])) break;
         }
         if (xs.currentFontNonAgl && tj.hadString)
             RecordAglError(xs.currentFontName, tj.tjBuf.ToString(),
@@ -70,6 +69,6 @@ public sealed partial class TextAbsorber
             xs.tx + tjEndWidth * (xs.tmRotated ? xs.tmA : 1.0)); // rotated: advance projects through the axis norm
         xs.tx += tj.tjWidth;
         // Track rendered Y for subsequent line-break suppression logic
-        xs.lastRenderedY = xs.tmY; xs.lastRenderedCmTy = xs.localCmTy;
+        MarkRendered(xs, xs.tmY);
     }
 }

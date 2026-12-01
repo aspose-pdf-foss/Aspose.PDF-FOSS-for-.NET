@@ -31,16 +31,6 @@ public partial class Table
         slc.pageGraphs = new List<byte[]>();
         slc.pageFootnotes = _measureOnly
             ? null : new List<(Note note, double x, double baseline, double size)>();
-        // See HtmlSpaceClassFirst: unify space/no-break-space on the laid-out lines. The
-        // lines are post-wrap and both characters measure at the space width, so this
-        // changes only which of the two identical-looking characters the page carries.
-        if (HtmlSpaceClassFirst is ' ' or ' ')
-            foreach (var slice in slices)
-                foreach (var cellLines in slice.Plan.CellLines)
-                    foreach (var cl in cellLines.Where(cl => cl.Text is { Length: > 0 }))
-                        cl.Text = HtmlSpaceClassFirst == ' '
-                            ? cl.Text.Replace(' ', ' ')
-                            : cl.Text.Replace(' ', ' ');
         slc.macroSwaps = SubstitutePageMacros(slices);
         slc.builder.SaveState();
         if (CornerRadii is not null && BackgroundColor is not null && slices.Count > 0)

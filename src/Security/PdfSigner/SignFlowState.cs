@@ -69,7 +69,6 @@ private sealed class SignFlowState
     // depends on the caller's request, the /SubFilter default (SHA-1 for the
     // adbe.pkcs7.sha1 / adbe.x509.rsa_sha1 handlers) and the signing key.
     public DigestHashAlgorithm digest;
-    public byte[] hashInput = null!;
     public byte[] hash = null!;
     // Step 6: Create PKCS#7/CMS detached signature
     public byte[] signatureBytes = null!;
@@ -78,6 +77,8 @@ private sealed class SignFlowState
     // Write hex string into the placeholder (skip the leading '<' at contentsOffset)
     public byte[] hexBytes = null!;
     public byte[] pdfData = default!;
+    // The document to sign when it is read where it lies: the flow then writes the appended revision alone.
+    public IO.PdfSource? original;
     public PdfCertificate certificate = default!;
     public SignatureOptions options = null!;
 }

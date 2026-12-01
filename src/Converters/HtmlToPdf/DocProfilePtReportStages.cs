@@ -92,6 +92,10 @@ internal static partial class HtmlToPdfConverter
                 // (the margin-left paragraph must be the cell's DIRECT child - only text, paragraphs
                 // and breaks before it; a span-wrapped one keeps the calibrated whole-cell model)
                 || SafeRegex.IsMatch(html, @"<t[dh]\b[^>]*>(?:[^<]|<p\b[^>]*>|</p\s*>|<br\s*/?>)*<p\b[^>]*margin-left",
+                    RegexOptions.IgnoreCase | RegexOptions.Singleline)
+                // (the third shape: a cell's block that captions a nested grid - `<td><div><div><strong>Label</strong></div>
+                // <table>` - then the next caption and its grid: the bands stand in the order the page writes them)
+                || SafeRegex.IsMatch(html, @"<t[dh]\b[^>]*>\s*<div\b[^>]*>\s*<div\b[^>]*>(?:(?!</?div\b|</?t[dh]\b|<table\b).)*</div\s*>\s*<table\b",
                     RegexOptions.IgnoreCase | RegexOptions.Singleline));
     }
 }

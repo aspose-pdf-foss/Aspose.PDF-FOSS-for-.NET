@@ -57,6 +57,6 @@ public sealed partial class TextAbsorber
         xs.tx += width;
         // Track rendered Y so subsequent '/"/'Tm' can distinguish
         // same-row column repositioning from real line advances.
-        xs.lastRenderedY = xs.tmY; xs.lastRenderedCmTy = xs.localCmTy;
+        MarkRendered(xs, xs.tmY);
     }
 }

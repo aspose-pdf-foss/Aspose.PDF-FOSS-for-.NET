@@ -22,6 +22,10 @@ internal sealed partial class PsInterpreter
         SystemDict.Put("errordict", PsValue.Dict(ErrorDict));
         SystemDict.Put("$error", PsValue.Dict(new PsDictionary()));
         SystemDict.Put("FontDirectory", PsValue.Dict(FontDirectory));
+        // The global font directory under its Level 2 and Level 3 names: there is one directory here,
+        // as there is one VM.
+        SystemDict.Put("SharedFontDirectory", PsValue.Dict(FontDirectory));
+        SystemDict.Put("GlobalFontDirectory", PsValue.Dict(FontDirectory));
         SystemDict.Put("StandardEncoding", PsValue.Arr(PsEncodings.StandardArray()));
         SystemDict.Put("ISOLatin1Encoding", PsValue.Arr(PsEncodings.IsoLatin1Array()));
     }

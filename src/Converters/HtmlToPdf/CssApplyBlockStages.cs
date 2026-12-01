@@ -5,6 +5,9 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>The UA paragraph margin, in ems of the paragraph's own size.</summary>
+    private const double UaParagraphMarginEm = 1.12;
+
     /// <summary>The UA sheet's block sizes and margins for a tag (scaled to a non-16px body base): heading sizes and their em margins, paragraph, list, blockquote and table rhythm, the browser and MSO variants.</summary>
     private static void ApplyUaDefaultBlockStyle(string tag, BlockStyle s, bool browserUa, bool msoParagraphs, bool html5UaHeadings)
     {
@@ -24,7 +27,11 @@ internal static partial class HtmlToPdfConverter
             case "p": s.MarginTop = 13.44; s.MarginBottom = 0; break;
             case "blockquote": s.MarginTop = 13.44; s.MarginBottom = 0; s.LeftIndent += 30; break;
             case "ul":
-            case "ol": s.LeftIndent += 30; s.MarginTop = 13.44; s.MarginBottom = 0; break;
+            case "ol":
+                s.LeftIndent += 30; s.MarginTop = 13.44; s.MarginBottom = 0;
+                // (the styled flow: the UA indent is the list's own 40px padding-left, which a sheet's replaces)
+                if (s.UaBoxes) s.OwnPadLeftPt = 30;
+                break;
             case "li": s.IsListItem = true; break;
             case "pre": s.FontRes = "F4"; break;
         }
@@ -81,7 +88,7 @@ internal static partial class HtmlToPdfConverter
                 // 196.5588 down from the page top). The filtered arm's GROWN sheet keeps
                 // the 1.00em its calibrated constants compose with.
                 case "p":
-                    s.MarginTop = s.MarginBottom = (msoParagraphs ? 1.00 : 1.12) * s.FontSize;
+                    s.MarginTop = s.MarginBottom = (msoParagraphs ? 1.00 : UaParagraphMarginEm) * s.FontSize;
                     break;
             }
     }

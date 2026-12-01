@@ -284,4 +284,62 @@ public sealed class NamedDestinationTests
         var prefs = doc.GetOrCreateViewerPreferences();
         Assert.Null(prefs.PageMode);
     }
+
+    [Theory]
+    [InlineData("chapter1")]
+    [InlineData("Größe")]
+    public void ANameIsLookedUpAsItReadsWhateverItsStringIsWrittenIn(string name)
+    {
+        using var doc = Document.Create();
+        doc.Pages.Add();
+        doc.Pages.Add();
+        doc.AddNamedDestination("another", NamedDestination.CreateFitDestination(0));
+        doc.AddNamedDestination(name, NamedDestination.CreateFitDestination(1));
+
+        using var reopened = Document.Open(doc.ToArray());
+
+        var found = Assert.IsAssignableFrom<Aspose.Pdf.Annotations.ExplicitDestination>(reopened.NamedDestinations[name]);
+        Assert.Equal(2, found.PageNumber);
+        // (a name of the same length reading otherwise is not it)
+        Assert.Null(reopened.NamedDestinations[name.Substring(0, name.Length - 1) + "~"]);
+    }
+
+    [Theory]
+    [InlineData(new byte[] { 0x63, 0x68, 0x61, 0x70 })]
+    [InlineData(new byte[] { 0xA0, 0x75, 0x72, 0x6F, 0x20, 0x80, 0x8D, 0x9F, 0xF6 })]
+    [InlineData(new byte[] { 0xFE, 0xFF, 0x04, 0x40, 0x04, 0x30, 0x00, 0x41 })]
+    [InlineData(new byte[] { 0xFF, 0xFE, 0x40, 0x04, 0x41, 0x00 })]
+    [InlineData(new byte[] { 0xEF, 0xBB, 0xBF, 0xD1, 0x80, 0x41 })]
+    [InlineData(new byte[] { })]
+    public void AStringIsToldToReadAsATextExactlyWhenItsTextIsThatText(byte[] bytes)
+    {
+        var s = new PdfString(bytes);
+        var text = s.ToText();
+
+        Assert.True(s.TextIs(text));
+        Assert.False(s.TextIs(text + "x"));
+        Assert.False(s.TextIs("x" + text));
+        if (text.Length > 0)
+        {
+            Assert.False(s.TextIs(text.Substring(1)));
+            Assert.False(s.TextIs(text.Substring(0, text.Length - 1) + (char)(text[text.Length - 1] + 1)));
+        }
+    }
+
+    [Fact]
+    public void AnOutlineItemNamingADestinationLeadsToThePageTheNameHolds()
+    {
+        using var doc = Document.Create();
+        doc.Pages.Add();
+        doc.Pages.Add();
+        doc.AddNamedDestination("first", NamedDestination.CreateFitDestination(0));
+        doc.AddNamedDestination("second", NamedDestination.CreateFitDestination(1));
+        var item = new OutlineItemCollection(doc.Outlines) { Title = "Second", Destination = new NamedDestination("second") };
+        doc.Outlines.Add(item);
+
+        using var reopened = Document.Open(doc.ToArray());
+
+        var found = Assert.IsAssignableFrom<Aspose.Pdf.Annotations.ExplicitDestination>(reopened.Outlines[1].Destination);
+        Assert.Equal(2, found.PageNumber);
+    }
 }

@@ -313,40 +313,47 @@ public class SvgDeviceTests
     [Fact]
     public void Process_CmykFill_k_Operator()
     {
-        // Cyan = (1,0,0,0) -> RGB (0,255,255)
+        // Cyan (1,0,0,0) as the renderers paint it: through their CMYK profile table
         var content = Encoding.ASCII.GetBytes("1 0 0 0 k 100 200 50 50 re f");
         var data = PdfBuilder.BuildWithTextContent(content);
         using var doc = Document.Open(data);
 
         var device = new SvgDevice();
         var svg = device.Process(doc.Pages[1]);
-        Assert.Contains("fill=\"#00FFFF\"", svg);
+        Assert.Contains($"fill=\"{CmykHex(1, 0, 0, 0)}\"", svg);
     }
 
     [Fact]
     public void Process_CmykStroke_K_Operator()
     {
-        // Magenta = (0,1,0,0) -> RGB (255,0,255)
+        // Magenta (0,1,0,0) as the renderers paint it
         var content = Encoding.ASCII.GetBytes("0 1 0 0 K 100 200 m 300 200 l S");
         var data = PdfBuilder.BuildWithTextContent(content);
         using var doc = Document.Open(data);
 
         var device = new SvgDevice();
         var svg = device.Process(doc.Pages[1]);
-        Assert.Contains("stroke=\"#FF00FF\"", svg);
+        Assert.Contains($"stroke=\"{CmykHex(0, 1, 0, 0)}\"", svg);
     }
 
     [Fact]
     public void Process_CmykFill_WithKey()
     {
-        // Black = (0,0,0,1) -> RGB (0,0,0)
+        // Black ink (0,0,0,1) as the renderers paint it
         var content = Encoding.ASCII.GetBytes("0 0 0 1 k 100 200 50 50 re f");
         var data = PdfBuilder.BuildWithTextContent(content);
         using var doc = Document.Open(data);
 
         var device = new SvgDevice();
         var svg = device.Process(doc.Pages[1]);
-        Assert.Contains("fill=\"#000000\"", svg);
+        Assert.Contains($"fill=\"{CmykHex(0, 0, 0, 1)}\"", svg);
+    }
+
+    /// <summary>The hex colour the renderers' CMYK profile table gives a process colour.</summary>
+    private static string CmykHex(double c, double m, double y, double k)
+    {
+        var (r, g, b) = CmykToRgbLut.Convert(c, m, y, k);
+        return $"#{r:X2}{g:X2}{b:X2}";
     }
 
     [Fact]
@@ -652,6 +659,41 @@ public class SvgDeviceTests
     }
 
     [Fact]
+    public void Process_TilingPatternFill_RepeatsTheCellPlacedByThePatternMatrix()
+    {
+        // A coloured tiling pattern whose cell paints a blue square in the lower left of a 10 x 10 step.
+        var data = BuildWithPattern("1 0 0 rg /Pattern cs /P1 scn 100 500 200 100 re f",
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Matrix [1 0 0 1 100 500] /Resources << >>",
+            "0 0 1 rg 0 0 5 5 re f");
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.Contains("<pattern id=\"tp1\" patternUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"10\" height=\"10\" " +
+            "patternTransform=\"matrix(1 0 0 -1 100 292)\">", svg);
+        Assert.Contains("fill=\"url(#tp1)\"", svg);
+        // The cell's square is drawn in pattern space, clipped to the cell's box.
+        var cell = svg.Substring(svg.IndexOf("<pattern id=\"tp1\"", StringComparison.Ordinal));
+        cell = cell.Substring(0, cell.IndexOf("</pattern>", StringComparison.Ordinal));
+        Assert.Contains("clip-path=\"url(#tp1c)\"", cell);
+        Assert.Contains("fill=\"#0000FF\"", cell);
+        Assert.Contains("<clipPath id=\"tp1c\"><path d=\"M0 0 L10 0 L10 10 L0 10 Z\" /></clipPath>", svg);
+    }
+
+    [Fact]
+    public void Process_UncolouredTilingPattern_DrawsTheCellInTheOperandsColour()
+    {
+        var data = BuildWithPattern("/Cs1 cs 0 1 0 /P1 scn 100 500 200 100 re f",
+            "/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",
+            "0 0 5 5 re f", "/ColorSpace << /Cs1 [/Pattern /DeviceRGB] >>");
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        var cell = svg.Substring(svg.IndexOf("<pattern id=\"tp1\"", StringComparison.Ordinal));
+        cell = cell.Substring(0, cell.IndexOf("</pattern>", StringComparison.Ordinal));
+        Assert.Contains("fill=\"#00FF00\"", cell);
+    }
+
+    [Fact]
     public void Process_NonEmbeddedHelvetica_ShipsATaggedArialSubset()
     {
         var data = PdfBuilder.BuildWithTextContent(Encoding.ASCII.GetBytes("BT /F1 12 Tf (Hello) Tj ET"));
@@ -676,6 +718,39 @@ public class SvgDeviceTests
         var face = System.Text.RegularExpressions.Regex.Match(svg, "@font-face \\{font-family:'(?<f>[A-Z]{6}\\+Times New Roman Bold Italic)';");
         Assert.True(face.Success, "no tagged Times New Roman Bold Italic face shipped");
         Assert.Contains($"font-family:'{face.Groups["f"].Value}',Times New Roman, serif;font-style:italic;font-weight:bold;font-size:", svg);
+    }
+
+    [Fact]
+    public void Process_EmbeddedFont_ShipsASubsetWithTheLineMetricsTheFontDeclares()
+    {
+        // The descriptor declares ascent 800 and descent -200, the glyphs drawn reach only 0..700: the subset's line
+        // metrics are the font's, so a reader of the subset places the line's box where the page did.
+        var data = PdfBuilder.BuildWithEmbeddedTrueTypeFont("Hello");
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        var font = System.Text.RegularExpressions.Regex.Match(svg, "base64,(?<d>[A-Za-z0-9+/=]+)");
+        Assert.True(font.Success, "no embedded face shipped");
+        var ttf = System.Convert.FromBase64String(font.Groups["d"].Value);
+        var hhea = SfntTable(ttf, "hhea");
+        Assert.Equal(800, (short)((ttf[hhea + 4] << 8) | ttf[hhea + 5]));
+        Assert.Equal(-200, (short)((ttf[hhea + 6] << 8) | ttf[hhea + 7]));
+        var os2 = SfntTable(ttf, "OS/2");
+        Assert.Equal(800, (short)((ttf[os2 + 68] << 8) | ttf[os2 + 69]));
+        Assert.Equal(-200, (short)((ttf[os2 + 70] << 8) | ttf[os2 + 71]));
+    }
+
+    /// <summary>Where the table <paramref name="tag"/> of a font program starts.</summary>
+    private static int SfntTable(byte[] sfnt, string tag)
+    {
+        var count = (sfnt[4] << 8) | sfnt[5];
+        for (var i = 0; i < count; i++)
+        {
+            var entry = 12 + 16 * i;
+            if (Encoding.ASCII.GetString(sfnt, entry, 4) == tag)
+                return (sfnt[entry + 8] << 24) | (sfnt[entry + 9] << 16) | (sfnt[entry + 10] << 8) | sfnt[entry + 11];
+        }
+        throw new InvalidDataException($"the program has no {tag} table");
     }
 
     [Fact]
@@ -749,6 +824,86 @@ public class SvgDeviceTests
         var both = RadialSvg(30, "true true");
         Assert.Contains(WholePage, both);
         Assert.DoesNotContain(InnerCircle, both);
+    }
+
+    /// <summary>A page whose resources name one tiling pattern, P1: a pattern stream of the given dictionary entries and
+    /// cell content, as object 5.</summary>
+    private static byte[] BuildWithPattern(string content, string patternEntries, string cellContent, string extraResources = "")
+    {
+        var bytes = Encoding.ASCII.GetBytes(content);
+        var cell = Encoding.ASCII.GetBytes(cellContent);
+        using var ms = new MemoryStream();
+        void Write(string s) => ms.Write(Encoding.ASCII.GetBytes(s));
+        Write("%PDF-1.4\n");
+        var offsets = new long[5];
+        offsets[0] = ms.Position;
+        Write("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        offsets[1] = ms.Position;
+        Write("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        offsets[2] = ms.Position;
+        Write($"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> {extraResources} >> >>\nendobj\n");
+        offsets[3] = ms.Position;
+        Write($"4 0 obj\n<< /Length {bytes.Length} >>\nstream\n");
+        ms.Write(bytes);
+        Write("\nendstream\nendobj\n");
+        offsets[4] = ms.Position;
+        Write($"5 0 obj\n<< {patternEntries} /Length {cell.Length} >>\nstream\n");
+        ms.Write(cell);
+        Write("\nendstream\nendobj\n");
+        var xref = ms.Position;
+        Write("xref\n0 6\n0000000000 65535 f \n");
+        foreach (var offset in offsets) Write($"{offset:D10} 00000 n \n");
+        Write($"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        return ms.ToArray();
+    }
+
+    private const string AlphaResources =
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> " +
+        "/ExtGState << /G0 << /Type /ExtGState /ca 0 /CA 0 >> /G5 << /Type /ExtGState /ca 0.5 /CA 0.5 >> " +
+        "/G1 << /Type /ExtGState /ca 1 /CA 1 >> >>";
+
+    /// <summary>The style attribute of the text element that draws the given word.</summary>
+    private static string TextStyle(string svg, string word)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(svg, "<text[^>]*style=\"([^\"]*)\"[^>]*>" + word + "</text>");
+        Assert.True(m.Success, $"no text run for {word}");
+        return m.Groups[1].Value;
+    }
+
+    [Fact]
+    public void Process_TransparentText_StatesItsAlphaAsFillOpacityBesideAnSvg11Colour()
+    {
+        var svg = new SvgDevice().Process(Document.Open(BuildWithResources(
+            "q /G0 gs BT /F1 24 Tf 72 700 Td (Grow) Tj ET Q " +
+            "q /G5 gs 1 0 0 rg BT /F1 24 Tf 72 650 Td (Half) Tj ET Q " +
+            "q /G1 gs BT /F1 24 Tf 72 600 Td (Solid) Tj ET Q", AlphaResources)).Pages[1]);
+
+        Assert.DoesNotMatch("#[0-9A-Fa-f]{8}", svg);
+        var grow = TextStyle(svg, "Grow");
+        Assert.Contains("fill:#000000;", grow);
+        Assert.Contains("fill-opacity:0;", grow);
+        var half = TextStyle(svg, "Half");
+        Assert.Contains("fill:#FF0000;", half);
+        Assert.Contains("fill-opacity:0.5;", half);
+        var solid = TextStyle(svg, "Solid");
+        Assert.Contains("fill:#000000;", solid);
+        Assert.DoesNotContain("opacity", solid);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Process_TransparentStrokedText_StatesItsAlphaAsStrokeOpacity(int mode)
+    {
+        var svg = new SvgDevice().Process(Document.Open(BuildWithResources(
+            $"q /G5 gs 0 0 1 RG BT {mode} Tr /F1 24 Tf 72 650 Td (Half) Tj ET Q " +
+            $"q /G1 gs BT {mode} Tr /F1 24 Tf 72 600 Td (Solid) Tj ET Q", AlphaResources)).Pages[1]);
+
+        Assert.DoesNotMatch("#[0-9A-Fa-f]{8}", svg);
+        var half = TextStyle(svg, "Half");
+        Assert.Contains("stroke:#0000FF;", half);
+        Assert.Contains("stroke-opacity:0.5;", half);
+        Assert.DoesNotContain("opacity", TextStyle(svg, "Solid"));
     }
 
     /// <summary>A one-page letter-size PDF with the given content and page resources.</summary>

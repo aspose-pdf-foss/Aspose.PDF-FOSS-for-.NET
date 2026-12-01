@@ -98,6 +98,22 @@ internal static partial class HtmlToPdfConverter
         flow.y -= phH;
     }
 
+    /// <summary>The content that draws the browser's broken-image box for a picture whose source decodes to
+    /// nothing: 34 x 34 pt from (<paramref name="x"/>, <paramref name="top"/>), a 1 pt dark rule on the top
+    /// and left, a light one on the bottom and right, the 32 px icon inset 1 pt (probed on an empty data URI:
+    /// the box at the content origin, one image counted). The icon is registered on <paramref name="page"/>;
+    /// the in-page fragment draws the same box.</summary>
+    internal static string BrokenImageBoxOps(Document doc, Page page, double x, double top)
+    {
+        var (icon, _) = RegisterPlaceholderIcon(doc, page, null, masked: true);
+        const double dark = 0x55 / 255.0, lite = 0xAA / 255.0;
+        var inv = CultureInfo.InvariantCulture;
+        return Compat.Format(inv,
+            $"q {dark:0.###} g {x:0.##} {top - 1:0.##} {BrokenImageBoxPt:0.##} 1 re f {x:0.##} {top - BrokenImageBoxPt:0.##} 1 {BrokenImageBoxPt:0.##} re f " +
+            $"{lite:0.###} g {x:0.##} {top - BrokenImageBoxPt:0.##} {BrokenImageBoxPt:0.##} 1 re f {x + BrokenImageBoxPt - 1:0.##} {top - BrokenImageBoxPt:0.##} 1 {BrokenImageBoxPt:0.##} re f Q\n" +
+            $"q 32 0 0 32 {x + 1:0.##} {top - 1 - 32:0.##} cm /{icon} Do Q\n");
+    }
+
     // Rounding room a line keeps for one more inline image.
     private const double ImageRowSlackPt = 0.5;
 
@@ -177,8 +193,15 @@ internal static partial class HtmlToPdfConverter
     private static void PaintImageBox(ImageBlockState ib, byte[] bytes, Block block, HtmlFlowCursor flow, Page? vectorPage, double x, double top)
     {
         ib.imgX = x;
+        var bd = ib.border;
         if (vectorPage is null || !TryStampVectorImage(vectorPage, ib, flow.page, top))
-            flow.page.AddImage(bytes, new Rectangle(x, top - ib.h, x + ib.w, top));
+            flow.page.AddImage(bytes, new Rectangle(x + bd, top - ib.h + bd, x + ib.w - bd, top - bd));
+        // The picture's own CSS border: a stroke of its width centred on the border's middle, so it
+        // runs from the box edge to the picture (probed: 2.25 pt lines at 96..160.5 round a 60 pt picture).
+        if (bd > 0 && block.ImageBorderColor is { } ink)
+            flow.page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(System.Globalization.CultureInfo.InvariantCulture,
+                $"q {ink.R / 255.0:0.###} {ink.G / 255.0:0.###} {ink.B / 255.0:0.###} RG {bd:0.##} w " +
+                $"{x + bd / 2:0.##} {top - ib.h + bd / 2:0.##} {ib.w - bd:0.##} {ib.h - bd:0.##} re S Q\n")));
         // The widget card's border around the picture: its lines run through the border's
         // centre, an inset less half a border outside the picture on the left, right and top,
         // and half a border below it - the card closes on the picture's bottom edge.
@@ -417,6 +440,9 @@ internal static partial class HtmlToPdfConverter
         if (ib.w <= 0 && ib.h <= 0) { ib.w = ib.natW > 0 ? ib.natW : 72; ib.h = ib.natH > 0 ? ib.natH : 72; }
         else if (ib.h <= 0) ib.h = (ib.natW > 0 && ib.natH > 0) ? ib.w * ib.natH / ib.natW : ib.w;
         else if (ib.w <= 0) ib.w = (ib.natW > 0 && ib.natH > 0) ? ib.h * ib.natW / ib.natH : ib.h;
+        // The picture's CSS border is part of the box it occupies: one border width on every side.
+        ib.border = block.ImageBorderPt;
+        if (ib.border > 0) { ib.w += 2 * ib.border; ib.h += 2 * ib.border; }
         // Absolutely positioned image: seats at the page's content origin plus its seat
         // offsets (the chrome of the containing block its nearest positioned ancestor
         // establishes, its own left/top and its own margins - see AbsoluteImageSeat.cs)

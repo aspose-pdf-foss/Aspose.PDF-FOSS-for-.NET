@@ -37,10 +37,9 @@ public sealed partial class PdfPageStamp : Stamp
     // target page the stamp lands on.
     private List<(string Name, PdfObject Font)>? _promotedFonts;
 
-    /// <summary>Whether ApplyTo also imports the source page's annotations onto
-    /// the target page (cross-document stamps only). Callers that carry
-    /// annotations themselves — MakeNUp transforms them to the placed tile's
-    /// geometry — turn this off to avoid double-adding.</summary>
+    /// <summary>Whether ApplyTo also carries the source page's links onto the target
+    /// page. Callers that carry annotations themselves — MakeNUp transforms them to
+    /// the placed tile's geometry — turn this off to avoid double-adding.</summary>
     internal bool CarryAnnotations { get; set; } = true;
 
     /// <summary>Draw the source page as stored - its whole media box, unturned - for a caller that draws
@@ -263,27 +262,33 @@ public sealed partial class PdfPageStamp : Stamp
             ImportSourceAnnotations(page);
     }
 
-    /// <summary>A page stamp carries the stamped page's annotations onto the
-    /// target page: each source /Annots entry is imported into the target
-    /// document (fresh object numbers; the shared clone map de-duplicates
-    /// objects across repeated imports) and appended to the target /Annots.
-    /// Scoped to cross-document stamping — within one document the source
-    /// annotations already live on their own page and re-homing would alias
-    /// the same dictionaries onto two pages.</summary>
+    /// <summary>A page stamp carries the stamped page's links onto the target page, and
+    /// only its links: the comments, shapes, stamps and form widgets of the page are not
+    /// part of what a stamp of it draws and stay where they were made. A link from another
+    /// document is imported into the target's (fresh object numbers; the shared clone map
+    /// de-duplicates objects across repeated imports); a link of the same document is
+    /// copied, so one dictionary never stands on two pages.</summary>
     private void ImportSourceAnnotations(Page target)
     {
         if (_sourcePage is null || _sourceReader is null || target.Reader is null) return;
-        if (ReferenceEquals(_sourceReader, target.Reader)) return;
+        if (ReferenceEquals(_sourcePage.Dict, target.Dict)) return;
         if (_sourceReader.Resolve(_sourcePage.Dict.Get("Annots")) is not PdfArray srcAnnots
             || srcAnnots.Count == 0) return;
         var doc = target.Reader.OwnerDocument;
         if (doc is null) return;
-        var map = doc.GetSharedImportCloneMap(_sourceReader);
+        var sameDocument = ReferenceEquals(_sourceReader, target.Reader);
+        var map = sameDocument ? null : doc.GetSharedImportCloneMap(_sourceReader);
         foreach (var item in srcAnnots)
         {
             var srcDict = _sourceReader.ResolveDict(item);
-            if (srcDict is null) continue;
-            var clone = doc.ImportDict(srcDict, _sourceReader, map);
+            if (srcDict is null || srcDict.GetName("Subtype") != "Link") continue;
+            PdfDictionary clone;
+            if (map is not null) clone = doc.ImportDict(srcDict, _sourceReader, map);
+            else
+            {
+                clone = new PdfDictionary();
+                foreach (var key in srcDict.Keys) clone.Set(key, srcDict.Get(key)!);
+            }
             clone.Remove("P"); // re-homed: the old page ref must not survive the import
             target.Annotations.AddImportedDict(clone);
         }

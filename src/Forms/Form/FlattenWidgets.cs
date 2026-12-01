@@ -103,8 +103,13 @@ public sealed partial class Form
                 var annotDict = reader.ResolveDict(annotRef);
                 if (annotDict is not null && widgets.Exists(w => ReferenceEquals(w, annotDict)))
                 {
+                    // A widget that draws nothing (an /Off option with no /Off appearance) leaves
+                    // with its field all the same, as in the whole-form flatten: kept, it stayed a
+                    // live widget of a field no longer listed.
                     var frag = BuildWidgetFlattenFragment(page.Dict, annotDict, reader, $"FRM{frm}");
-                    if (frag is not null) { writer.Write(frag); frm++; changed = true; continue; }
+                    if (frag is not null) { writer.Write(frag); frm++; }
+                    changed = true;
+                    continue;
                 }
                 remaining.Add(annotRef);
             }

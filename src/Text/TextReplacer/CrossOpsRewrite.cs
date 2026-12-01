@@ -80,9 +80,10 @@ public sealed partial class TextReplacer
         if (mw.lo.TmB == 0 && mw.lo.TmC == 0 && mw.lo.TmA > 0)
         {
             var carried = mw.suffixBytes.Length > 0 ? mw.newSuffixTmX - mw.lo.TlmTx : 0;
-            // A replacement re-dressed in another face has only a guessed advance: the
-            // followers are not moved on a guess (the reference leaves them in place).
-            var delta = mw.advReplEstimated ? 0 : -mw.delta;
+            // A replacement re-dressed in another face moves the followers by that face's advance
+            // as well (the field after a re-dressed one moves by the substitute's
+            // width); the advance is the standard face's, which is the face the rewrite switches to.
+            var delta = -mw.delta;
             cx.pendingShifts.Add(new PendingShift((int)cx.result.Position, mw.lo.TmTy, mw.lo.TmTx, delta, carried));
         }
 
@@ -110,6 +111,30 @@ public sealed partial class TextReplacer
         }
     }
 
+    /// <summary>The advance of the bytes a re-dressed run shows, measured in the font resource it was
+    /// written in; null when that font's metrics cannot be read.</summary>
+    private static double? SwitchedRunAdvance(CrossReplaceState cx, (string resName, byte[] shown) written, double fontSize)
+    {
+        if (cx.pageDict.Get("Resources") is not { } resourcesObj || cx.reader.ResolveDict(resourcesObj) is not { } resources
+            || resources.Get("Font") is not { } fontsObj || cx.reader.ResolveDict(fontsObj) is not { } fonts
+            || fonts.Get(written.resName) is not { } fontObj || cx.reader.ResolveDict(fontObj) is not { } fontDict)
+            return null;
+        try { return FontMetrics.FromFontDict(fontDict, cx.reader)?.MeasureString(written.shown, fontSize); }
+        catch { return null; }
+    }
+
+    /// <summary>A replacement's advance guessed on the standard face's widths.</summary>
+    private static double EstimatedAdvance(string replacement, double fontSize)
+    {
+        double est = 0;
+        foreach (var ch in replacement)
+        {
+            var cw = ch <= 0xFF ? Standard14Fonts.GetWidth("Helvetica", ch) : 0;
+            est += cw > 0 ? cw : 500;
+        }
+        return est / 1000.0 * fontSize;
+    }
+
     /// <summary></summary>
     private void WriteReplacementRun(CrossReplaceState cx, ReplaceMatchState rm, MatchRewriteState mw)
     {
@@ -128,17 +153,12 @@ public sealed partial class TextReplacer
         }
         else if (cx.replacement.Length > 0)
         {
-            WriteFontSwitchedReplacement(cx.result, cx.replacement, mw.fo.FontDict,
+            var written = WriteFontSwitchedReplacement(cx.result, cx.replacement, mw.fo.FontDict,
                 mw.fo.FontName, mw.fo.FontSize, cx.pageDict, cx.reader, "Tj", AllowSubsetGlyphFallback, ForcedCidFallbackFamily);
             cx.result.WriteByte((byte)' ');
-            double est = 0;
-            foreach (var ch in cx.replacement)
-            {
-                var cw = ch <= 0xFF ? Standard14Fonts.GetWidth("Helvetica", ch) : 0;
-                est += cw > 0 ? cw : 500;
-            }
-            mw.advRepl = est / 1000.0 * mw.fo.FontSize;
-            mw.advReplEstimated = true;
+            // The run advances as the face it was written in draws it: that is what the followers
+            // move by. A face whose metrics cannot be read is estimated on the standard face.
+            mw.advRepl = SwitchedRunAdvance(cx, written, mw.fo.FontSize) ?? EstimatedAdvance(cx.replacement, mw.fo.FontSize);
         }
         else
             mw.advRepl = 0;

@@ -20,6 +20,16 @@ public sealed partial class Document : IDisposable
     internal bool MustRewriteWhole { get; set; }
 
     /// <summary>
+    /// Writes to <paramref name="path"/> the bytes <see cref="ToArray"/> would return, without
+    /// holding them: for a document that reads a large file where it lies.
+    /// </summary>
+    internal void WriteWholeTo(string path)
+    {
+        FireBeforePageGenerateEvents();
+        WriteFile(path, Save);
+    }
+
+    /// <summary>
     /// Serialize the document into a fresh byte array.
     /// </summary>
     public byte[] ToArray()
@@ -277,7 +287,7 @@ public sealed partial class Document : IDisposable
 
 #pragma warning disable S2325 // public API: the published instance member
     /// <summary>Rebuild the page tree so each subtree has <paramref name="nodesNumInSubtrees"/> children. Stored only.</summary>
-    public void PageNodesToBalancedTree(byte nodesNumInSubtrees) { _ = nodesNumInSubtrees; }
+    public void PageNodesToBalancedTree(byte nodesNumInSubtrees) => _balancedTreeNodeSize = nodesNumInSubtrees;
 #pragma warning restore S2325
 
     /// <summary>Remove all metadata: the document information and every XMP packet - the
@@ -301,9 +311,6 @@ public sealed partial class Document : IDisposable
             xmp.Remove(key);
         xmp.RemoveExtensionSchema("pdfuaid");
     }
-
-    /// <summary>Flatten transparency to opaque graphics. Stored only — no-op in FOSS.</summary>
-    public void FlattenTransparency() { /* stored only */ }
 
     /// <summary>
     /// Give each of the passed pages a private copy of the image XObjects they
@@ -704,11 +711,21 @@ public sealed partial class Document : IDisposable
         _pages?.FreeMemory();
     }
 
+    private bool _disposed;
+
+    // A disposed document has given up its source bytes and caches: saving it would write an
+    // empty or partial file, so it refuses, as any disposed object does.
+    private void ThrowIfDisposed()
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(Document));
+    }
+
     // FreeMemory keeps the document usable (caches rebuild lazily from the reader); Dispose
     // additionally drops the source buffer, so the file bytes stop being
     // reachable even while the disposed instance itself is still referenced.
     public void Dispose()
     {
+        _disposed = true;
         FreeMemory();
         _data = Array.Empty<byte>();
         _reader.ReleaseBuffers();

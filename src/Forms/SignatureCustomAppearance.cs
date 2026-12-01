@@ -24,7 +24,7 @@ public class SignatureCustomAppearance
     public Rotation Rotation { get; set; } = Rotation.None;
 
     /// <summary>Font family used for text inside the appearance XObject.</summary>
-    public string FontFamilyName { get; set; } = "Helvetica";
+    public string FontFamilyName { get; set; } = "Arial";
 
     /// <summary>Font size in points.</summary>
     public double FontSize { get; set; } = 10;
@@ -62,13 +62,16 @@ public class SignatureCustomAppearance
     /// <summary>Format of the signing date when it is a local time (the signing moment): with its offset.</summary>
     public string DateTimeLocalFormat { get; set; } = "yyyy.MM.dd HH:mm:ss zzz";
 
-    /// <summary>When true, the signer DN is decomposed into the elements
-    /// listed in <see cref="DigitalSubjectFormat"/> instead of being
-    /// rendered as a single CN line.</summary>
+    /// <summary>When true, the signer is spelled as the subject elements
+    /// listed in <see cref="DigitalSubjectFormat"/>, in that order; an empty
+    /// list names no signer at all.</summary>
     public bool UseDigitalSubjectFormat { get; set; }
 
     /// <summary>Order in which subject-DN components appear in the
     /// appearance when <see cref="UseDigitalSubjectFormat"/> is true.</summary>
-    public SubjectNameElements[] DigitalSubjectFormat { get; set; }
-        = new[] { SubjectNameElements.CN };
+    public SubjectNameElements[] DigitalSubjectFormat { get; set; } = new[]
+    {
+        SubjectNameElements.CN, SubjectNameElements.O, SubjectNameElements.L,
+        SubjectNameElements.OU, SubjectNameElements.S, SubjectNameElements.C,
+    };
 }

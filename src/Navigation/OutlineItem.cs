@@ -145,7 +145,7 @@ public class OutlineItem
             if (_reader is not null && destObj is Core.PdfString or Core.PdfName)
             {
                 var name = destObj is Core.PdfString s ? s.ToText() : ((Core.PdfName)destObj).Value;
-                return new NamedDestinationCollection(_reader.Catalog, _reader)[name]
+                return NamedDestinationCollection.ForLookup(_reader)[name]
                     ?? new NamedDestination(name);
             }
             return null;

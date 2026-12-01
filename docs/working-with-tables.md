@@ -6,8 +6,9 @@
 `Visit(Document)` visits every page in turn. By default it finds tables drawn
 with ruling lines; set `UseFlowEngine = true` to also recognise borderless
 tables — runs of two or more text lines whose gap-separated cells line up in
-columns. The `TextSearchOptions` accepted by the constructor is stored on the
-absorber but does not influence detection.
+columns. The `TextSearchOptions` accepted by the constructor does not influence
+detection; its `IgnoreShadowText` reads a piece of text drawn a second time just
+off the first (a label struck twice for a bold look) once in the cell text.
 
 ```csharp
 using Aspose.Pdf;

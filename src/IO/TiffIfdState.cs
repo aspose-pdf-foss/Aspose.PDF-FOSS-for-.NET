@@ -42,8 +42,6 @@ private sealed class TiffIfdState
     public int rowBytes;
     // A strip that cannot be decoded is left blank instead of failing the frame.
     public bool blankUnreadable;
-    // Group 4 decoded exactly as T.6 lays it out, without the one-column shift used for display.
-    public bool strictGroup4;
     // Expand to 8-bit samples in chunky order.
     public byte[] samples = null!;
 }

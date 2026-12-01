@@ -82,4 +82,18 @@ public class GraphTests
         var content = graph.Build();
         Assert.True(content.Length > 100);
     }
+
+    [Fact]
+    public void Arc_StartAndEndPositions_ArePoints()
+    {
+        // A quarter-to-three-quarter sweep around (200, 50): it starts straight above the
+        // centre and ends straight below it, where a line chained off the arc continues.
+        var arc = new Arc(200, 50, 50, 90, 270);
+        var start = arc.GetStartPosition();
+        var end = arc.GetEndPosition();
+        Assert.Equal(200f, start.X, 3);
+        Assert.Equal(100f, start.Y, 3);
+        Assert.Equal(200f, end.X, 3);
+        Assert.Equal(0f, end.Y, 3);
+    }
 }

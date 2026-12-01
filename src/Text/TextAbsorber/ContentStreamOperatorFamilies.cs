@@ -160,7 +160,7 @@ public sealed partial class TextAbsorber
                         // A form XObject inherits the graphics state (incl. font) at the Do.
                         ExtractTextFromContentStream(xbytes, xstr.Dict, xs.reader, xs.depth + 1,
                             xs.pageBounds, xs.localCmTx, xs.localCmTy, xs.fontSet, xs.localCmD,
-                            xs.cmLa, xs.cmLb, xs.cmLc, xs.cmLd, xs.cmLe, xs.cmLf);
+                            xs.cmLa, xs.cmLb, xs.cmLc, xs.cmLd, xs.cmLe, xs.cmLf, xs.fonts);
                     }
                 }
                 break;

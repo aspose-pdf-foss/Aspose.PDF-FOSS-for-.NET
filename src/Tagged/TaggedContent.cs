@@ -116,7 +116,18 @@ public sealed class TaggedContent : ITaggedContent
     private LS.StructTreeRootElement GetOrCreateStructTreeRoot()
     {
         if (_lsRoot is not null) return _lsRoot;
-        var dict = _document.Reader.ResolveDict(_document.Reader.Catalog.Get("StructTreeRoot"));
+        // A new document's root is an object of this session the reader resolves only once saved:
+        // it is taken as it is, so the catalog keeps referring to it and no second root is made, and
+        // from now on the reader resolves it - a tree built under it is read before the save too
+        // (a validation, another document's merge of this one's structure).
+        var entry = _document.Reader.Catalog.Get("StructTreeRoot");
+        var dict = _document.Reader.ResolveDict(entry);
+        if (dict is null && entry is PdfIndirectRef pending
+            && _document.PendingNewObject(pending.ObjectNumber) is PdfDictionary held)
+        {
+            _document.Reader.RegisterOverlayObject(pending.ObjectNumber, held);
+            dict = held;
+        }
         if (dict is null)
         {
             dict = new PdfDictionary();

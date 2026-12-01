@@ -40,7 +40,8 @@ public sealed partial class PdfFileEditor
     /// entries from the inputs. Default false.</summary>
     public bool PreserveUserRights { get; set; }
 
-    private string _uniqueSuffix = "_unique%NUM%";
+    // (the plain number: a second PrimarySignature is PrimarySignature1 unless a suffix is set)
+    private string _uniqueSuffix = "%NUM%";
     /// <summary>Whether <see cref="UniqueSuffix"/> was explicitly assigned. The XFA
     /// merge renames duplicate top subforms with this suffix only when the caller
     /// set it; otherwise it appends a plain occurrence number.</summary>

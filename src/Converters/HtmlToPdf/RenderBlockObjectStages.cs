@@ -21,7 +21,11 @@ internal static partial class HtmlToPdfConverter
         // h1-margin down). The vintage UA corpus keeps the dropped-margin
         // top its templates were rendered with (the era wall: the same
         // bare <h1> doc measures BOTH ways, current binary vs template).
-        if (cv.uaFlow && block.MarginTop > UaBodyMarginPt
+        // (a margin a filled container's padding parts from the body's stands whole under that padding - Chrome: the
+        //  first paragraph of a `padding: 10px` panel that opens the page stands its own 5 px under the padding)
+        if (cv.uaFlow && block.TopMarginInsidePad && block.MarginTop > 0)
+            cv.flow.y -= block.MarginTop;
+        else if (cv.uaFlow && block.MarginTop > UaBodyMarginPt
             && (block.MarginTopAuthored || cv.mozEmailDoc || cv.singleFamilyFaceSwap
                 // html5-doctype bare docs are CURRENT-era: the first
                 // block's UA margin max-collapses instead of vanishing
@@ -57,7 +61,11 @@ internal static partial class HtmlToPdfConverter
                 // (measured: an 18 pt heading's ink seats at 14.04 = its
                 // 14.94 margin, on the zero-top RTL report; mt - 6 left it 6 short).
                 // (an authored body margin is what the block's margin collapses into instead)
-                cv.flow.y -= Math.Max(0, block.MarginTop - (cv.profile.hasZeroTopMargin ? 0 : BodyTopCollapsePt(cv)));
+                // (...and where the flow did open its body inset under that zero margin, the inset is what
+                //  the margin collapses into: probed, `h1 { margin: 25px }` on zero page margins seats
+                //  max(6, 18.75) below the page top, not 6 + 18.75)
+                var insetSpent = Math.Min(BodyTopCollapsePt(cv), Math.Max(0, cv.pageHeight - cv.marginTop - cv.flow.y));
+                cv.flow.y -= Math.Max(0, block.MarginTop - (cv.profile.hasZeroTopMargin ? insetSpent : BodyTopCollapsePt(cv)));
             }
         cv.flow.uaTopMarginPending = false;
     }
@@ -86,6 +94,18 @@ internal static partial class HtmlToPdfConverter
     private static bool IsSheetTextWithoutMetricFace(RenderBlockState rb, Block block) =>
         rb.metrics.blockFontSize > 0 && !string.IsNullOrEmpty(block.Text)
         && !(block.FontFamily is { Length: > 0 } face && WinMetricsFor(face) is not null);
+
+    /// <summary>What an inked text block of the sheet-typography flow leaves of its seat for the block under it:
+    /// the cursor on its box bottom, or a line under its last baseline.</summary>
+    private static void NoteSheetSeatLeft(ConvertState cv, RenderBlockState rb, Block block)
+    {
+        if (!cv.profile.sheetBoxFlow || rb.metrics.blockFontSize <= 0
+            || string.IsNullOrWhiteSpace(block.Text)) return;
+        var onBaseline = IsSheetTextWithoutMetricFace(rb, block);
+        cv.flow.sheetCursorOnBoxBottom = !onBaseline;
+        cv.flow.sheetBaselineAbovePt = onBaseline
+            ? LineBoxAbove(block.FontFamily ?? "", rb.metrics.blockFontSize, rb.metrics.lineHeight) : 0;
+    }
 
     /// <summary>Whether the block's first baseline stands on the flow cursor itself: the metric flow seats it
     /// inside its line box, the sheet-typography flow one ascent side down for text in a face it has metrics
@@ -166,6 +186,9 @@ internal static partial class HtmlToPdfConverter
         else if (cv.flow.uaTopMarginPending && !cv.profile.floatBothSidesDoc)
         {
             ApplyUaTopMarginDrop(cv, block);
+            // (the document's opening block has taken the page top: the block after it is an ordinary
+            //  follower whose margin collapses with this one's, on a zero top margin too)
+            cv.flow.pendingTopDrop = false;
         }
         // Apply top margin (unless we're at the start of a fresh page; a
         // MarginTopAlways block keeps it even there). The browser-UA flow
@@ -407,6 +430,8 @@ internal static partial class HtmlToPdfConverter
             var collapse = Math.Min(rb.prevRowBottomPx, block.RowMarginTopPx);
             cv.flow.y += collapse * 0.75;
             RenderRowBlock(cv.flow, block, cv.marginLeft, cv.flow.contentWidth, cv.pendingLinks);
+            // (a box it closes the last of keeps its bottom padding under the row, as under a line of text)
+            if (block.PadBottomPt > 0) cv.flow.y -= block.PadBottomPt;
             cv.flow.prevRowMarginBottomPx = block.RowMarginBottomPx;
             cv.flow.lastWasHardBreak = false;
             cv.flow.lastWasRow = true;

@@ -39,5 +39,14 @@ private sealed class TfNameRangeState
     public PdfReader reader = default!;
     public string? alreadyReplacedRes = null;
     public bool exactOnly = false;
+    // The baseline the fragment sits on, when the caller knows it: of the runs showing its
+    // text, the one nearest that baseline is the fragment's (two "Hello 123" runs, the
+    // second re-faced, re-faced the first). The scan tracks where each show lands.
+    public double? targetY;
+    public double foundDistance = double.MaxValue;
+    public double containingDistance = double.MaxValue;
+    public double ctmD = 1, ctmTy;
+    public Stack<(double d, double ty)> ctmStack = new();
+    public double tmB, tmD = 1, tmTy, lineTy, leading;
 }
 }

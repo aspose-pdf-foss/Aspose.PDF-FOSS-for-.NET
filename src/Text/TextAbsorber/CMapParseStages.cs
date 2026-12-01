@@ -42,8 +42,8 @@ public sealed partial class TextAbsorber
             for (var k = 0; k + 1 < tokens.Count; k += 2)
             {
                 var code = ParseHexInt(tokens[k]);
-                var unicode = HexToString(tokens[k + 1]);
-                cm.map[code] = unicode;
+                if (code < 0) continue;
+                cm.map[code] = HexToString(tokens[k + 1]);
             }
         }
         else if (cm.inBfRange)
@@ -76,11 +76,11 @@ public sealed partial class TextAbsorber
                 // Array form: each code maps to the next array entry.
                 k += 3;
                 for (var code = start; k < tokens.Count && tokens[k] != "]"; k++, code++)
-                    if (code <= end && tokens[k] != "[") cm.map[code] = HexToString(tokens[k]);
+                    if (code >= 0 && code <= end && tokens[k] != "[") cm.map[code] = HexToString(tokens[k]);
                 k++;
                 continue;
             }
-            MapSequentialBfRange(cm.map, start, end, HexToString(tokens[k + 2]));
+            if (start >= 0) MapSequentialBfRange(cm.map, start, end, HexToString(tokens[k + 2]));
             k += 3;
         }
     }

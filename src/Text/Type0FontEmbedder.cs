@@ -54,6 +54,12 @@ internal static class Type0FontEmbedder
         /// so without this the text under it cannot be extracted from the page at all;
         /// with it the glyph maps back to the whole string it replaced.</summary>
         public readonly Dictionary<ushort, string> GlyphText = new();
+        /// <summary>Characters the face has no glyph for, each with a CID of its own past the
+        /// program's last glyph that the CIDToGIDMap sends to .notdef: the page draws what it drew
+        /// before, and the text under it reads back as what was written.</summary>
+        public readonly Dictionary<int, int> MissingCids = new();
+        /// <summary>How many of <see cref="MissingCids"/> the written CIDToGIDMap covers.</summary>
+        public int MappedMissing;
         public PdfDictionary CidFont = null!;
         public PdfDictionary Type0Font = null!;
         public PdfStream FontFile = null!;   // the embedded program: /FontFile2, or /FontFile3 for CFF
@@ -160,10 +166,13 @@ internal static class Type0FontEmbedder
     /// </summary>
     /// <param name="document">The document <paramref name="fontDict"/> belongs to, when the caller knows it:
     /// every dictionary of that document then files the same font for the program.</param>
+    /// <param name="missingCharactersReadBack">A character the face has no glyph for is shown through a CID of
+    /// its own that reads back as itself (see MissingCid); false for an edit of text already on a page, whose
+    /// replacement and font-switch passes read a missing glyph as .notdef.</param>
     public static (string resName, byte[] hexGlyphIds) Embed(
         PdfDictionary fontDict, byte[] ttfData, string fontName, string text,
         bool stripSpacesInBaseFont = false, string? resNameHint = null,
-        IReadOnlyList<string>? features = null, object? document = null)
+        IReadOnlyList<string>? features = null, object? document = null, bool missingCharactersReadBack = true)
     {
         var seat = Seat(fontDict, ttfData, fontName, stripSpacesInBaseFont, resNameHint, document);
         // A caller naming its resource gets that name even when the face was first embedded
@@ -177,7 +186,7 @@ internal static class Type0FontEmbedder
             seat.ResName = resNameHint;
         }
         var st = seat.St;
-        lock (st) return (seat.ResName, EncodeRun(st, text, features));
+        lock (st) return (seat.ResName, EncodeRun(st, text, features, missingCharactersReadBack));
     }
 
     /// <summary>The font <paramref name="fontDict"/> files for the program: the one it filed before, else the
@@ -219,7 +228,7 @@ internal static class Type0FontEmbedder
         return name;
     }
 
-    private static byte[] EncodeRun(FontState st, string text, IReadOnlyList<string>? features)
+    private static byte[] EncodeRun(FontState st, string text, IReadOnlyList<string>? features, bool missingCharactersReadBack)
     {
         // Encode the text to 2-byte glyph ids (CID = GID under Identity), accumulating any
         // newly-seen glyphs so the shared font's /W + /ToUnicode grow to cover them.
@@ -298,11 +307,26 @@ internal static class Type0FontEmbedder
             }
             var gid = st.Parser.GlyphIdOrLookAlike(cp);
             if (st.UsedGlyphs.TryAdd(cp, gid)) added = true;
-            hex.Add((byte)(gid >> 8));
-            hex.Add((byte)(gid & 0xFF));
+            var cid = gid == 0 && missingCharactersReadBack ? MissingCid(st, cp) : gid;
+            hex.Add((byte)(cid >> 8));
+            hex.Add((byte)(cid & 0xFF));
         }
         if (added) Grew(st);
         return hex.ToArray();
+    }
+
+    /// <summary>The CID <paramref name="cp"/> is shown with when the face has no glyph for it: one of
+    /// its own past the program's glyphs, which the CIDToGIDMap sends to .notdef, so each missing
+    /// character keeps its own ToUnicode entry - drawn as .notdef, every one of them read back as
+    /// .notdef's one character before. 0 (.notdef itself) for a CFF program, whose descendant has
+    /// no CIDToGIDMap, and once the two-byte CID space is spent.</summary>
+    private static int MissingCid(FontState st, int cp)
+    {
+        if (st.MissingCids.TryGetValue(cp, out var known)) return known;
+        var next = st.Parser.GlyphCount + st.MissingCids.Count;
+        if (!st.CidFont.ContainsKey("CIDToGIDMap") || st.Parser.GlyphCount == 0 || next > ushort.MaxValue) return 0;
+        st.MissingCids[cp] = next;
+        return next;
     }
 
     /// <summary>Ship the program embedded from <paramref name="ttfData"/> in <paramref name="fontDict"/> whole,
@@ -418,6 +442,8 @@ internal static class Type0FontEmbedder
         bboxArr.Add(new PdfInteger(0)); bboxArr.Add(new PdfInteger(descent));
         bboxArr.Add(new PdfInteger(1000)); bboxArr.Add(new PdfInteger(ascent));
         descriptorDict.Set("FontBBox", bboxArr);
+        // the program's own box, angle and style flags replace the placeholders above
+        FontDescriptorFacts.Apply(descriptorDict, ttfData, flags);
 
         // An OpenType font with CFF outlines is not a TrueType program: it travels as a
         // /FontFile3 of subtype /OpenType under a CIDFontType0 descendant (PDF 32000-1
@@ -581,16 +607,42 @@ internal static class Type0FontEmbedder
         // A shaped run's conjuncts and rephs are in the stream too and need their own
         // advances — no character maps to them, so UsedGlyphs never sees them.
         foreach (var gid in st.ShapedGlyphs) AddWidth(gid);
+        // A missing character's own CID advances as the .notdef it is drawn with.
+        foreach (var (_, cid) in st.MissingCids)
+        {
+            var notdefWidth = new PdfArray();
+            notdefWidth.Add(PdfWidth(WholeUnitAdvances.PerMille(st.Parser.GetAdvanceWidth(0), st.Upm, st.WholeUnits)));
+            wArray.Add(new PdfInteger(cid));
+            wArray.Add(notdefWidth);
+        }
         if (wArray.Count > 0) st.CidFont.Set("W", wArray);
         FontMetrics.Forget(st.Type0Font);
+        if (st.MissingCids.Count != st.MappedMissing) WriteMissingCidMap(st);
 
-        var toUnicode = BuildToUnicodeCMap(st.UsedGlyphs, st.GlyphText);
+        var toUnicode = BuildToUnicodeCMap(st.UsedGlyphs, st.GlyphText, st.MissingCids);
         st.Type0Font.Set("ToUnicode", new PdfStream(new PdfDictionary(),
             System.Text.Encoding.ASCII.GetBytes(toUnicode)));
     }
 
+    /// <summary>The CIDToGIDMap of a font that shows characters its face lacks: every glyph's CID
+    /// is the glyph's own id, as under Identity, and the CIDs past them that
+    /// <see cref="MissingCid"/> handed out go to glyph 0, .notdef.</summary>
+    private static void WriteMissingCidMap(FontState st)
+    {
+        var glyphs = st.Parser.GlyphCount;
+        var map = new byte[2 * (glyphs + st.MissingCids.Count)];
+        for (var gid = 0; gid < glyphs; gid++)
+        {
+            map[2 * gid] = (byte)(gid >> 8);
+            map[2 * gid + 1] = (byte)(gid & 0xFF);
+        }
+        st.CidFont.Set("CIDToGIDMap", new PdfStream(new PdfDictionary(), map));
+        st.MappedMissing = st.MissingCids.Count;
+    }
+
     private static string BuildToUnicodeCMap(
-        Dictionary<int, int> usedGlyphs, Dictionary<ushort, string>? glyphText = null)
+        Dictionary<int, int> usedGlyphs, Dictionary<ushort, string>? glyphText = null,
+        Dictionary<int, int>? missingCids = null)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("/CIDInit /ProcSet findresource begin");
@@ -609,6 +661,12 @@ internal static class Type0FontEmbedder
         var byGid = new SortedDictionary<int, int>();
         foreach (var (charCode, gid) in usedGlyphs)
             if (!byGid.TryGetValue(gid, out var cur) || charCode < cur) byGid[gid] = charCode;
+        // Glyph 0 is .notdef: every character the face lacks is drawn with it, so naming it after
+        // one of them read all the others back as that one character. Each of them that has a CID
+        // of its own is named under that CID.
+        byGid.Remove(0);
+        if (missingCids is not null)
+            foreach (var (charCode, cid) in missingCids) byGid[cid] = charCode;
 
         // A glyph standing for SEVERAL characters is written as the whole string it
         // replaced -- "<0043> <00660069>" for an fi ligature -- which a bfchar entry

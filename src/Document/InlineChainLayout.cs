@@ -85,12 +85,18 @@ public sealed partial class Document
 
     private static bool NeedsInlineEngine(Text.TextFragment tf, double width)
     {
-        if (tf.Segments is not { Count: > 1 } segs) return false;
+        if (tf.Segments is not { Count: > 0 } segs) return false;
+        // A sub- or superscript - a segment's or the whole paragraph's - is seated by the
+        // inline model in every face, however many segments carry the text.
+        var script = !string.IsNullOrEmpty(tf.Text) && (tf.TextState.Superscript || tf.TextState.Subscript
+            || segs.Any(s => !string.IsNullOrEmpty(s.Text) && (s.TextState.Superscript || s.TextState.Subscript)));
+        if (segs.Count < 2 && !script) return false;
         if (tf.TabStops is { Count: > 0 } || tf.TextState.RenderingMode != 0) return false;
         // A caller who asked for the segments to flow as runs wants the flow's
         // own wrap (see FlowSegmentedRuns), not the inline model.
         if (tf.TextState.FormattingOptions is { SegmentsFlowAsRuns: true }) return false;
         if (segs.Any(s => s.Position is not null)) return false;
+        if (script) return true;
         // A lone fragment with explicit newlines keeps the segment writer (its
         // per-line marker runs are what the absorber-indexing callers count) -
         // unless it carries a LEADING: then its newline segments stand on the
@@ -154,9 +160,16 @@ public sealed partial class Document
                 ? sf : parent.Font;
             if (font is not null) state.Font = font;
             if ((st.FontData ?? parent.FontData) is { } fd) state.FontData = fd;
+            // A sub- or superscript - the segment's own, else the paragraph's - draws reduced
+            // and off the baseline; the line takes the height of the reduced size.
+            var script = st.Superscript || st.Subscript ? st : parent;
+            var drawn = Text.TextBuilder.ScriptSize(script, size);
+            double scriptOf = 0;
+            if (script.Superscript) scriptOf = size;
+            else if (script.Subscript) scriptOf = -size;
             runs.Add(new FlowLayout.InlineRun
             {
-                Text = seg.Text, Size = size, Pitch = size + leading, Group = group, State = state,
+                Text = seg.Text, Size = drawn, Pitch = drawn + leading, Group = group, State = state, ScriptOf = scriptOf,
                 Link = seg.Hyperlink ?? tf.HyperlinkValue,
                 Underline = st.Underline || parent.Underline,
                 Strike = st.IsStrikeOut || parent.IsStrikeOut,
@@ -198,7 +211,7 @@ public sealed partial class Document
         else
             bytes = img.ReadSourceBytes();
         if (bytes is null || bytes.Length < 4) return null;
-        var isJpeg = bytes[0] == 0xFF && bytes[1] == 0xD8 && !IsProgressiveJpeg(bytes);
+        var isJpeg = bytes[0] == 0xFF && bytes[1] == 0xD8;
         var isPng = bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
         var frames = isJpeg || isPng ? new List<byte[]> { bytes } : TryDecodeImageFramesAsPng(bytes);
         if (frames is null || frames.Count == 0) return null;

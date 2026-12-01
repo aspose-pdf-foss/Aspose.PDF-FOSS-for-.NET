@@ -59,8 +59,7 @@ internal static partial class HtmlToPdfConverter
             && TryParseLength(splM.Groups[1].Value.Trim()) is { } splPt && splPt > 0)
             mt.mps.pendingRunPadLeft += splPt;
         var scm = SafeRegex.Match(sst, @"(?<![-\w])color\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
-        if (scm.Success && ParseCssColor(scm.Groups[1].Value.Trim()) is { } scol
-            && (scol.R != 255 || scol.G != 255 || scol.B != 255))
+        if (scm.Success && ParseCssColor(scm.Groups[1].Value.Trim()) is { } scol)
             mt.mps.cell.Fore = scol;
         }
     }

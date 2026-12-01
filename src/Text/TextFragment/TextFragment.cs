@@ -52,6 +52,9 @@ public partial class TextFragment : BaseParagraph
         seg.TextState.IsItalic = TextState.IsItalic;
         seg.TextState.RenderingMode = TextState.RenderingMode;
         seg.TextState.Font = TextState.Font;
+        // From here on the segment reports the fragment's face, size and colour
+        // until it is given its own.
+        seg.TextState.InheritingSegment = seg;
         seg.Owner = this;
         _segments.Add(seg);
     }
@@ -162,6 +165,9 @@ public partial class TextFragment : BaseParagraph
                 return;
             }
 
+            // A match lying on several lines takes the new text line by line, each at its own line's place.
+            if (TryReplaceLineByLine(value)) return;
+
             _text = value;
 
             // Capture ClippingPathsProcessing.Expand BEFORE segments are reset below —
@@ -215,7 +221,7 @@ public partial class TextFragment : BaseParagraph
                 // the invisible render mode so emptying it (fragment.Text = "")
                 // doesn't strip the visible copy (see DeleteFromContent).
                 int? reqRenderMode = TextState is { RenderingMode: TextRenderingMode.Invisible } ? 3 : null;
-                var drawn = DrawnForm(value);
+                var drawn = DrawnForm(WithoutLineBreaks(value));
                 var replacer = new TextReplacer { ForcedCidFallbackFamily = _pendingCidRedressFamily, AllowSubsetGlyphFallback = allowFallback, ReflowLineOnReplace = reflowLine, AnchorTrailingOnReplace = !reflowLine, RequiredRenderMode = reqRenderMode,
                     // AdjustSpaceWidth re-seats the rest of the line by the change in
                     // ADVANCE. A page that states each glyph off a relative Td chain
@@ -264,8 +270,11 @@ public partial class TextFragment : BaseParagraph
                 // SAME baseline Y, and only the fragment's own X tells them apart.
                 // Run the X-scoped sweep first, then relax X (a fragment whose X
                 // drifted from the op's Tm origin — CTM scaling — must still match).
+                // The relaxed sweep edits one operator: a fragment whose run an earlier edit of the line
+                // shifted is no longer at its X, and every other cell of the row reading the same text is.
                 foreach (var tx in new double?[] { _position?.XIndent, null })
                 {
+                    replacer.ReplaceFirstOnly = tx is null && _position is not null;
                     foreach (var ty in targetYs)
                     {
                         replacer.TargetX = tx;
@@ -276,9 +285,15 @@ public partial class TextFragment : BaseParagraph
                     }
                     if (replacer.ReplacementCount > 0 || _position is null) break;
                 }
+                replacer.ReplaceFirstOnly = false;
                 replacer.TargetX = null;
-                if (replacer.ReplacementCount == 0 && oldText.Trim().Length > 0)
+                // The substring sweep edits the occurrence that starts at the fragment's own X: a label
+                // "n" drawn at the start of "n Vorsorgevereinbarungen" is one of every "n" on its line.
+                // Only a fragment no measured occurrence starts at falls back to the line-wide sweep.
+                foreach (var ox in new double?[] { _position?.XIndent, null })
                 {
+                    if (replacer.ReplacementCount > 0 || oldText.Trim().Length == 0) break;
+                    replacer.OccurrenceX = ox;
                     foreach (var ty in targetYs)
                     {
                         replacer.TargetY = ty;
@@ -286,7 +301,9 @@ public partial class TextFragment : BaseParagraph
                         replacer.Replace(SourcePage, oldText, drawn);
                         if (replacer.ReplacementCount > 0) break;
                     }
+                    if (ox is null) break;
                 }
+                replacer.OccurrenceX = null;
 
                 // Fallback: if simple replace found nothing, try cross-operator replacement
                 // (handles text split across TJ/Tj operators). Not gated on segment count:
@@ -439,6 +456,7 @@ public partial class TextFragment : BaseParagraph
             seg.TextState.SetFontSizeQuiet(TextState.FontSize);
             seg.TextState.FontName = TextState.FontName;
             seg.TextState.Font = TextState.Font;
+            seg.TextState.InheritingSegment = seg;
             seg.Owner = this;
             // Inherit position from the fragment so segment-level
             // BackgroundColor / per-segment effects can compute rect bounds.
@@ -447,7 +465,7 @@ public partial class TextFragment : BaseParagraph
             // and copying that into the segment would make the flow paginator
             // treat the fragment as explicitly positioned (per-segment Position
             // set) and decline to flow it.
-            seg.Position = PositionOrNull;
+            seg.SetPositionModel(PositionOrNull);
             // Wire OwnerSegment so subsequent TextState.ForegroundColor /
             // BackgroundColor / FontSize setters propagate to the page's
             // content stream (TextStateModifier looks up via OwnerSegment.Owner.SourcePage).
@@ -683,6 +701,16 @@ public partial class TextFragment : BaseParagraph
     /// drawn at the replacement's advance.</summary>
     internal System.Collections.Generic.List<(double X, double Y, double W, double H)>? CapturedBackgroundSources;
 
+    /// <summary>The text was found standing on a fill the page draws first (a shaded band, a cell
+    /// background): a highlight put under the page content would lie beneath that fill and not be seen.</summary>
+    internal bool DrawnOverFill;
+
+    /// <summary>Where every captured source rule, highlight and strike-out bar lies on the PAGE. The raw
+    /// operands above identify a capture while the content is read; a rule drawn as <c>0 0 m W 0 l</c>
+    /// under its own <c>cm</c> shares those operands with every other rule drawn that way, so the
+    /// save-time splice finds the captured drawing by this box instead.</summary>
+    internal System.Collections.Generic.List<(double Llx, double Lly, double Urx, double Ury)>? CapturedSourcePageBoxes;
+
     /// <summary>The XForm this fragment was extracted from, or null for page-level fragments.</summary>
     public XForm? Form { get; internal set; }
 
@@ -750,39 +778,47 @@ public partial class TextFragment : BaseParagraph
         get => _position ?? (_autoPosition ??= new Position(0, 0));
         set
         {
-            _positionExplicit = value is not null;
-            var oldPos = _position;
-            _position = value;
-            // A move applied AFTER absorption (the caller relocating found text):
-            // remember the accumulated delta so the background highlight (and any
-            // other geometry derived from the extraction rectangle) follows.
-            if (SourcePage is not null && oldPos is not null && value is not null)
+            if (value is not null && TryMoveSourceRun(value)) return;
+            SetPositionModel(value);
+        }
+    }
+
+    /// <summary>Take a position into the model alone: the fragment's own, and its segments
+    /// carried along by the same displacement. The page content is not touched.</summary>
+    internal void SetPositionModel(Position? value)
+    {
+        _positionExplicit = value is not null;
+        var oldPos = _position;
+        _position = value;
+        // A move applied AFTER absorption (the caller relocating found text):
+        // remember the accumulated delta so the background highlight (and any
+        // other geometry derived from the extraction rectangle) follows.
+        if (SourcePage is not null && oldPos is not null && value is not null)
+        {
+            PostAbsorbDx += value.XIndent - oldPos.XIndent;
+            PostAbsorbDy += value.YIndent - oldPos.YIndent;
+        }
+        // Reposition all segments relative to the new position.
+        // Preserve their relative offsets from the fragment's previous position.
+        if (value is not null && _segments.Count > 0)
+        {
+            // Determine reference position: use old fragment position, or first segment's position
+            var refPos = oldPos ?? _segments[1].Position;
+            if (refPos is not null)
             {
-                PostAbsorbDx += value.XIndent - oldPos.XIndent;
-                PostAbsorbDy += value.YIndent - oldPos.YIndent;
-            }
-            // Reposition all segments relative to the new position.
-            // Preserve their relative offsets from the fragment's previous position.
-            if (value is not null && _segments.Count > 0)
-            {
-                // Determine reference position: use old fragment position, or first segment's position
-                var refPos = oldPos ?? _segments[1].Position;
-                if (refPos is not null)
-                {
-                    var dx = value.XIndent - refPos.XIndent;
-                    var dy = value.YIndent - refPos.YIndent;
+                var dx = value.XIndent - refPos.XIndent;
+                var dy = value.YIndent - refPos.YIndent;
 #pragma warning disable S3267 // the if's null test narrows the item for the body - a Where predicate does not carry that null state into the loop
-                    foreach (var seg in _segments)
+                foreach (var seg in _segments)
 #pragma warning restore S3267
-                    {
-                        if (seg.Position is not null)
-                            seg.Position = new Position(seg.Position.XIndent + dx, seg.Position.YIndent + dy);
-                    }
-                }
-                else
                 {
-                    _segments[1].Position = value;
+                    if (seg.Position is not null)
+                        seg.SetPositionModel(new Position(seg.Position.XIndent + dx, seg.Position.YIndent + dy));
                 }
+            }
+            else
+            {
+                _segments[1].SetPositionModel(value);
             }
         }
     }

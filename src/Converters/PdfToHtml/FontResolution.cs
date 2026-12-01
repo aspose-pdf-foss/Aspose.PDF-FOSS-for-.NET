@@ -91,6 +91,13 @@ public sealed partial class PdfToHtmlConverter
                     return code => code >= first && code - first < arr.Length
                         ? arr[code - first] / 1000.0 : missing / 1000.0;
                 }
+                // A standard 14 font may leave its widths out (PDF 32000-1 §9.6.2.2): they are the face's own.
+                if ((reader.Resolve(font.Get("BaseFont")) as PdfName)?.Value is { } baseFont
+                    && Text.Standard14Fonts.IsStandard14(baseFont))
+                {
+                    var fallback = Text.Standard14Fonts.GetDefaultWidth(baseFont);
+                    return code => (Text.Standard14Fonts.GetWidth(baseFont, code) is var w && w >= 0 ? w : fallback) / 1000.0;
+                }
             }
             else
             {

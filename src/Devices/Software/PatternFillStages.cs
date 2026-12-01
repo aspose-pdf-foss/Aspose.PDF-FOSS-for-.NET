@@ -113,7 +113,7 @@ public sealed partial class SoftwarePageRenderer
         // cell is laid out through both, as the shading branch already composes them.
         // Without it a /Rotate 90 page drew every tile unrotated: a top-to-bottom gradient
         // came out running left to right, one ramp per tile.
-        if (pf.ctx.PageCtm is { } pageCtm)
+        if ((pf.ctx.PatternCtm ?? pf.ctx.PageCtm) is { } pageCtm)
             pf.m = GraphicsState.MultiplyMatrices(pf.m, pageCtm);
         return true;
     }

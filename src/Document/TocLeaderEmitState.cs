@@ -22,10 +22,9 @@ private sealed class TocLeaderEmitState
 
     // The entry under emit, as recorded by the layout side.
     public (int slot, byte[] preLeader, double textEnd, double lastY,
-        double entrySize, string entryFace, Text.TabLeaderType leader, double rightStop,
+        double entrySize, TocEntryFace entryFace, Text.TabLeaderType leader, double rightStop,
         bool showNumbers, bool underline, string prefix, double x0, Page? destPage, int fallbackIdx,
-        Rectangle linkRect, Heading heading, string lastLine, double lastX,
-        System.Func<string, double>? measure) rec;
+        Rectangle linkRect, Heading heading, string lastLine, double lastX) rec;
 
     // The page the entry's last line landed on (the TOC page or one of its continuations)
     // and the physical index of the page the entry links to.

@@ -115,6 +115,11 @@ private sealed class ParseBlocksState
     // by its widest entry — and the select's name carries to the AcroForm field.
     public List<string> selectOptions = null!;
     public StringBuilder curOptionText = null!;
+    // An <option> has opened and not closed: its text, even none, is an entry (an empty and a
+    // whitespace-only option alike: a browser lists them as blank entries).
+    public bool optionOpen;
+    // An option of the open select carried `selected`: its text, even none, is the value.
+    public bool selectHasChosen;
     public string? selectName;
     // Inline-run bookkeeping (control-box dialect): a run opens at the first
     // control after a block boundary; text flushed while it is open joins it, and
@@ -193,15 +198,18 @@ private sealed class ParseBlocksState
     public List<(int start, int end)> rawItalics = null!;
     public int inlineItalicDepth;
     public int inlineItalicStart;
-    // Both flows track bold RANGES; only the browser-UA flow suppresses the
-    // whole-block face promotion that <b> otherwise performs.
-    public bool trackBoldRuns;
     // Coloured inline spans (browser-UA flow): a span's own color is a RUN
     // over its content — it is scoped to the span, while the
     // legacy block-level styling would bleed it to the block end (the
     // saved email's red bold phrases). Keyed by span depth; the matching
     // </span> closes the run and restores the frame's colour.
     public List<(int start, int end, Color c)> rawColorRuns = null!;
+    // Inline underline runs with a colour of their own (text-decoration-color, or the colour of
+    // the text-decoration shorthand): raw text coordinates, closed by the span that opened them.
+    public List<(int start, int end, Color c)> rawUnderColors = null!;
+    public Stack<(int depth, int start, Color c)> openUnderColors = null!;
+    // The spans whose inline text-decoration: line-through opened a strike run (closed with the span).
+    public Stack<int> uaStrikeSpanDepths = null!;
     public Stack<(int depth, int start, Color c, Color? prev)> openColorRuns = null!;
     /// <summary>Span-scoped font sizes (sheet-typography flow), raw offsets with their size.</summary>
     public List<(int start, int end, double pt)> rawSizeRuns = null!;
@@ -216,6 +224,14 @@ private sealed class ParseBlocksState
     /// <summary>Open container backgrounds: where the container's first child block would go,
     /// its fill, the width it declared, and the style depth that closes it.</summary>
     public Stack<(int idx, Color c, double w, double frac, double padT, double padB, double padL, int depth)> bgSpans = null!;
+    /// <summary>Open framed elements of the styled flow: where the element's first block would go, the style depth
+    /// that closes it, and its id (see BlockStyle.FrameSpanId).</summary>
+    public readonly Stack<(int idx, int depth, int id)> frameSpans = new();
+    /// <summary>Open spans that end a clipped line in an ellipsis: the span depth, where its text starts, the width it
+    /// may fill and the spans opened before it (one opened inside it keeps its text whole).</summary>
+    public readonly Stack<(int depth, int start, double widthPt, int spansBefore)> ellipsisSpans = new();
+    public int spansOpened;
+    public int frameSpanSeq;
     // Redline decoration runs (see Block.DecorRuns): strike/underline ink
     // scoped to spans, kinds per the Block field's comment.
     public List<(int start, int end, int kind, Color? c)> rawDecorRuns = null!;
@@ -231,6 +247,14 @@ private sealed class ParseBlocksState
     /// <summary>The open blocks' inline style attributes, one per divClassStack entry ("" = none) -
     /// the box chrome an absolutely positioned descendant is seated against.</summary>
     public List<string> divStyleStack = null!;
+    /// <summary>The open sectioning elements (main, section, nav, ...) - no blocks of their own on this
+    /// parse - each with the block depth (divClassStack count) it opened at, for selector matching.</summary>
+    public List<(int Depth, CssElem Elem)> sectionStack = null!;
+    /// <summary>The document's html and body elements (null until first read), the outermost ancestors.</summary>
+    public List<CssElem>? rootElems;
+    /// <summary>The open blocks as CSS elements, parsed when first asked for (one per divClassStack entry
+    /// at most; a close drops the entries above the stack).</summary>
+    public List<CssElem> divElemCache = new();
     /// <summary>The sheet's descendant (chain) rules, read by the calibrated flow's typography.</summary>
     public List<CssChainRule>? chainRules;
     // Set only around the flush that CLOSES a block element (see the </p> path):

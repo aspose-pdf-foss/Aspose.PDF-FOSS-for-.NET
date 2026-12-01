@@ -13,11 +13,16 @@ public partial class TextFragment
         set
         {
             _sourcePage = value;
+            _readOffPage = value is not null;
             PositionFrame = value?.ReadingFrame;
         }
     }
 
     private Page? _sourcePage;
+
+    /// <summary>The fragment is a run an absorber read off <see cref="SourcePage"/>, as opposed to
+    /// text a writer drew there (see <see cref="BindWritten"/>).</summary>
+    private bool _readOffPage;
 
     /// <summary>The frame of <see cref="SourcePage"/> the fragment's position belongs to - read off the
     /// page, or written onto it: a decoration or link set on the fragment later is placed from it.</summary>
@@ -32,9 +37,10 @@ public partial class TextFragment
     }
 
     internal void MarkCompanionRule(double rawX, double rawY, double rawW, double rawH,
-        double pageX, double pageW, Color colour)
+        (double Llx, double Lly, double Urx, double Ury) pageBox, double pageX, double pageW, Color colour)
     {
         (CompanionRuleSources ??= new()).Add((rawX, rawY, rawW, rawH));
+        (CapturedSourcePageBoxes ??= new()).Add(pageBox);
         (CompanionRules ??= new()).Add((pageX, pageW, colour));
     }
 
@@ -49,9 +55,11 @@ public partial class TextFragment
 
     /// <summary>Records a captured source underline rectangle and marks this fragment and all
     /// its segments as underlined (without registering save-time underline injection).</summary>
-    internal void MarkCapturedUnderlineSource(double x, double y, double w, double h)
+    internal void MarkCapturedUnderlineSource(double x, double y, double w, double h,
+        (double Llx, double Lly, double Urx, double Ury) pageBox)
     {
         (CapturedUnderlineSources ??= new()).Add((x, y, w, h));
+        (CapturedSourcePageBoxes ??= new()).Add(pageBox);
         TextState.SetCapturedUnderline(true);
         if (_segments is not null)
             foreach (var s in _segments)
@@ -64,9 +72,11 @@ public partial class TextFragment
 
     /// <summary>Records a captured source background (highlight) rectangle without
     /// registering save-time background injection.</summary>
-    internal void MarkCapturedBackgroundSource(double x, double y, double w, double h, Color? color)
+    internal void MarkCapturedBackgroundSource(double x, double y, double w, double h,
+        (double Llx, double Lly, double Urx, double Ury) pageBox, Color? color)
     {
         (CapturedBackgroundSources ??= new()).Add((x, y, w, h));
+        (CapturedSourcePageBoxes ??= new()).Add(pageBox);
         CapturedBackgroundColor ??= color;
     }
 
@@ -75,9 +85,11 @@ public partial class TextFragment
 
     /// <summary>Records a captured source strike-out bar and marks the fragment struck out, without
     /// registering save-time strike-out injection.</summary>
-    internal void MarkCapturedStrikeOutSource(double x, double y, double w, double h)
+    internal void MarkCapturedStrikeOutSource(double x, double y, double w, double h,
+        (double Llx, double Lly, double Urx, double Ury) pageBox)
     {
         (CapturedStrikeOutSources ??= new()).Add((x, y, w, h));
+        (CapturedSourcePageBoxes ??= new()).Add(pageBox);
         TextState.SetCapturedStrikeOut(true);
     }
 

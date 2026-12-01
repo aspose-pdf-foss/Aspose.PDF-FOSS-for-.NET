@@ -27,7 +27,7 @@ public sealed partial class TextFragmentAbsorber
                     && have.Exists(t => Math.Abs(t.X - segUl.RawX) < 0.01 && Math.Abs(t.Y - segUl.RawY) < 0.01
                         && Math.Abs(t.W - segUl.RawW) < 0.01))
                     continue;
-                em.fragment.MarkCapturedUnderlineSource(segUl.RawX, segUl.RawY, segUl.RawW, segUl.RawH);
+                em.fragment.MarkCapturedUnderlineSource(segUl.RawX, segUl.RawY, segUl.RawW, segUl.RawH, PageBox(segUl));
             }
         }
     }
@@ -37,7 +37,7 @@ public sealed partial class TextFragmentAbsorber
     {
         if (em.capturedUl is { } ulr)
         {
-            em.fragment.MarkCapturedUnderlineSource(ulr.RawX, ulr.RawY, ulr.RawW, ulr.RawH);
+            em.fragment.MarkCapturedUnderlineSource(ulr.RawX, ulr.RawY, ulr.RawW, ulr.RawH, PageBox(ulr));
             em.fragment.CapturedUnderlinePageRect = (ulr.Llx, ulr.Lly, ulr.Urx, ulr.Ury);
             // What the source rule covers BEYOND the match: the tail of the last
             // spanned run, and where that run ends. A replacement re-seats the tail
@@ -77,12 +77,12 @@ public sealed partial class TextFragmentAbsorber
                     && seenComp.Exists(t => Math.Abs(t.X - compUl.RawX) < 0.01
                         && Math.Abs(t.Y - compUl.RawY) < 0.01
                         && Math.Abs(t.W - compUl.RawW) < 0.01)) continue;
-                em.fragment.MarkCompanionRule(compUl.RawX, compUl.RawY, compUl.RawW, compUl.RawH,
+                em.fragment.MarkCompanionRule(compUl.RawX, compUl.RawY, compUl.RawW, compUl.RawH, PageBox(compUl),
                     compRect.LLX, compRect.URX - compRect.LLX, compUl.FillColor);
             }
         }
         if (em.capturedBg is { } bgr)
-            em.fragment.MarkCapturedBackgroundSource(bgr.RawX, bgr.RawY, bgr.RawW, bgr.RawH, bgr.FillColor);
+            em.fragment.MarkCapturedBackgroundSource(bgr.RawX, bgr.RawY, bgr.RawW, bgr.RawH, PageBox(bgr), bgr.FillColor);
         // A match spanning several lines can cover more than one source
         // underline (short rules under phrases on different lines). The
         // whole-fragment detection above sees only the first baseline, so
@@ -114,6 +114,7 @@ public sealed partial class TextFragmentAbsorber
                 // The fragment snapshot-copied the built TextState at construction —
                 // the capture must land on the fragment's own state object.
                 if (bgHit is { } bgh) em.fragment.TextState.SetCapturedBackgroundColor(bgh.FillColor);
+                em.fragment.DrawnOverFill = bgHit is not null;
             }
             if (wantUnderline)
             {
@@ -134,7 +135,7 @@ public sealed partial class TextFragmentAbsorber
             if (DetectStrikeoutRect(em.rect, baselineY, em.textState.FontSize, sf.fillIndex) is { } sor)
             {
                 em.fragment.TextState.SetCapturedStrikeOut(true);
-                if (wantUnderline) em.fragment.MarkCapturedStrikeOutSource(sor.RawX, sor.RawY, sor.RawW, sor.RawH);
+                if (wantUnderline) em.fragment.MarkCapturedStrikeOutSource(sor.RawX, sor.RawY, sor.RawW, sor.RawH, PageBox(sor));
             }
         }
 

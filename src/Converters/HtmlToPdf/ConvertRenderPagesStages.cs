@@ -10,9 +10,59 @@ internal static partial class HtmlToPdfConverter
     /// unlike the 72 pt band it leaves at the top and bottom).</summary>
     private const double CanvasSideMarginPt = 90.0;
 
+    /// <summary>The body rule's background image paints the canvas under the content: one copy at the
+    /// canvas's top-left corner on the first sheet where the rule says no-repeat (probed: an 800 x 618 px
+    /// picture on a zero-margin sheet draws 600 x 463.5 pt from the sheet's top-left), else repeated over
+    /// every sheet's canvas in the directions the rule leaves open.</summary>
+    private static void PaintCanvasImage(ConvertState cv, HtmlLoadOptions? options)
+    {
+        // (the body tag's own style states the image as its rule does, and outranks the rule)
+        var ownStyle = cv.bodyOpen is { Success: true } bodyTag ? DivStyleOf(bodyTag.Value) : "";
+        var ownDecls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var groups in SafeRegex.Matches(StyleDeclRx, ownStyle).Select(m => m.Groups))
+            ownDecls[groups[1].Value.Trim()] = groups[2].Value.Trim();
+        var bodyRule = BackgroundImageUrl(ownDecls) is null && cv.css.TryGetValue("body", out var sheetRule) ? sheetRule : ownDecls;
+        if (BackgroundImageUrl(bodyRule) is not { } url) return;
+        if (LoadConverterImage(url, options) is not { } bytes || IsSvgBytes(bytes)) return;
+        if (TryReadImagePixelSize(bytes) is not (var pxW, var pxH) || pxW <= 0 || pxH <= 0) return;
+        double w = pxW * PxPt, h = pxH * PxPt;
+        var left = cv.marginsExplicit ? cv.marginLeft : CanvasSideMarginPt;
+        var right = cv.pageWidth - (cv.marginsExplicit ? cv.marginRight : CanvasSideMarginPt);
+        var top = cv.pageHeight - (cv.marginsExplicit ? cv.marginTop : CanvasEndMarginPt);
+        var bottom = cv.marginsExplicit ? cv.marginBottom : CanvasEndMarginPt;
+        if (right <= left || top <= bottom) return;
+        var repeat = BackgroundRepeatOf(bodyRule);
+        var across = repeat is "no-repeat" or "repeat-y" ? 1 : (int)Math.Ceiling((right - left) / w - TileEdgeEpsilon);
+        var down = repeat is "no-repeat" or "repeat-x" ? 1 : (int)Math.Ceiling((top - bottom) / h - TileEdgeEpsilon);
+        if ((long)across * down > MaxBackgroundTiles) (across, down) = (1, 1);
+        ImageStamp tile;
+        try
+        {
+            tile = new ImageStamp(new System.IO.MemoryStream(bytes))
+            {
+                Background = true, ClipBox = new Rectangle(left, bottom, right, top), Width = w, Height = h,
+            };
+        }
+        catch { return; /* undecodable picture: the canvas stays as it is */ }
+        foreach (var page in cv.doc.Pages)
+        {
+            for (var row = 0; row < down; row++)
+                for (var col = 0; col < across; col++)
+                {
+                    (tile.XIndent, tile.YIndent) = (left + col * w, top - (row + 1) * h);
+                    page.AddStamp(tile);
+                }
+            if (repeat == "no-repeat") break;
+        }
+    }
+
+    /// <summary>The top and bottom band a body background keeps clear on a sheet with default margins.</summary>
+    private const double CanvasEndMarginPt = 72.0;
+
     /// <summary>The body background paints under the content, unused fonts are pruned, the logical structure is built on request, and a single-page or scaled document is fitted to its page.</summary>
     private static void FinishCanvasAndPageFit(ConvertState cv, HtmlLoadOptions? options)
     {
+        PaintCanvasImage(cv, options);
         if (cv.bodyBackground is { } canvasFill)
         {
             var canvasLeft = cv.marginsExplicit ? cv.marginLeft : CanvasSideMarginPt;
@@ -36,7 +86,7 @@ internal static partial class HtmlToPdfConverter
         // The tree mirrors the HTML element hierarchy (headings, paragraphs, lists,
         // figures, links) rather than the flattened layout blocks.
         if (options?.CreateLogicalStructure == true)
-            BuildLogicalStructure(cv.doc, cv.html);
+            BuildLogicalStructure(cv.doc, cv.sectionedHtml ?? cv.html);
 
         // IsRenderToSinglePage fix-up: the flow above ran unbroken against the
         // coordinate ceiling; the single sheet's height is the whole number of
@@ -61,6 +111,22 @@ internal static partial class HtmlToPdfConverter
             }
         }
 
+        // The styled flow's print fit: each page drawn at s onto the requested sheet, its fields and links with it, and
+        // what runs past the page box's right edge cut there.
+        if (cv.shrinkS is > 0 and < 1)
+        {
+            var s = cv.shrinkS;
+            var clipW = cv.scaleReqPageW - PageMarginRightPt(cv);
+            foreach (var sp in cv.doc.Pages)
+            {
+                sp.PrependContentStream(Encoding.ASCII.GetBytes(Compat.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    $"q 0 0 {clipW:F2} {cv.scaleReqPageH:F2} re W n {s:F5} 0 0 {s:F5} 0 0 cm\n")));
+                sp.AddContentStream(Encoding.ASCII.GetBytes("Q\n"));
+                sp.MediaBox = new Rectangle(0, 0, cv.scaleReqPageW, cv.scaleReqPageH);
+                ScaleAnnotations(cv.doc.Reader, sp, s);
+            }
+        }
+
         // ScaleToPageWidth: shrink each natural-width page uniformly onto the
         // authored sheet — content pinned at the left page margin and the page
         // top (x' = mL + (x−mL)·s, top-down y' = y·s).
@@ -78,6 +144,32 @@ internal static partial class HtmlToPdfConverter
             }
         }
     }
+
+    /// <summary>A page's content drawn at <paramref name="s"/> through a matrix, which annotations do not follow: each
+    /// widget and link rectangle, and a jump's target on the same sheet, are scaled with it.</summary>
+    private static void ScaleAnnotations(IO.PdfReader reader, Page page, double s)
+    {
+        if (reader.ResolveArray(page.Dict.Get("Annots")) is not { } annots) return;
+        foreach (var entry in annots)
+        {
+            if (reader.ResolveDict(entry) is not { } annot) continue;
+            if (reader.ResolveArray(annot.Get("Rect")) is { Count: 4 } rect)
+                for (var i = 0; i < 4; i++)
+                    if (AnnotNumber(rect[i]) is var v && !double.IsNaN(v)) rect.ReplaceAt(i, new Core.PdfReal(v * s));
+            var action = reader.ResolveDict(annot.Get("A"));
+            if (reader.ResolveArray(annot.Get("Dest") ?? action?.Get("D")) is { Count: >= 4 } dest
+                && dest[1] is Core.PdfName { Value: "XYZ" })
+                for (var i = 2; i < 4; i++)
+                    if (AnnotNumber(dest[i]) is var d && !double.IsNaN(d)) dest.ReplaceAt(i, new Core.PdfReal(d * s));
+        }
+    }
+
+    private static double AnnotNumber(Core.PdfObject o) => o switch
+    {
+        Core.PdfReal r => r.Value,
+        Core.PdfInteger i => i.Value,
+        _ => double.NaN,
+    };
 
     /// <summary>The single sheet's content moved down by <paramref name="shift"/> through a
     /// matrix, which annotations do not follow: each widget and link rectangle, and a jump's
@@ -191,7 +283,7 @@ internal static partial class HtmlToPdfConverter
             }
             else
             {
-                annot = lp.Annotations.AddLinkAnnotation(rect, url);
+                annot = lp.Annotations.AddLinkAnnotation(rect, ResolveLinkUrl(url, cv.linkBase));
             }
             // The anchor's visible text becomes the link's /Contents (its tooltip).
             if (annot != null && !string.IsNullOrEmpty(text))
@@ -375,7 +467,7 @@ internal static partial class HtmlToPdfConverter
         cv.heightFloorStack = new Stack<(double Y, Page P)>();
 
         cv.bandStack = new Stack<(double SavedML, double SavedCW, double TopY, double MinEndY, Page StartPage)>();
-        cv.boxStack = new Stack<(double XLeft, double TopY, double Width, double BorderPt, Page Page, double Gray, double PadSide, double SavedML, double SavedCW)>();
+        cv.boxStack = new Stack<(double XLeft, double TopY, double Width, double BorderPt, Page Page, double Gray, Color? Ink, double PadSide, double SavedML, double SavedCW)>();
         cv.colScopeStack = new Stack<(double SavedML, double SavedCW)>();
         // A float column is an overflow-hidden box: content past the page bottom is
         // CLIPPED, never paginated — the column ends at the page's content bottom and
@@ -444,7 +536,7 @@ internal static partial class HtmlToPdfConverter
 
         cv.fsStack = new Stack<(Page page, double topY, double gapX0, double gapX1)>();
         cv.bgSpanStack = new Stack<(Page page, double topY, Color fill, double widthPt, double widthFrac,
-            double padTop, double padBottom, double padLeft)>();
+            double padTop, double padBottom, double padLeft, double leftX)>();
         cv.flow.fsIndentLive = 0.0;
         if (cv.fieldsetDoc) cv.profile.fsBoxW = cv.fsBodyPct * (cv.pageWidth - 180.0) - 3.0;
         else if (cv.uaFieldsetBoxes) cv.profile.fsBoxW = cv.pageWidth - cv.marginLeft - cv.marginRight - UaBodyMarginPt - 2 * UaFieldsetSideInsetPt;
@@ -863,6 +955,11 @@ internal static partial class HtmlToPdfConverter
             foreach (var ubb in cv.blocks.Where(ubb => string.IsNullOrEmpty(ubb.FontFamily)
                     || PosFace(ubb.FontFamily).ttf is null))
                 ubb.FontFamily = cv.uaBodyFace;
+        // ...and the body rule's colour is the colour every block without one of its own inherits.
+        if (cv.profile.uaStdSerif && cv.css.TryGetValue("body", out var inkRule)
+            && inkRule.TryGetValue("color", out var inkDecl) && ParseCssColor(StripImportant(inkDecl)) is { } bodyInk)
+            foreach (var inkBlock in cv.blocks.Where(inkBlock => inkBlock.ForeColor is null))
+                inkBlock.ForeColor = bodyInk;
     }
 
     /// <summary>Page size and margins: report, styled-fragment and redline documents take their dialect margins, and a letter-width page without explicit margins takes the UA defaults.</summary>

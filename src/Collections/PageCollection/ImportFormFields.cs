@@ -55,8 +55,7 @@ public sealed partial class PageCollection
         im.existingNames = new HashSet<string>();
         CollectFieldNames(im.fieldsArr, im.existingNames);
 
-        im.owners = _importedFieldOwners
-            ?? new Dictionary<(PdfReader, int), (PdfIndirectRef, PdfDictionary, int, bool)>();
+        im.owners = _importedFieldOwners.GetValue(im.sourceReader, _ => new Dictionary<int, (PdfIndirectRef, PdfDictionary, int, bool)>());
 
         im.distinctAnnots = null;
 

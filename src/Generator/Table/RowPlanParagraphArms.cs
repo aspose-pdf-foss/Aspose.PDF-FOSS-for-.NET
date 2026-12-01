@@ -47,12 +47,33 @@ public partial class Table
         }
     }
 
+    /// <summary>An empty segment with text on both sides of it: "a\n\nb" holds one.</summary>
+    private static bool IsInteriorBlankSegment(string[] segments, int index)
+    {
+        if (index == 0 || index == segments.Length - 1) return false;
+        var before = false;
+        for (var i = 0; i < index && !before; i++) before = segments[i].Length > 0;
+        var after = false;
+        for (var i = index + 1; i < segments.Length && !after; i++) after = segments[i].Length > 0;
+        return before && after;
+    }
+
     /// <summary>Each newline-separated segment of the text becomes a wrapped line group.</summary>
     private void PlanTextSegments(RowPlanParagraphState pp, RowPlanColumnState pc)
     {
-        foreach (var segment in pp.text!.Split('\n'))
+        var segments = pp.text!.Split('\n');
+        for (var si = 0; si < segments.Length; si++)
         {
-            if (segment.Length == 0) continue;
+            var segment = segments[si];
+            if (segment.Length == 0)
+            {
+                // A blank line between two hard breaks keeps its line, as it does in a page
+                // paragraph; only the ends of the text add none. (Generator tables: the HTML
+                // dialects lay their own line breaks.)
+                if (GeneratorDialect && IsInteriorBlankSegment(segments, si))
+                    pc.lines.Add(new CellLine { Text = string.Empty, FontSize = pp.fragFontSize, ForegroundColor = pp.color, Align = pp.lineAlign });
+                continue;
+            }
             var estWidth = pp.genMeas is null ? MeasureWidth(segment, pp.fragFontSize) : pp.genMeas(segment);
             // The lifted render sizes columns off the same estimate the wrap
             // uses, so a line that EXACTLY fills its column must not break on
@@ -108,14 +129,21 @@ public partial class Table
                 foreach (var gw in pp.text!.Split(new[] { ' ', '\n' }))
 #pragma warning restore S3878
                     if (gw.Length > 0 && MeasGen(gw) > genWrapBudget) { genOverWide = true; break; }
-            if (!genOverWide)
+            // An over-wide word is broken by characters, measured in the cell's own face: the
+            // pieces keep that face (handed to the face-less legacy wrap, they drew in Helvetica).
+            var rawSegs = pp.text!.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            for (var si = 0; si < rawSegs.Length; si++)
             {
-            foreach (var rawSeg in pp.text!.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
-            {
-                if (rawSeg.Length == 0) continue;
-                var genLines = pc.cell.IsWordWrapped && MeasGen(rawSeg) > genWrapBudget
-                    ? WrapLinesWithFont(rawSeg, pp.fragFontSize, genTtf, genWrapBudget, pp.fragHangingBreakSpace)
-                    : new List<string> { rawSeg };
+                var rawSeg = rawSegs[si];
+                if (rawSeg.Length == 0)
+                {
+                    if (IsInteriorBlankSegment(rawSegs, si))
+                        pc.lines.Add(new CellLine { Text = string.Empty, FontSize = pp.fragFontSize, ForegroundColor = pp.color, Align = pp.lineAlign });
+                    continue;
+                }
+                var genLines = !pc.cell.IsWordWrapped || MeasGen(rawSeg) <= genWrapBudget ? new List<string> { rawSeg }
+                    : genOverWide ? WrapText(rawSeg, pp.fragFontSize, genWrapBudget, MeasGen, hangingBreakSpace: pp.fragHangingBreakSpace)
+                    : WrapLinesWithFont(rawSeg, pp.fragFontSize, genTtf, genWrapBudget, pp.fragHangingBreakSpace);
                 var genTypeName = genRealVariant ? CellFaceName(genFaceName, pp.fragBold, pp.fragItalic) : genFaceName;
                 foreach (var l in genLines)
                 {
@@ -139,7 +167,6 @@ public partial class Table
                 }
             }
             return true;
-            }
         }
         return false;
     }
@@ -341,12 +368,17 @@ public partial class Table
                 foreach (var segment in pp.text!.Split('\n'))
                 {
                     if (segment.Length == 0) continue;
-                    // Char-level width wrap (CJK has no ASCII spaces to break at),
-                    // measured with the fallback font, so long CJK cell text stays
-                    // inside the column. Every character — including spaces — is kept,
-                    // so mixed CJK+ASCII like "繋がって or つながって" still reconstructs
-                    // fully across the wrapped lines. Each line draws as one Type0/CID run.
-                    foreach (var lineText in WrapCjkToWidth(segment, pp.fragFontSize, pc.availWidth, cjkTtf))
+                    // Width wrap measured with the fallback font, so long CJK cell text stays
+                    // inside the column: in a generator table at the words first and between
+                    // characters only inside a word the column cannot hold (CJK with no
+                    // spaces), in the HTML dialects between any characters. Every character —
+                    // including spaces — is kept, so mixed CJK+ASCII like "繋がって or
+                    // つながって" still reconstructs fully across the wrapped lines. Each line
+                    // draws as one Type0/CID run.
+                    var wrapped = GeneratorCellModel
+                        ? WrapWordsToWidth(segment, pp.fragFontSize, pc.availWidth, cjkTtf)
+                        : WrapCjkToWidth(segment, pp.fragFontSize, pc.availWidth, cjkTtf);
+                    foreach (var lineText in wrapped)
                     {
                         pc.lines.Add(new CellLine
                         {
@@ -422,11 +454,19 @@ public partial class Table
                         });
                     continue;
                 }
-                pc.lines.Add(new CellLine
-                {
-                    Text = segment, FontSize = pp.fragFontSize, ForegroundColor = pp.color, Align = pp.lineAlign,
-                    Type0Ttf = pp.fragEmbeddedTtf, Type0FontName = pp.fragEmbeddedName, Type0SplitTokens = true,
-                });
+                // A table the generator API built wraps the text to its column at its words, a
+                // word too wide for the column between its characters: it went out as one line
+                // the cell clipped ("abc def ghi" of "abc def ghi jkl mno 一二三" in SimSun). The
+                // HTML dialects keep their single line - their column solve sized the cell for it.
+                IEnumerable<string> cellLines = GeneratorCellModel
+                    ? WrapWordsToWidth(segment, pp.fragFontSize, pc.availWidth, pp.fragEmbeddedTtf)
+                    : new[] { segment };
+                foreach (var lineText in cellLines)
+                    pc.lines.Add(new CellLine
+                    {
+                        Text = lineText, FontSize = pp.fragFontSize, ForegroundColor = pp.color, Align = pp.lineAlign,
+                        Type0Ttf = pp.fragEmbeddedTtf, Type0FontName = pp.fragEmbeddedName, Type0SplitTokens = true,
+                    });
             }
             return true;
         }

@@ -367,6 +367,12 @@ internal static partial class AutoTagger
     {
         // Lines of side-by-side columns share a baseline: the one the show sits in wins, and a
         // line the show does not sit in takes it only from its exact baseline.
+        // (a word stamped at a slant across the text is shown from a baseline of its own, far from its box's foot: the
+        // stamp of its size holding the show's text takes it, before a line of the body its size reaches)
+        if (lines.FirstOrDefault(l => l.Across && Math.Abs(l.Size - op.Size) < 0.5 && op.Text.Trim().Length > 0
+                                      && l.Frags[0].Text.Contains(op.Text.Trim(), StringComparison.Ordinal)
+                                      && op.X0 >= l.MinX && op.X0 <= l.Frags[0].R && op.Y >= l.Y) is { } stamp)
+            return stamp;
         var tolerance = Math.Max(1.5, 0.35 * op.Size);
         Line? best = null;
         var bestD = double.MaxValue;
@@ -606,11 +612,19 @@ internal static partial class AutoTagger
     private static void FinishReferences(Document document, TaggingRun run)
     {
         var elementPage = new Dictionary<PdfDictionary, Page>(ReferenceEqualityComparer.Instance);
+        var slotDicts = new HashSet<PdfDictionary>(run.Slots.Select(s => s.El._dict), ReferenceEqualityComparer.Instance);
         foreach (var slot in run.Slots)
         {
             if (slot.Marks.Count == 0)
             {
+                var owner = slot.El.ParentElement;
                 slot.El.Detach();
+                // A paragraph whose only line was an artifact (a running footer) is left with no
+                // kids: an empty element tags nothing, and validators flag it. Only a paragraph goes:
+                // a table's empty cell is structure, kept so its row keeps its columns.
+                if (owner is { ParentElement: not null } && owner._dict.GetName("S") == "P"
+                    && !slotDicts.Contains(owner._dict) && owner._dict.Get("K") is null or PdfArray { Count: 0 })
+                    owner.Detach();
                 continue;
             }
             var parent = slot.El.ParentElement;

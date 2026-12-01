@@ -209,6 +209,9 @@ public partial class Table : BaseParagraph
     // XML-generator model (bare-em line grid, padded blank rows, centred cell
     // content). See the XmlGeneratorModel gates in Table.RowLayout/MultiPage.
     internal bool XmlGeneratorModel;
+    // An HTML table whose own tag declares its background: the colour fills the whole grid box,
+    // the cell spacing included, under the cells' own fills (see Table.RowLayout).
+    internal bool HtmlTableFill;
 
     // The document DefaultTextState LineSpacing under the XML model: every cell
     // line's pitch (and its baseline seat) grows by this leading.
@@ -676,15 +679,6 @@ public partial class Table : BaseParagraph
     /// over the glyph box, plus the face's ascent.</summary>
     private static double CssRunBaseOff(double boxH, double fontSize, double asc, double desc)
         => asc > 0 ? (boxH - fontSize * (asc + desc)) / 2 + fontSize * asc : fontSize;
-
-    /// <summary>First space-class character (U+0020 or U+00A0) of the table's text in
-    /// document order, '\0' when unset. Space and no-break space draw the same glyph, so
-    /// the first of the two to occur decides how EVERY later one reads back out of the
-    /// page: a document that opens with an &amp;nbsp; cell reports U+00A0 between all its
-    /// words, one that opens with plain text reports plain spaces even for &amp;nbsp;
-    /// entities. Applied to the laid-out cell lines at draw time (layout is already
-    /// final, and both characters carry the space width in every Standard-14 table).</summary>
-    internal char HtmlSpaceClassFirst { get; set; }
 
     /// <summary>Height (points) consumed by the table's first page after the most recent
     /// <see cref="BuildMultiPage"/>; lets the caller advance a shared flow cursor.</summary>

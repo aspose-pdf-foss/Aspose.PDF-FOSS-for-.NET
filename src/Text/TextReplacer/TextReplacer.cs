@@ -19,6 +19,9 @@ public sealed partial class TextReplacer
     /// form's verdict.</summary>
     private bool _walkSawText;
     private int _replacementCount;
+    /// <summary>While a cut between absorbed gaps is rewritten: how many of its leading characters are unchanged
+    /// context (see RewriteAcrossAbsorbedGaps); -1 otherwise.</summary>
+    private int _cutLead = -1;
 
     private bool _isRegex;
 
@@ -142,6 +145,14 @@ public sealed partial class TextReplacer
     internal double TargetXTolerance { get; set; } = 4.0;
 
     /// <summary>
+    /// When set, a substring replace inside one shown string edits only the occurrence that starts
+    /// at this page-space X (within <see cref="TargetXTolerance"/>), and a string whose occurrences all
+    /// start elsewhere is left alone. Used by a fragment's text setter: a one-letter fragment ("n")
+    /// drawn as the start of a longer run must not rewrite every "n" the run and its line hold.
+    /// </summary>
+    internal double? OccurrenceX { get; set; }
+
+    /// <summary>
     /// When true, a text-showing operator matches only if its entire shown text
     /// equals the search string (not merely contains it). Used by fragment
     /// deletion so removing a short fragment such as "$" does not strip the same
@@ -200,6 +211,9 @@ public sealed partial class TextReplacer
         _regexPattern = isRegex ? new Regex(search, RegexOptions.None, RegexManager.MatchTimeout) : null;
         var reader = page.Reader;
         var processedXObjects = new HashSet<int>();
+        // Operators held in Contents - added there, or read and kept - are the page's content as the caller
+        // sees it: written first, the replace edits them, and no held copy is written back over the edit at save.
+        page.FlushHeldContent();
 
         // Walk the page's content stream first — Form XObjects invoked via /Do
         // are processed recursively from inside the walk so the parent's CTM at

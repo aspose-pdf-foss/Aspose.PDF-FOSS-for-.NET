@@ -7,6 +7,21 @@ namespace Aspose.Pdf.Text;
 
 public sealed partial class TextAbsorber
 {
+    /// <summary>Whether a kern of a letter-tracked single-glyph array is a word gap: a kern that moves the pen
+    /// FORWARD, at least 130 beyond the array's tracking, and - where the tracking is tight (negative) - past a
+    /// floor that grows with it. Measured on Helvetica pages of five words set in per-glyph arrays: a gap
+    /// reads as a space from 150 with no tracking, 163 under -1.87, 190 under -20, 235 under -50 and 280 under
+    /// -80; a flat floor of 250 lost the 243 gaps a TeX page sets its words apart by. A positive kern backs the
+    /// pen up and never opens a gap: a Type3 font of unit widths carves every glyph's real advance out of its em
+    /// with one, and the shallower back-ups of its wide glyphs are no word breaks.</summary>
+    internal static bool TrackedKernIsWordGap(double adj, double trackingMedian) =>
+        adj < 0
+        && adj - trackingMedian <= -130
+        && (trackingMedian >= 0 || adj <= TrackedGapSlope * trackingMedian - TrackedGapFloor);
+
+    private const double TrackedGapSlope = 1.5;
+    private const double TrackedGapFloor = 160;
+
     /// <summary>The assembled run joins the extracted text: a line-leading pad is remembered, an RTL run re-homes it, a duplicate stack replaces its occluded victim.</summary>
     private void AppendShowTextArrayRun(ExtractState xs, ShowTextArrayState tj)
     {
@@ -154,6 +169,17 @@ public sealed partial class TextAbsorber
         return true;
     }
 
+    /// <summary>Whether a kern stands next to a CJK character - the last one the array drew before it or the first
+    /// the next string draws. Such text sets no spaces between its words, and no word gap opens at a
+    /// kern beside one however wide: a letter-spaced heading of ideographs reads as one word.</summary>
+    private static bool KernBordersCjk(ExtractState xs, ShowTextArrayState tj)
+    {
+        if (tj.tjBuf.Length > 0 && TextFragmentAbsorber.IsCjk(tj.tjBuf[^1])) return true;
+        if (tj.tjNextItem is not PdfString next) return false;
+        var decoded = DecodeString(next.Value, xs.currentToUnicode, xs.currentFontDict, xs.reader);
+        return decoded.Length > 0 && TextFragmentAbsorber.IsCjk(decoded[0]);
+    }
+
     /// <summary>A number between the strings kerns the pen and, when the gap is wide enough, becomes a space.</summary>
     private void KernShowTextArrayNumber(ExtractState xs, ShowTextArrayState tj, PdfObject item)
     {
@@ -170,9 +196,8 @@ public sealed partial class TextAbsorber
         var tjKernBreaks = tj.tjPositioningArray
             ? adj - tj.tjDeepMedian <= -130
             : adj < -190 || (tj.tjSynthArmed && adj <= -130)
-              || (!double.IsNaN(tj.tjLtrackMedian) && adj - tj.tjLtrackMedian <= -130
-                  && (tj.tjLtrackMedian >= 0 || adj <= -250));
-        if (tjKernBreaks && KernLandsOnDrawnInk(xs, tj)) tjKernBreaks = false;
+              || (!double.IsNaN(tj.tjLtrackMedian) && TrackedKernIsWordGap(adj, tj.tjLtrackMedian));
+        if (tjKernBreaks && (KernLandsOnDrawnInk(xs, tj) || KernBordersCjk(xs, tj))) tjKernBreaks = false;
         var kernAfterSpace = tj.tjBuf.Length > 0 && tj.tjBuf[^1] == ' ';
         // Grid-pad only genuine column jumps (≥ ~1 em). A word-space
         // kern (0.2–0.6 em) stays a single space — proportional prose
@@ -219,11 +244,11 @@ public sealed partial class TextAbsorber
             // The synthesized word space sits at the current pen; emit it
             // only when that point is inside the rectangle (advance-axis
             // position: page X upright, page Y sideways).
-            if (tj.tjPositioningArray
+            if ((tj.tjPositioningArray
                 ? adj - tj.tjDeepMedian <= -130
                 : adj < -190 || (tj.tjSynthArmed && adj <= -130)
-                  || (!double.IsNaN(tj.tjLtrackMedian) && adj - tj.tjLtrackMedian <= -130
-                      && (tj.tjLtrackMedian >= 0 || adj <= -250)))
+                  || (!double.IsNaN(tj.tjLtrackMedian) && TrackedKernIsWordGap(adj, tj.tjLtrackMedian)))
+                && !KernBordersCjk(xs, tj))
             {
                 // Under LimitToPageBounds with no caller rectangle, searchRect
                 // is null while clipping is driven by the page-bounds clipRect; fall
@@ -264,6 +289,11 @@ public sealed partial class TextAbsorber
                     tj.tjRel.Add(tj.tjWidth + step * ri);
             }
         }
+        // Invisible (Tr 3) strings of an array are runs of the hOCR overlay too, each at its pen
+        // position in the array - as the Tj path captures its single string.
+        if (_collectOcrRuns && xs.textRenderMode == 3 && tjDecoded.Length > 0)
+            _ocrRuns.Add((tjDecoded, xs.tmOriginX + (xs.tx + tj.tjWidth - xs.tmOriginX) * xs.tmA + xs.localCmTx,
+                xs.tmY, xs.fontSize, tjItemW));
         tj.tjWidth += tjItemW;
         tj.tjInkWidth = Math.Max(tj.tjInkWidth, tj.tjWidth);
         if (tj.clipRot)

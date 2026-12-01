@@ -559,6 +559,9 @@ public partial class ImageStamp
         return null;
     }
 
+    /// <summary>The dots to the inch a metafile is rasterised at.</summary>
+    private const double MetafileRasterDpi = 96;
+
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     internal static ImageStamp? TryFromGdiPlusDecoder(byte[] imageData)
     {
@@ -569,6 +572,14 @@ public partial class ImageStamp
             using var src = System.Drawing.Image.FromStream(ms);
             var w = src.Width;
             var h = src.Height;
+            // A metafile states its size in its own units, so many to the inch (a thousand,
+            // or 1440 twips): it is drawn at the screen's 96 dots to the inch, not one pixel
+            // to the unit - which made a picture of a few inches a raster of gigabytes.
+            if (src is System.Drawing.Imaging.Metafile && src.HorizontalResolution > 0 && src.VerticalResolution > 0)
+            {
+                w = Math.Max(1, (int)Math.Round(src.Width * MetafileRasterDpi / src.HorizontalResolution));
+                h = Math.Max(1, (int)Math.Round(src.Height * MetafileRasterDpi / src.VerticalResolution));
+            }
             // Decode into 32bpp ARGB so a transparent GIF/PNG keeps its alpha.
             using var argb = new System.Drawing.Bitmap(w, h,
                 System.Drawing.Imaging.PixelFormat.Format32bppArgb);

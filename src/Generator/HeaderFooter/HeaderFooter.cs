@@ -161,6 +161,7 @@ public sealed partial class HeaderFooter
         // content (e.g. a top-level y-flip); bracket it so the header/footer
         // draws in default page space.
         page.IsolateExistingContent();
+        if (isHeader) KeepContentUnderHeader(page, document);
         var text = Text.Replace("#", pageNumber.ToString(System.Globalization.CultureInfo.InvariantCulture));
         text = ApplyLabelMacros(text, document, pageNumber);
         StampText(page, text, isHeader, document, pageNumber, paragraphContent);

@@ -61,6 +61,9 @@ public sealed partial class Document
         }
         hb.prevWasListItem = b.IsListItem;
         if (rb.topMargin > 0) hb.flow.AdvanceY(rb.topMargin);
+        // A negative margin-top pulls the block up over the line above it (probed: -20px lifts a
+        // div's first line 15 pt, onto the bold prefix it follows).
+        else if (b.MarginTop < 0) hb.flow.AdvanceY(b.MarginTop);
 
         if (TryRenderSpecialBlock(hb, rb, b)) return true;
         rb.bf = new Text.TextFragment(b.Text);
@@ -83,10 +86,15 @@ public sealed partial class Document
         // line-height body: the three-line closing paragraph opens the next page).
         if (ContinuesParagraph(hb, b))
             hb.flow.EnsureRoomFor(2 * (rb.fontSize + rb.bf.TextState.LineSpacing));
-        if (b.Marker is { Length: > 0 } marker && !b.MarkerAfter)
-            hb.flow.WriteListMarker(marker, rb.bf.TextState, rb.fontSize,
-                hb.marginLeft + b.LeftIndent - ListMarkerGapPt);
+        // The marker stands on the line the item's text opens with, wherever that lands: an item
+        // the page cannot hold moves to the next page with its marker.
+        var marker = b.Marker is { Length: > 0 } m && !b.MarkerAfter ? m : null;
+        var seat = marker is null ? default : hb.flow.NextLineSeat(rb.bf.TextState, rb.fontSize);
+        if (marker is not null) hb.flow.OpenFirstLineCapture();
         EmitBlockText(hb, rb, b);
+        if (marker is not null)
+            hb.flow.WriteListMarker(marker, rb.bf.TextState, rb.fontSize,
+                hb.marginLeft + b.LeftIndent - ListMarkerGapPt, hb.flow.CloseFirstLineCapture() ?? seat);
         if (b.MarginBottom > 0 && !hb.paragraphMargins) hb.flow.AdvanceY(b.MarginBottom);
         return true;
     }

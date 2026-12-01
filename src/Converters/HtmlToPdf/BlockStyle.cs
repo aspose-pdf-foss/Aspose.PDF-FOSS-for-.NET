@@ -164,6 +164,22 @@ internal static partial class HtmlToPdfConverter
         public double BgPadTopPt;
         public double BgPadBottomPt;
         public double BgPadLeftPt;
+        public double BgPadRightPt;
+        /// <summary>A block of the styled flow that paints its background: the fill is its padding box (see
+        /// SettleUaPaddedFill).</summary>
+        public bool UaPadBox;
+        /// <summary>The bottom margin a bottom padding displaced (see ApplyPaddingDecl); negative where none did.</summary>
+        public double UaPadMarginBeforePt = -1;
+        /// <summary>The space a filled box of the styled flow keeps under its content: its bottom padding, and its
+        /// bottom border where a sized box is framed.</summary>
+        public double UaBoxBottomSpacePt;
+        /// <summary>The block states its own width (a rule that paints it, or its style); an inherited wrap box is its
+        /// container's.</summary>
+        public bool WidthOwn;
+        /// <summary>The sized painted box is a container's, handed down to the first block that flushes inside it.</summary>
+        public bool BgBoxHandedDown;
+        /// <summary>A filled container's top padding stands between this block's top margin and the body's.</summary>
+        public bool TopMarginInsidePad;
         public Color? BorderColor;
         public double BorderWidth;
         // Only border-top declared (the `border:none; border-top: solid …` divider).
@@ -200,6 +216,19 @@ internal static partial class HtmlToPdfConverter
         // margins already carry): a block's padding and margin shorthands, a percent inline-block's
         // width and a white background are real box geometry here.
         public bool UaBoxes;
+        // The styled flow: the left margin and the left padding the cascade gave this element so far, each one value
+        // that a later rule's replaces (see ApplyMarginLeftDecl).
+        public double OwnMarginLeftPt;
+        public double OwnPadLeftPt;
+        public double OwnMarginRightPt;
+        // The styled flow: the padding shorthand's top the cascade gave this element itself, kept apart from a top
+        // padding its container handed down to it (see ApplyPaddingDecl).
+        public double OwnBoxPadTopPt;
+        // The styled flow: the bottom padding of a box that neither paints nor frames - space under its last block.
+        public double UaPlainPadBottomPt;
+        // The styled flow: the border box a box that neither paints nor frames stands at least as tall as (its
+        // `min-height`, with its paddings unless the box sizes its border box).
+        public double UaMinBoxHeightPt;
         // margin-top came from an AUTHORED declaration (inline/stylesheet),
         // not a UA element default - it MAX-collapses with the body margin.
         public bool MarginTopAuthored;
@@ -218,6 +247,8 @@ internal static partial class HtmlToPdfConverter
         // box is painted. Null = no image box.
         public string? BgImageSrc;
         public string BgImageSize = "";
+        /// <summary>The `background-repeat` value as stated (empty = the default, both ways).</summary>
+        public string BgImageRepeat = "";
         // The indent of the element that declared the painted box - its child blocks may stand
         // further in (their own padding), the box does not.
         public double BgBoxIndentPt;
@@ -286,6 +317,13 @@ internal static partial class HtmlToPdfConverter
         public double BgSpanPadTopPt;
         public double BgSpanPadBottomPt;
         public double BgSpanPadLeftPt;
+        /// <summary>The styled flow's framed element this style opened (0: none): its blocks carry it, so the close
+        /// can tell its own blocks from its children's.</summary>
+        public int FrameSpanId;
+        /// <summary>The styled flow's frame of SOME sides (top, right, bottom, left widths and colours; null: none or
+        /// the uniform frame of BorderWidth / BorderColor): a sheet rule's `border-bottom` rules that side alone.</summary>
+        public double[]? FrameSides;
+        public Color?[]? FrameSideColors;
         // ALIGN="justify" / text-align:justify — flow lines stretch word gaps to the
         // content box (except a paragraph's last line).
         public bool AlignJustify;

@@ -185,17 +185,14 @@ public sealed partial class PdfSigner
             return false;
         }
 
-        // Try verification with raw signed bytes first (standard CMS detached),
-        // then fall back to hash-as-content: adbe.pkcs7.sha1 embeds the SHA-1
-        // digest of the ByteRange as the CMS content, and this library's own
-        // Sign signs over the digest directly (SHA-256, or SHA-1 for pkcs7.sha1).
+        // A detached CMS signs the ByteRange bytes themselves. adbe.pkcs7.sha1 (ISO 32000-1
+        // 12.8.3.3.1) encapsulates the SHA-1 of those bytes and signs that digest, so there the
+        // digest is the content. Nothing else takes a digest as content: a signature made over
+        // the digest of the digest - an external signer that hashed the hash it was handed once
+        // more - is not a signature of the document and does not verify.
         if (TryVerifyCms(signedData, contents))
             return true;
-        if (TryVerifyCms(ShaDigest.Sha256(signedData), contents))
-            return true;
-        if (TryVerifyCms(HmacSha.Sha1Hash(signedData), contents))
-            return true;
-        return false;
+        return sig.SubFilter == "adbe.pkcs7.sha1" && TryVerifyCms(HmacSha.Sha1Hash(signedData), contents);
     }
 
     /// <summary>True when the bytes between <paramref name="gapStart"/> and
@@ -324,13 +321,58 @@ public sealed partial class PdfSigner
     /// <remarks>See <see cref="SignatureBanner"/> for the shape that is written.</remarks>
     private static (int ApObjNum, List<(int Num, PdfDictionary Dict, bool IsStream)> Objects, int NextObj)?
         BuildBannerObjects(PdfDictionary fieldDict, PdfReader reader, SignatureOptions options,
-            PdfCertificate certificate, int nextObj)
+            PdfCertificate certificate, int nextObj, PdfObject? page = null)
     {
         if (reader.Resolve(fieldDict.Get("Rect")) is not PdfArray rect || rect.Count < 4)
             return null;
         double N(int i) => rect[i] switch { PdfReal r => r.Value, PdfInteger n => n.Value, _ => 0.0 };
+        // The widget's own turn (/MK /R) when it states one, else the turn of its page.
+        var turn = reader.ResolveDict(fieldDict.Get("MK"))?.Get("R") is { } own
+            ? QuarterTurn(own) : PageTurn(reader, fieldDict.Get("P") ?? page);
+        var shape = options.FieldAppearance;
         return BuildBannerObjects(Math.Abs(N(2) - N(0)), Math.Abs(N(3) - N(1)),
-            options, certificate, nextObj);
+            options, certificate, nextObj, shape?.FontFamily, shape?.FontSize ?? PlainBannerFontSize, shape, turn);
+    }
+
+    /// <summary>The size the plain banner's text is drawn at.</summary>
+    private const double PlainBannerFontSize = 10;
+
+    private const int QuarterTurnDegrees = 90;
+    private const int FullTurnDegrees = 360;
+
+    /// <summary>A rotation entry as a whole number of quarter turns, in degrees from 0 to 270.</summary>
+    private static int QuarterTurn(PdfObject? value)
+    {
+        var degrees = value switch { PdfInteger i => (double)i.Value, PdfReal r => r.Value, _ => 0.0 };
+        var turns = (int)Math.Round(degrees / QuarterTurnDegrees);
+        return ((turns % 4) + 4) % 4 * QuarterTurnDegrees;
+    }
+
+    /// <summary>The turn a page is shown with: its /Rotate, or the one it inherits.</summary>
+    private static int PageTurn(PdfReader reader, PdfObject? page)
+    {
+        var seen = new HashSet<PdfDictionary>();
+        for (var node = reader.ResolveDict(page); node is not null && seen.Add(node); node = reader.ResolveDict(node.Get("Parent")))
+            if (node.Get("Rotate") is { } rotate) return QuarterTurn(rotate);
+        return 0;
+    }
+
+    /// <summary>The matrix that stands a form laid out upright in a box of <paramref name="w"/>
+    /// by <paramref name="h"/> into the box a widget turned by <paramref name="turn"/> degrees
+    /// (counter-clockwise) gives it; null for no turn.</summary>
+    private static PdfArray? TurnMatrix(int turn, double w, double h)
+    {
+        double[]? m = turn switch
+        {
+            QuarterTurnDegrees => [0, 1, -1, 0, h, 0],
+            2 * QuarterTurnDegrees => [-1, 0, 0, -1, w, h],
+            3 * QuarterTurnDegrees => [0, -1, 1, 0, 0, w],
+            _ => null,
+        };
+        if (m is null) return null;
+        var array = new PdfArray();
+        foreach (var v in m) array.Add(new PdfReal(v));
+        return array;
     }
 
     /// <summary>The banner for a box of the given size — the shape both signing paths
@@ -340,9 +382,15 @@ public sealed partial class PdfSigner
         BuildBannerObjects(double w, double h, SignatureOptions options,
             PdfCertificate certificate, int nextObj,
             string? fontFamily = null, double bannerFontSize = 10,
-            SignatureAppearance? appearance = null)
+            SignatureAppearance? appearance = null, int turn = 0)
     {
         if (w < 1 || h < 1) return null;
+        // A widget shown turned (its page's /Rotate, or its own /MK /R) reads upright when
+        // the banner is laid out in the box as the reader sees it - the rectangle's sides
+        // swapped for a quarter turn - and the appearance carries the matrix that stands
+        // that layout into the rectangle.
+        if (turn % (2 * QuarterTurnDegrees) != 0) (w, h) = (h, w);
+        var stand = TurnMatrix(turn, w, h);
 
         // A caller-supplied appearance states the metadata it wants shown, and that is
         // what the banner states: the same object drives BuildSignatureAppearanceStream
@@ -356,9 +404,9 @@ public sealed partial class PdfSigner
             => !string.IsNullOrEmpty(fromAppearance) ? fromAppearance : fromOptions;
         // A picture shown without its properties carries no text layer content at all.
         if (appearance is { ShowText: false, ImageBytes.Length: > 0 })
-            return BuildPictureOnlyObjects(w, h, appearance.ImageBytes, nextObj);
+            return BuildPictureOnlyObjects(w, h, appearance.ImageBytes, nextObj, stand);
         var lines = SignatureBanner.Lines(
-            Meta(appearance?.SignerName, options.SignerName) ?? certificate.SubjectName,
+            Meta(appearance?.SignerName, options.SignerName) ?? certificate.SubjectDn,
             appearance?.SignDate ?? options.SigningDate ?? DateTime.Now,
             Meta(appearance?.Reason, options.Reason),
             Meta(appearance?.Location, options.Location),
@@ -397,7 +445,9 @@ public sealed partial class PdfSigner
         var frmObj = nextObj++;
         objects.Add((frmObj, SignatureBanner.Wrapper(layers, w, h, "FRM"), true));
         var apObj = nextObj++;
-        objects.Add((apObj, SignatureBanner.Wrapper("FRM", frmObj, w, h, null), true));
+        var outer = SignatureBanner.Wrapper("FRM", frmObj, w, h, null);
+        if (stand is not null) outer.Set("Matrix", stand);
+        objects.Add((apObj, outer, true));
 
         return (apObj, objects, nextObj);
     }
@@ -408,7 +458,7 @@ public sealed partial class PdfSigner
     /// <summary>The appearance of a signature that shows its picture alone: the /n0 picture layer
     /// under an empty /n2, as the banner nests them. Null when the bytes are no picture.</summary>
     private static (int ApObjNum, List<(int Num, PdfDictionary Dict, bool IsStream)> Objects, int NextObj)?
-        BuildPictureOnlyObjects(double w, double h, byte[] picture, int nextObj)
+        BuildPictureOnlyObjects(double w, double h, byte[] picture, int nextObj, PdfArray? stand = null)
     {
         var objects = new List<(int, PdfDictionary, bool)>();
         if (SignatureBanner.PictureForm(picture, w, h, ref nextObj, objects) is not { } n0Obj) return null;
@@ -417,7 +467,9 @@ public sealed partial class PdfSigner
         var frmObj = nextObj++;
         objects.Add((frmObj, SignatureBanner.Wrapper(new[] { ("n0", n0Obj), ("n2", n2Obj) }, w, h, "FRM"), true));
         var apObj = nextObj++;
-        objects.Add((apObj, SignatureBanner.Wrapper("FRM", frmObj, w, h, null), true));
+        var outer = SignatureBanner.Wrapper("FRM", frmObj, w, h, null);
+        if (stand is not null) outer.Set("Matrix", stand);
+        objects.Add((apObj, outer, true));
         return (apObj, objects, nextObj);
     }
 

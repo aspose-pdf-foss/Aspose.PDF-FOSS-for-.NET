@@ -398,17 +398,19 @@ internal static partial class XfaRenderer
             if (res > 0) reserve = res;
             else reserve = string.IsNullOrWhiteSpace(cap) ? 0 : TextWidth(cap.Trim(), cfs, cbold, FontSerif(CaptionFontOwner(e))) * CaptionWideFactor(e) + 4;
         }
-        double content = 0;
+        // A field holding no value is minW wide with its caption's reserve inside it (probed on a supplier form:
+        // four empty dropdowns of minW 31.75-117.5 mm and reserves 18.9-54.6 mm each measure minW, and Designer
+        // starts the next field where minW ends); one holding a value is the reserve plus the wider of minW and
+        // its content (the same form's box holding "Foreign": minW + reserve; a long value: reserve + its width).
         var val = FieldValueText(ctx, e);
-        if (!string.IsNullOrEmpty(val))
+        if (string.IsNullOrEmpty(val)) return minW;
+        double content = 0;
+        var fs = FontSize(e);
+        var (_, _, ml, mr) = Margins(e);
+        foreach (var line in val.Split('\n'))
         {
-            var fs = FontSize(e);
-            var (_, _, ml, mr) = Margins(e);
-            foreach (var line in val.Split('\n'))
-            {
-                var lw = TextWidth(line.TrimEnd(), fs, false, FontSerif(e)) * FontWideFactor(e) + ml + mr;
-                if (lw > content) content = lw;
-            }
+            var lw = TextWidth(line.TrimEnd(), fs, false, FontSerif(e)) * FontWideFactor(e) + ml + mr;
+            if (lw > content) content = lw;
         }
         return Math.Max(minW, content) + reserve;
     }

@@ -330,7 +330,11 @@ Console.WriteLine($"Subject: {cert1.SubjectName}");
 Console.WriteLine($"Issuer:  {cert1.IssuerName}");
 ```
 
-`SerialNumber` (bytes) is exposed as well.
+`SerialNumber` (bytes) is exposed as well. A PFX that carries its chain signs
+under the certificate its private key belongs to, whatever order the file lists
+them in, and the signature embeds the chain, signer first, so a verifier reaches
+the issuers from the signature alone (the signer's certificate alone when a fixed
+reservation cannot hold the chain).
 
 ### Verifying
 
@@ -401,11 +405,19 @@ Certificate **trust** is evaluated by the facade's
 `ValidationOptions.CheckCertificateChain` is set (the default). The chain is
 built from the certificates embedded in the signature plus the host's
 certificate stores — the machine-wide and the per-user intermediate CA stores,
-and the machine-wide and per-user root stores. Nothing is downloaded, every
-link is verified cryptographically, and validity is judged at the signing
-time, so a signer certificate that expired after signing still validates.
-Revocation checking (`ValidationMode.Strict` with OCSP / CRL) is not performed;
-such a request yields `ValidationStatus.Unknown` rather than `Valid`.
+and the machine-wide and per-user root stores. No certificate is downloaded to
+build it, every link is verified cryptographically, and validity is judged at
+the signing time, so a signer certificate that expired after signing still
+validates. Revocation is then checked online as `ValidationOptions.ValidationMethod`
+says: `Ocsp` asks the responders the certificate names, `Crl` reads its
+distribution points, `Auto` (the default) asks OCSP and falls back to the list,
+and `All` needs both; an issuer that is neither embedded nor installed is
+fetched from where the certificate says it is published, and `RequestTimeout`
+(milliseconds, default 5000) bounds each request. A revoked certificate yields
+`ValidationStatus.Invalid`; a check that cannot be made yields
+`ValidationStatus.Undefined` with the reason in `Message`, which fails the
+verification only under `ValidationMode.Strict`. `ValidationMode.None` skips
+validation altogether.
 
 ### `PdfFileSignature` facade
 

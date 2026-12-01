@@ -132,9 +132,8 @@ private sealed class ExtractState
     public double dedupPrevUry;
     public bool pageBoundsActive;
     public bool skipText;
-    // Verdict of the OPEN line (the one prevTmY/_currentLineY track): a
-    // same-row reposition inherits THIS, never the last filtered block's
-    // verdict. Updated only when a new-row evaluation KEEPS the line.
+    // The verdict of the OPEN row (bounds + search rectangle), recorded where the row started:
+    // a sub-tolerance Td/T* or a same-row Tm along it inherits this, filtered or kept.
     public bool openLineSkip;
     public Rectangle? searchRect;
     // Glyph-clip rectangle: the search rectangle intersected with the page

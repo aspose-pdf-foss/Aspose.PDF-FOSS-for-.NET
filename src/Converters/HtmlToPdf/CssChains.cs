@@ -205,10 +205,37 @@ internal static partial class HtmlToPdfConverter
             var screenOnly = media.IndexOf("screen", StringComparison.OrdinalIgnoreCase) >= 0
                 && media.IndexOf("print", StringComparison.OrdinalIgnoreCase) < 0
                 && media.IndexOf("all", StringComparison.OrdinalIgnoreCase) < 0;
-            if (!screenOnly) sb.Append(css, brace + 1, contentEnd - brace - 1);
+            if (!screenOnly && MediaWidthsMet(media)) sb.Append(css, brace + 1, contentEnd - brace - 1);
             i = j;
         }
         return sb.ToString();
+    }
+
+    /// <summary>The width a print sheet's media queries are matched against, in CSS px: Chrome matches them against
+    /// its default sheet - a Letter page inside 1 cm margins, 816 - 2 x 37.8 px - whatever page the document is laid
+    /// out on (probed: `@media (min-width: 740px)` applies and `(min-width: 760px)` does not, on an A4 page without
+    /// side margins and on an A3 landscape one alike).</summary>
+    private const double PrintMediaWidthPx = 740.4;
+
+    /// <summary>Whether a media query list's width features hold at the print width: the list holds when one of its
+    /// queries does, and a query holds when every `min-width`, `max-width` and `width` it states does (a feature in
+    /// px, em or rem - 16 px - or pt). A query without a width feature, or one this reading cannot parse, holds.</summary>
+    private static bool MediaWidthsMet(string media)
+    {
+        foreach (var query in media.Split(','))
+        {
+            var holds = true;
+            foreach (Match f in SafeRegex.Matches(query, @"\(\s*(min-|max-)?width\s*:\s*([\d.]+)\s*(px|em|rem|pt)?\s*\)", RegexOptions.IgnoreCase))
+            {
+                if (!double.TryParse(f.Groups[2].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var n)) continue;
+                var px = f.Groups[3].Value.ToLowerInvariant() switch { "em" or "rem" => n * 16, "pt" => n / 0.75, _ => n };
+                var kind = f.Groups[1].Value.ToLowerInvariant();
+                if ((kind == "min-" && PrintMediaWidthPx < px) || (kind == "max-" && PrintMediaWidthPx > px)
+                    || (kind.Length == 0 && Math.Abs(PrintMediaWidthPx - px) > 0.5)) holds = false;
+            }
+            if (holds) return true;
+        }
+        return false;
     }
 
     private static (List<CssChainSeg>? result, int spec, bool chainOnly, bool cellRule) ParseChainSelector(string sel)
@@ -473,6 +500,8 @@ internal static partial class HtmlToPdfConverter
     /// face is read; null when none of them is.</summary>
     internal static string? FirstInstalledFamily(string stack)
     {
+        // (`!important` ranks the declaration; it names no family)
+        if (stack.IndexOf('!') >= 0) stack = StripImportant(stack);
         foreach (var fam in stack.Split(','))
         {
             var f = fam.Trim().Trim(FontFamilyQuotes);

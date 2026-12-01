@@ -21,7 +21,8 @@ private sealed class FormFieldImportState
     public Aspose.Pdf.Core.PdfArray fieldsArr = null!;
     // Collect existing field names for deduplication
     public HashSet<string> existingNames = null!;
-    public Dictionary<(Aspose.Pdf.IO.PdfReader reader, int parentObjNum), (Aspose.Pdf.Core.PdfIndirectRef fieldRef, Aspose.Pdf.Core.PdfDictionary fieldDict, int fieldsIndex, bool promoted)> owners = null!;
+    // The fields imported so far from THIS source reader, by the source widget's /Parent object number.
+    public Dictionary<int, (Aspose.Pdf.Core.PdfIndirectRef fieldRef, Aspose.Pdf.Core.PdfDictionary fieldDict, int fieldsIndex, bool promoted)> owners = null!;
     // A distinct /Annots array for the inserted page, materialised lazily when a
     // same-document widget slot must be re-pointed at a synthesized kid (so the
     // source page's shared /Annots array is left untouched).

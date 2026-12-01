@@ -5,9 +5,44 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>The ellipsis span closes: its text, measured in its block's face and size, keeps the longest start that
+    /// fits its width with the ellipsis after it. A span that held another span, or text a run already marks, keeps its
+    /// text whole (the runs count characters of it).</summary>
+    private static void CloseEllipsisSpan(ParseBlocksState pb)
+    {
+        if (pb.ellipsisSpans.Count == 0 || pb.ellipsisSpans.Peek().depth != pb.spanDepth) return;
+        var (_, start, widthPt, spansBefore) = pb.ellipsisSpans.Pop();
+        if (pb.spansOpened != spansBefore || start >= pb.currentText.Length || RunsReachPast(pb, start)) return;
+        var host = pb.styleStack.Peek();
+        var size = pb.openSizeRuns.Count > 0 && pb.openSizeRuns.Peek().depth == pb.spanDepth ? pb.openSizeRuns.Peek().pt : host.FontSize;
+        var face = string.IsNullOrEmpty(host.FontFamily) ? "Times New Roman"
+            : IsDrawableFace(host.FontFamily) ? host.FontFamily : ResolvableFamily(host.FontFamilyStack) ?? host.FontFamily;
+        if (host.FontRes == "F2") face += " Bold";
+        var text = pb.currentText.ToString(start, pb.currentText.Length - start);
+        if (size <= 0 || MeasureFaceText(face, text, size) <= widthPt) return;
+        const string Ellipsis = "\u2026";
+        var keep = 0;
+        for (int lo = 0, hi = text.Length; lo <= hi;)
+        {
+            var mid = (lo + hi) / 2;
+            if (MeasureFaceText(face, text[..mid] + Ellipsis, size) <= widthPt) { keep = mid; lo = mid + 1; }
+            else hi = mid - 1;
+        }
+        pb.currentText.Length = start;
+        pb.currentText.Append(text[..keep]).Append(Ellipsis);
+    }
+
+    /// <summary>A run some element already recorded ends past the text position (its characters would move).</summary>
+    private static bool RunsReachPast(ParseBlocksState pb, int at)
+        => pb.rawAnchors.Any(r => r.end > at) || pb.isolateRanges.Any(r => r.End > at) || pb.rawBolds.Any(r => r.end > at)
+            || pb.rawUnders.Any(r => r.end > at) || pb.rawStrikes.Any(r => r.end > at) || pb.rawItalics.Any(r => r.end > at)
+            || pb.rawColorRuns.Any(r => r.end > at) || pb.rawUnderColors.Any(r => r.end > at) || pb.rawSizeRuns.Any(r => r.end > at)
+            || pb.rawFamilyRuns.Any(r => r.end > at) || pb.rawDecorRuns.Any(r => r.end > at);
+
     /// <summary>A closing span gives back the typography, background and emphasis run it opened.</summary>
     private static void CloseSpanTypography(ParseBlocksState pb)
     {
+        CloseEllipsisSpan(pb);
         // A sized span's close hands the replaced size to the next flush: the
         // span's own line keeps its size, the lines after it return to the base.
         RestoreEmptyWordMailSpan(pb);

@@ -107,7 +107,7 @@ internal sealed partial class PdfReader
     // Every object header of the file, indexed on the first search that needs one.
     private ObjectHeaderIndex? _headerIndex;
 
-    private ObjectHeaderIndex HeaderIndex => _headerIndex ??= new ObjectHeaderIndex(_data);
+    private ObjectHeaderIndex HeaderIndex => _headerIndex ??= new ObjectHeaderIndex(Data);
 
     /// <summary>The object whose header sits at <paramref name="offset"/>, or null when
     /// the bytes there do not parse as that object.</summary>
@@ -115,8 +115,7 @@ internal sealed partial class PdfReader
     {
         try
         {
-            _parser.Lexer.Position = offset;
-            var indirect = _parser.ParseIndirectObject();
+            var indirect = ParseAt(offset);
             return indirect.ObjectNumber == objectNumber ? indirect.Value : null;
         }
         catch
@@ -129,8 +128,7 @@ internal sealed partial class PdfReader
     {
         try
         {
-            _parser.Lexer.Position = entry.Offset;
-            var indirect = _parser.ParseIndirectObject();
+            var indirect = ParseAt(entry.Offset);
 
             // If the parsed object number doesn't match, try scanning nearby
             // for the correct header (handles shifted xref offsets)
@@ -139,8 +137,7 @@ internal sealed partial class PdfReader
                 var correctedOffset = FindObjectOffset(entry.Offset, objectNumber, generation);
                 if (correctedOffset != entry.Offset)
                 {
-                    _parser.Lexer.Position = correctedOffset;
-                    indirect = _parser.ParseIndirectObject();
+                    indirect = ParseAt(correctedOffset);
                 }
             }
 
@@ -181,7 +178,7 @@ internal sealed partial class PdfReader
             try
             {
                 // Every uncompressed object of the file, then the object streams among them.
-                var scanned = RecoverXref(_data);
+                var scanned = RecoverXref(Data);
                 foreach (var kvp in scanned.Entries)
                     if (kvp.Value.IsCompressed && !_objectStreamIndex.ContainsKey(kvp.Key))
                         _objectStreamIndex[kvp.Key] = (kvp.Value.StreamObjectNumber, kvp.Value.IndexInStream);
@@ -211,33 +208,33 @@ internal sealed partial class PdfReader
         var target = Encoding.ASCII.GetBytes($"{objNum} {genNum} obj");
 
         // Fast path: check if reported offset already starts with the expected header
-        if (reported >= 0 && reported + target.Length <= _data.Length)
+        if (reported >= 0 && reported + target.Length <= Data.Length)
         {
             var match = true;
             for (var i = 0; i < target.Length && match; i++)
-                if (_data[reported + i] != target[i]) match = false;
+                if (Data[reported + i] != target[i]) match = false;
             // Also verify "obj" is followed by whitespace or '<<' (not e.g. "object")
             if (match)
             {
                 var afterObj = reported + target.Length;
-                if (afterObj >= _data.Length || _data[afterObj] <= 32 || _data[afterObj] == '<')
+                if (afterObj >= Data.Length || Data[afterObj] <= 32 || Data[afterObj] == '<')
                     return reported;
             }
         }
 
         // Slow path: scan forward up to 512 bytes
-        var end = Math.Min(_data.Length - target.Length, reported + 512);
+        var end = Math.Min(Data.Length - target.Length, reported + 512);
         for (var i = reported; i < end; i++)
         {
-            if (_data[i] != target[0]) continue;
+            if (Data[i] != target[0]) continue;
             var found = true;
             for (var j = 1; j < target.Length && found; j++)
-                if (_data[i + j] != target[j]) found = false;
+                if (Data[i + j] != target[j]) found = false;
             if (!found) continue;
             // Verify "obj" is followed by whitespace/delimiter and preceded by newline or start
             var afterObj = i + target.Length;
-            if (afterObj < _data.Length && _data[afterObj] > 32 && _data[afterObj] != '<') continue;
-            if (i > 0 && _data[i - 1] != '\n' && _data[i - 1] != '\r' && _data[i - 1] != ' ' && i != 0) continue;
+            if (afterObj < Data.Length && Data[afterObj] > 32 && Data[afterObj] != '<') continue;
+            if (i > 0 && Data[i - 1] != '\n' && Data[i - 1] != '\r' && Data[i - 1] != ' ' && i != 0) continue;
             return i;
         }
 
@@ -245,14 +242,14 @@ internal sealed partial class PdfReader
         var start = Math.Max(0, reported - 512);
         for (var i = reported - 1; i >= start; i--)
         {
-            if (_data[i] != target[0]) continue;
+            if (Data[i] != target[0]) continue;
             var found = true;
             for (var j = 1; j < target.Length && found; j++)
-                if (_data[i + j] != target[j]) found = false;
+                if (Data[i + j] != target[j]) found = false;
             if (!found) continue;
             var afterObj = i + target.Length;
-            if (afterObj < _data.Length && _data[afterObj] > 32 && _data[afterObj] != '<') continue;
-            if (i > 0 && _data[i - 1] != '\n' && _data[i - 1] != '\r' && _data[i - 1] != ' ') continue;
+            if (afterObj < Data.Length && Data[afterObj] > 32 && Data[afterObj] != '<') continue;
+            if (i > 0 && Data[i - 1] != '\n' && Data[i - 1] != '\r' && Data[i - 1] != ' ') continue;
             return i;
         }
 
@@ -416,7 +413,7 @@ internal sealed partial class PdfReader
     {
         var searchRadius = 1024;
         var startPos = Math.Max(0, expectedOffset - searchRadius);
-        var endPos = Math.Min(_data.Length, expectedOffset + searchRadius);
+        var endPos = Math.Min(Data.Length, expectedOffset + searchRadius);
 
         // Build the pattern to search for: "objectNumber 0 obj"
         var pattern = Encoding.ASCII.GetBytes($"{objectNumber} 0 obj");
@@ -426,7 +423,7 @@ internal sealed partial class PdfReader
             var match = true;
             for (var j = 0; j < pattern.Length; j++)
             {
-                if (_data[pos + j] != pattern[j])
+                if (Data[pos + j] != pattern[j])
                 {
                     match = false;
                     break;
@@ -436,12 +433,11 @@ internal sealed partial class PdfReader
             if (!match) continue;
 
             // Verify it's preceded by whitespace or start of data
-            if (pos > 0 && !IsWhitespace(_data[pos - 1])) continue;
+            if (pos > 0 && !IsWhitespace(Data[pos - 1])) continue;
 
             try
             {
-                _parser.Lexer.Position = pos;
-                var indirect = _parser.ParseIndirectObject();
+                var indirect = ParseAt(pos);
                 if (indirect.ObjectNumber == objectNumber)
                     return indirect.Value;
             }
@@ -462,7 +458,7 @@ internal sealed partial class PdfReader
     {
         foreach (var offset in HeaderIndex.Find(objectNumber, 0))
         {
-            if (offset > 0 && !IsWhitespace(_data[offset - 1])) continue;
+            if (offset > 0 && !IsWhitespace(Data[offset - 1])) continue;
             var found = TryParseObjectAt(offset, objectNumber);
             if (found is not null) return found;
         }
@@ -613,6 +609,10 @@ internal sealed partial class PdfReader
                     var objNumTok = headerParser.Lexer.NextToken();
                     var offsetTok = headerParser.Lexer.NextToken();
                     if (objNumTok.Kind != TokenKind.Integer || offsetTok.Kind != TokenKind.Integer) break;
+                    // A damaged header reads as pairs no header holds - a number past the largest a file may
+                    // number, an offset past the stream's objects; from the first such pair on, the pairs are
+                    // out of step, and none of them names an object.
+                    if (!IsHeaderPair(objNumTok.IntValue, offsetTok.IntValue, decoded.Length - first)) break;
                     pairs.Add(((int)objNumTok.IntValue, (int)offsetTok.IntValue));
                 }
 
@@ -632,6 +632,14 @@ internal sealed partial class PdfReader
             catch { /* skip malformed ObjStm */ }
         }
     }
+
+    /// <summary>The largest object number a PDF may use (the implementation limit on indirect objects).</summary>
+    private const long MaxObjectNumber = 8_388_607;
+
+    /// <summary>True when an object stream header pair can be one: an object number a file may use, at an
+    /// offset inside the stream's object data.</summary>
+    private static bool IsHeaderPair(long objNum, long offset, long dataLength) =>
+        objNum is >= 1 and <= MaxObjectNumber && offset is >= 0 && offset < dataLength;
 
     /// <summary>
     /// Detect whether this PDF is linearized by checking for a linearization dictionary
@@ -660,14 +668,13 @@ internal sealed partial class PdfReader
             if (firstObjNum < 0) return;
 
             // Parse the first object without caching — we just need to peek at it.
-            _parser.Lexer.Position = minOffset;
-            var indirect = _parser.ParseIndirectObject();
+            var indirect = ParseAt(minOffset);
             if (indirect.Value is PdfDictionary dict && dict.ContainsKey("Linearized"))
             {
                 // Validate: /L must match actual file size (PDF spec §F.2).
                 // If it doesn't, the file was modified after linearization and is no longer valid.
                 var declaredLength = dict.GetInt("L", -1);
-                IsLinearized = declaredLength < 0 || declaredLength == _data.Length;
+                IsLinearized = declaredLength < 0 || declaredLength == FileLength;
                 // A save regenerates this pair, so the ORIGINALS are infrastructure: nothing
                 // but the dictionary references the hint stream, and nothing references the
                 // dictionary at all, so carried forward they are dead objects that keep the
@@ -700,7 +707,7 @@ internal sealed partial class PdfReader
 
         try
         {
-            _xref.MergeXrefStreamAt(_data, xrefStmOffset);
+            _xref.MergeXrefStreamAt(_source is null ? Data : [], xrefStmOffset);
         }
         catch
         {

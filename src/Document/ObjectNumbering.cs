@@ -33,9 +33,9 @@ public sealed partial class Document
         var xref = _reader.XRefTable;
         var trailer = _reader.Trailer;
         var size = (int)trailer.GetInt("Size", 1);
-        var originalStartXref = XRefTable.FindStartXref(_data);
+        var originalStartXref = XRefTable.FindStartXref(FileBytes);
 
-        var writer = new IncrementalWriter(output, _data, Math.Max(size, xref.Entries.Keys.DefaultIfEmpty(0).Max() + 1),
+        var writer = new IncrementalWriter(output, FileBytes, Math.Max(size, xref.Entries.Keys.DefaultIfEmpty(0).Max() + 1),
             _reader.Decryptor);
 
         foreach (var (objNum, obj) in modifiedObjects)
@@ -101,11 +101,11 @@ public sealed partial class Document
         var xref = _reader.XRefTable;
         var trailer = IncrementalTrailer();
         var size = (int)trailer.GetInt("Size", 1);
-        var originalStartXref = XRefTable.FindStartXref(_data);
+        var originalStartXref = XRefTable.FindStartXref(FileBytes);
 
         // A stream held directly (a page's rewritten content) is numbered as it is written: past every
         // object the update writes, or it takes the number of an object the session added and hides it.
-        var writer = new IncrementalWriter(output, _data,
+        var writer = new IncrementalWriter(output, FileBytes,
             Math.Max(Math.Max(size, xref.Entries.Keys.DefaultIfEmpty(0).Max() + 1),
                 Math.Max(modified.Select(m => m.objectNumber).DefaultIfEmpty(0).Max(), _pages?.ImportSlotHighWater ?? 0) + 1),
             _reader.Decryptor);
@@ -247,11 +247,26 @@ public sealed partial class Document
     /// because the caller cleared <see cref="Text.Font.IsEmbedded"/>. The writer
     /// enumerates the pending list unconditionally, so an unreferenced object would
     /// otherwise still be written out.</summary>
+    /// <summary>Whether the dictionary was made in this session: it has no object number yet, or the number of
+    /// an object the session added - either way it is not in the bytes the document was read from.</summary>
+    internal bool IsSessionObject(PdfDictionary dict)
+        => FindObjectNumber(dict) is var objNum && (objNum < 0 || _newObjects.Any(o => o.objNum == objNum));
+
     internal void RemoveNewObject(int objNum)
     {
         for (var i = _newObjects.Count - 1; i >= 0; i--)
             if (_newObjects[i].objNum == objNum)
                 _newObjects.RemoveAt(i);
+    }
+
+    /// <summary>The object a pending <see cref="AddNewObject"/> holds under this number, or null: a reference
+    /// to an object made in this session that the reader cannot resolve until the save.</summary>
+    internal PdfObject? PendingNewObject(int objNum)
+    {
+        for (var i = _newObjects.Count - 1; i >= 0; i--)
+            if (_newObjects[i].objNum == objNum)
+                return _newObjects[i].obj;
+        return null;
     }
 
     internal PdfDictionary? ResolveExistingInfoDict()

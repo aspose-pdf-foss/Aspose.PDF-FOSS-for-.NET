@@ -105,7 +105,7 @@ internal static partial class ManagedInflater
         {
             InflateBlocks(reader, output);
         }
-        catch (InvalidDataException)
+        catch (InvalidDataException e)
         {
             // If we never produced anything, let the caller know — they may
             // want to try a different filter. If we have partial output, keep
@@ -113,9 +113,12 @@ internal static partial class ManagedInflater
             // inflate through fixed-size chunked reads and lose the partial
             // chunk in flight when the error surfaces, so keep only whole
             // 4096-byte chunks — the bytes past that boundary are exactly the
-            // garbled span other readers never see.
+            // garbled span other readers never see. A stream that merely ends
+            // without its final block raises no error in such a reader: it
+            // returns every byte decoded (an unterminated appearance stream
+            // keeps its last operators), as Salvage does.
             if (output.Length == 0) throw;
-            output.Length &= ~0xFFF;
+            if (!(e.Data[FaultKey] is InflateFault.Truncated)) output.Length &= ~0xFFF;
         }
 
         return output.ToArray();

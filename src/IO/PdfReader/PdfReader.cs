@@ -8,10 +8,62 @@ namespace Aspose.Pdf.IO;
 internal sealed partial class PdfReader
 {
     private byte[] _data;
+
+    // The file, while it is read where it lies instead of from _data (see PdfSource). Null for a
+    // file loaded whole, and from the moment a file read this way had to be loaded whole after all.
+    private PdfSource? _source;
+
+    // The same source, kept to be closed with the reader: streams left in the file read from it
+    // even after the reader itself went over to the whole file.
+    private PdfSource? _sourceToClose;
+
+    /// <summary>
+    /// The whole file. A reader over a source has no such array until something needs one - the
+    /// repair of a damaged file, a search through the raw bytes - and then loads it and reads
+    /// from memory from there on.
+    /// </summary>
+    private byte[] Data
+    {
+        get
+        {
+            if (_source is { } source)
+            {
+                _data = source.ReadWhole();
+                _parser = new PdfParser(_data) { Lenient = _options.LenientMode, LengthResolver = ResolveLengthIndirectRef };
+                _source = null;
+            }
+            return _data;
+        }
+    }
+
+    /// <summary>The file this reader keeps open, whether or not it still reads through it.</summary>
+    internal PdfSource? OpenSource => _sourceToClose;
+
+    /// <summary>The file as it was opened, for one who appends to it: null once anything was read
+    /// from memory instead, or when the file is not this reader's own.</summary>
+    internal PdfSource? UntouchedSource => _source is not null && ReferenceEquals(_source, _sourceToClose) ? _source : null;
+
+    /// <summary>The source the file is read through, null when the file is held whole.</summary>
+    internal PdfSource? Source => _source;
+
+    /// <summary>The length of the file in bytes.</summary>
+    internal long FileLength => _source?.Length ?? _data.Length;
+
+    /// <summary>The indirect object at <paramref name="offset"/> of the file.</summary>
+    private IndirectObject ParseAt(long offset)
+    {
+        if (_source is { } source)
+            return PdfParser.ParseIndirectAt(source, offset, ResolveLengthIndirectRef, _options.LenientMode);
+        _parser.Lexer.Position = offset;
+        return _parser.ParseIndirectObject();
+    }
     private readonly XRefTable _xref;
-    private readonly PdfParser _parser;
+    private PdfParser _parser;
     private readonly PdfReaderOptions _options;
     private readonly Dictionary<(int objNum, int gen), PdfObject> _cache = new();
+
+    /// <summary>Held while a page of this document is rendered: the reader serves one render at a time.</summary>
+    internal object RenderGate { get; } = new();
     private readonly Dictionary<int, PdfObject[]> _objStmCache = new();
     // In-memory objects added after parsing (e.g. imported form fields).
     // These are checked before the xref table during resolution.
@@ -37,6 +89,9 @@ internal sealed partial class PdfReader
     internal void ReleaseBuffers()
     {
         _data = Array.Empty<byte>();
+        _source = null;
+        _sourceToClose?.Dispose();
+        _sourceToClose = null;
         _headerIndex = null;
         ForgetDecoded();
         _parser.ReleaseBuffers();
@@ -50,20 +105,66 @@ internal sealed partial class PdfReader
         return FromBytes(data, new PdfReaderOptions());
     }
 
-    public static PdfReader FromBytes(byte[] data, PdfReaderOptions options)
+    private const int SignatureReach = 4096;
+    private const int SignatureLength = 5;
+
+    /// <summary>
+    /// Opens a file read through <paramref name="source"/>: the cross-reference table is read from
+    /// the file's end, and each object from a window at its offset when it is first asked for.
+    /// A file whose table does not read that way is loaded whole and repaired as ever.
+    /// The reader closes the source when it releases its buffers, unless the source is another's
+    /// (<paramref name="closesSource"/> false).
+    /// </summary>
+    internal static PdfReader FromSource(PdfSource source, PdfReaderOptions options, string? password = null,
+        bool closesSource = true)
     {
-        // Validate PDF signature — search for "%PDF-" in the file (some PDFs have junk before header)
-        var hasPdfSignature = false;
-        var searchLimit = Math.Min(data.Length - 5, data.Length > 4096 ? 4096 : data.Length);
+        if (!HasPdfSignature(source.ReadBytes(0, SignatureReach + SignatureLength)))
+        {
+            if (closesSource) source.Dispose();
+            throw new Aspose.Pdf.InvalidPdfFileFormatException("Incorrect file header");
+        }
+
+        PdfReader reader;
+        XRefTable? xref = null;
+        try { xref = XRefTable.Read(source); }
+        catch (Exception) when (source.Length <= PdfSource.LargestWholeFile) { /* not readable in place: loaded whole below */ }
+        if (xref is null)
+        {
+            var whole = source.ReadWhole();
+            if (closesSource) source.Dispose();
+            reader = FromBytes(whole, options);
+        }
+        else
+        {
+            reader = new PdfReader(Array.Empty<byte>(), xref, options) { _source = source, _sourceToClose = closesSource ? source : null };
+            reader._parser.LengthResolver = reader.ResolveLengthIndirectRef;
+            reader.HandleHybridXref();
+            reader.DetectLinearization();
+        }
+        if (password is not null)
+        {
+            reader.InitDecryptor(password);
+            reader.Password = password;
+        }
+        return reader;
+    }
+
+    private static bool HasPdfSignature(byte[] data)
+    {
+        var searchLimit = Math.Min(data.Length - SignatureLength, data.Length > SignatureReach ? SignatureReach : data.Length);
         for (var i = 0; i <= searchLimit; i++)
         {
             if (data[i] == '%' && data[i + 1] == 'P' && data[i + 2] == 'D' &&
                 data[i + 3] == 'F' && data[i + 4] == '-')
-            {
-                hasPdfSignature = true;
-                break;
-            }
+                return true;
         }
+        return false;
+    }
+
+    public static PdfReader FromBytes(byte[] data, PdfReaderOptions options)
+    {
+        // Validate PDF signature — search for "%PDF-" in the file (some PDFs have junk before header)
+        var hasPdfSignature = HasPdfSignature(data);
         if (!hasPdfSignature)
         {
             // No '%PDF-' magic in the first 4 KiB. Even in lenient mode this
@@ -134,7 +235,7 @@ internal sealed partial class PdfReader
     internal string? Password { get; private set; }
 
     /// <summary>Raw PDF file bytes.</summary>
-    public byte[] RawData => _data;
+    public byte[] RawData => Data;
 
     public PdfDictionary Trailer => _xref.Trailer;
     public XRefTable XRefTable => _xref;
@@ -192,7 +293,13 @@ internal sealed partial class PdfReader
     {
         if (SuppressCacheClear) return;
         foreach (var key in _cache.Keys.Where(k => !kept.Contains(k)).ToList())
+        {
+            // A stream let go takes its decoded content with it: the next render reads the
+            // object afresh, so content kept under the old instance could never be found
+            // again and every render of a page of pictures left another copy behind.
+            if (_cache[key] is PdfStream stream) ForgetDecoded(stream);
             _cache.Remove(key);
+        }
     }
 
     private XRefTable? _declaredXref;
@@ -211,19 +318,19 @@ internal sealed partial class PdfReader
         if (!_declaredXrefProbed)
         {
             _declaredXrefProbed = true;
-            try { _declaredXref = XRefTable.ReadLastDeclaredClassic(_data); } catch { /* a declared xref table that does not read means no declared table to check against */ }
+            try { _declaredXref = XRefTable.ReadLastDeclaredClassic(Data); } catch { /* a declared xref table that does not read means no declared table to check against */ }
         }
         if (_declaredXref is null) return true;
         if (_declaredXref.GetEntry(objNum) is not { InUse: true, IsCompressed: false } entry)
             return false;
         var target = Encoding.ASCII.GetBytes($"{objNum} {entry.Generation} obj");
         var off = entry.Offset;
-        if (off < 0 || off + target.Length > _data.Length) return false;
+        if (off < 0 || off + target.Length > Data.Length) return false;
         for (var i = 0; i < target.Length; i++)
-            if (_data[off + i] != target[i]) return false;
+            if (Data[off + i] != target[i]) return false;
         var after = off + target.Length;
-        return after >= _data.Length || _data[after] <= 32 || _data[after] == '<'
-            || _data[after] == '[' || _data[after] == '/';
+        return after >= Data.Length || Data[after] <= 32 || Data[after] == '<'
+            || Data[after] == '[' || Data[after] == '/';
     }
 
     /// <summary>Set when an in-place edit (e.g. replacing an image's data) may have left the
@@ -255,7 +362,7 @@ internal sealed partial class PdfReader
                 // where the xref entries point to wrong offsets)
                 try
                 {
-                    var recovered = RecoverXref(_data);
+                    var recovered = RecoverXref(Data);
                     // Replace entries from recovery
                     foreach (var kvp in recovered.Entries)
                         _xref.SetEntry(kvp.Key, kvp.Value);
@@ -282,7 +389,7 @@ internal sealed partial class PdfReader
                 {
                     try
                     {
-                        var recovered = RecoverXref(_data);
+                        var recovered = RecoverXref(Data);
                         foreach (var kvp in recovered.Entries)
                             _xref.SetEntry(kvp.Key, kvp.Value);
                         _xref.RecoveredByScan = true;

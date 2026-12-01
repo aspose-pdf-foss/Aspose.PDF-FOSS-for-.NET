@@ -282,7 +282,10 @@ internal sealed class PsScanner
         return -1;
     }
 
-    /// <summary>Read a run of regular characters.</summary>
+    /// <summary>Read a run of regular characters, and the one white-space character that ends it (a carriage
+    /// return and line feed as one): the scanner consumes it (PLRM §3.8.1), so data a program reads from
+    /// <c>currentfile</c> right after the token - a font's binary charstring after <c>RD</c>, an image's bytes
+    /// after <c>image</c> - starts at its first byte.</summary>
     private string ReadWord()
     {
         var sb = new StringBuilder();
@@ -293,6 +296,8 @@ internal sealed class PsScanner
             sb.Append((char)c);
             Position++;
         }
+        if (Position < _data.Length && IsWhite(_data[Position]))
+            Position += _data[Position] == '\r' && Position + 1 < _data.Length && _data[Position + 1] == '\n' ? 2 : 1;
 
         return sb.ToString();
     }

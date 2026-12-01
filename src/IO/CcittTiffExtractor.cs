@@ -8,7 +8,9 @@ namespace Aspose.Pdf.IO;
 /// </summary>
 internal static class CcittTiffExtractor
 {
-    internal readonly record struct G4Frame(byte[] Data, int Width, int Height, bool BlackIs1);
+    /// <summary>One G4 page: its strip, pixel size, polarity and resolution in dots per inch
+    /// (zero on an axis the file does not state).</summary>
+    internal readonly record struct G4Frame(byte[] Data, int Width, int Height, bool BlackIs1, double DpiX = 0, double DpiY = 0);
 
     /// <summary>Return one entry per TIFF page (each a directly-embeddable G4 strip), or
     /// null when the file is not a TIFF or any frame isn't single-strip G4.</summary>
@@ -32,6 +34,8 @@ internal static class CcittTiffExtractor
 
             long width = 0, height = 0, compression = 0, photometric = 0, fillOrder = 1;
             long rowsPerStrip = long.MaxValue, stripOffset = 0, stripCount = 0, stripOffsetsN = 0;
+            double resX = 0, resY = 0;
+            long resUnit = InchUnit;
             for (var i = 0; i < count; i++)
             {
                 var e = entry + i * 12;
@@ -48,6 +52,9 @@ internal static class CcittTiffExtractor
                     case 273: stripOffset = TagValue(data, e, type, little); stripOffsetsN = n; break;
                     case 278: rowsPerStrip = TagValue(data, e, type, little); break;
                     case 279: stripCount = TagValue(data, e, type, little); break;
+                    case 282: resX = RationalValue(data, e, type, little); break;
+                    case 283: resY = RationalValue(data, e, type, little); break;
+                    case 296: resUnit = TagValue(data, e, type, little); break;
                 }
             }
 
@@ -59,11 +66,29 @@ internal static class CcittTiffExtractor
             System.Array.Copy(data, (int)stripOffset, strip, 0, (int)stripCount);
             if (fillOrder == 2) ReverseBits(strip);   // PDF CCITT expects MSB-first
 
-            frames.Add(new G4Frame(strip, (int)width, (int)height, BlackIs1: photometric == 1));
+            // Resolution per centimetre (unit 3) is turned into dots per inch; no unit (1) states none.
+            var toDpi = resUnit switch { InchUnit => 1.0, CentimetreUnit => CmPerInch, _ => 0.0 };
+            frames.Add(new G4Frame(strip, (int)width, (int)height, BlackIs1: photometric == 1, resX * toDpi, resY * toDpi));
 
             ifd = ReadU32(data, (int)(entry + (long)count * 12), little);
         }
         return frames.Count > 0 ? frames : null;
+    }
+
+    private const long InchUnit = 2;
+    private const long CentimetreUnit = 3;
+    private const double CmPerInch = 2.54;
+    private const int RationalType = 5;
+
+    // A RATIONAL tag value (two LONGs, numerator over denominator, at the offset the entry
+    // holds); zero for any other type, a zero denominator or an offset outside the file.
+    private static double RationalValue(byte[] d, long entry, int type, bool little)
+    {
+        if (type != RationalType) return 0;
+        var at = ReadU32(d, (int)entry + 8, little);
+        if (at < 0 || at + 8 > d.Length) return 0;
+        var den = ReadU32(d, (int)at + 4, little);
+        return den == 0 ? 0 : (double)ReadU32(d, (int)at, little) / den;
     }
 
     // A scalar TIFF tag value: SHORT (type 3) or LONG (type 4), read from the entry's

@@ -127,6 +127,17 @@ internal static partial class HtmlToPdfConverter
                 || cfg.tblStyle.TryGetValue("background", out tblBg))
             && ParseCssColor(tblBg) is { } tblBgCol)
             table.BackgroundColor = tblBgCol;
+        // Any table's OWN background - its style attribute's background-color, a background shorthand's
+        // colour or the legacy bgcolor attribute - fills its whole box, the cell spacing included, under
+        // the cells' own fills (probed: an in-page fragment's `<table style="background-color:#03a9f4">`
+        // fills 90..161.6 behind its one cell, a two-row full-width one 90..505 behind its four).
+        // (a grid that declares its cell spacing shows the colour only in the gaps, which the spacing
+        //  dialect draws as its grid lines - the band under the cells stays theirs)
+        if (table.BackgroundColor is null && !cfg.tblCellSpacingDeclared && OwnTableBackground(cfg) is { } ownBg)
+        {
+            table.BackgroundColor = ownBg;
+            table.HtmlTableFill = true;
+        }
         table.HtmlSheetParagraphMargins = ps.resetSheetGrid && ps.sheetPMarginTopPt > 0;
         if (cfg.pad > 0) table.DefaultCellPadding = new MarginInfo(cfg.padSide, cfg.padBottom, cfg.padSide, cfg.pad);
         // The UA stylesheet's own `td, th { padding: 1px }` — 0.75 pt above and below
@@ -214,6 +225,18 @@ internal static partial class HtmlToPdfConverter
             // on the page that holds its last one.
             SpanBlockSplitsAtPageBreak = true,
         };
+    }
+    /// <summary>The background a table's own tag declares: its style's background-color, the first colour
+    /// of its background shorthand, or its bgcolor attribute; null when it declares none.</summary>
+    private static Color? OwnTableBackground(TableStyleConfig cfg)
+    {
+        if (cfg.tblStyle.TryGetValue("background-color", out var bg) && ParseCssColor(bg.Trim()) is { } c) return c;
+        if (cfg.tblStyle.TryGetValue("background", out var shorthand))
+            foreach (var piece in shorthand.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                if (ParseCssColor(piece) is { } sc) return sc;
+        if (!cfg.tblTag.Success) return null;
+        var attr = SafeRegex.Match(cfg.tblTag.Value, @"(?<!\w)bgcolor\s*=\s*[""']?([^""'\s>]+)", RegexOptions.IgnoreCase);
+        return attr.Success ? ParseCssColor(attr.Groups[1].Value) : null;
     }
 }
 

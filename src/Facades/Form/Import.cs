@@ -321,6 +321,14 @@ public sealed partial class Form
             // 2. <FieldName>val</FieldName> (simple format)
             var nameAttr = node.Attributes?["name"]?.Value;
             var fieldName = nameAttr ?? node.LocalName;
+            // An element holding elements of its own is a container: its children address the fields under it
+            // (<form1><BarCodeNumber>..</BarCodeNumber></form1> fills form1.BarCodeNumber), and its text is theirs,
+            // not a value of its own.
+            if (nameAttr is null && HoldsFieldElements(node))
+            {
+                ImportXmlNode(node, "", editor, form);
+                continue;
+            }
 
             // Extract value: check for <value> child element first. Strip the
             // newline characters introduced by pretty-printed (indented) XML —
@@ -372,11 +380,17 @@ public sealed partial class Form
         return !listsOptions;
     }
 
+    /// <summary>Whether the element holds elements naming fields - any child element but a field-element format's
+    /// <c>&lt;value&gt;</c>; the whitespace that lays nested XML out is not a value.</summary>
+    private static bool HoldsFieldElements(XmlNode node) =>
+        node.ChildNodes.Cast<XmlNode>().Any(child => child.NodeType == XmlNodeType.Element && child.LocalName != "value");
+
     private static void ImportXmlNode(XmlNode node, string prefix, FormEditor editor, Forms.Form form)
     {
         var name = string.IsNullOrEmpty(prefix) ? node.LocalName : prefix + "." + node.LocalName;
+        if (!node.HasChildNodes) return;
 
-        if (node.HasChildNodes && node.FirstChild!.NodeType == XmlNodeType.Text)
+        if (!HoldsFieldElements(node))
         {
             var field = form.FindFieldOrNull(name);
             if (field is not null && TakesImportedValue(field, node.InnerText))

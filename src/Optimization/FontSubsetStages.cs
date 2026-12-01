@@ -87,7 +87,8 @@ internal static partial class FontSubsetter
 
     /// <summary>One simple font's used codes, joined to those of the other fonts that share
     /// its embedded TrueType program.</summary>
-    private static void CollectFontSubsetCodes(FontSubsetState su, PdfDictionary fontDict, HashSet<int> charCodes)
+    private static void CollectFontSubsetCodes(FontSubsetState su, PdfDictionary fontDict, HashSet<int> charCodes,
+        PdfDictionary? knownDescriptor = null)
     {
         var baseFont = fontDict.GetName("BaseFont");
         if (baseFont is null) return;
@@ -100,7 +101,7 @@ internal static partial class FontSubsetter
         // Get font descriptor
         var descriptorObj = fontDict.Get("FontDescriptor");
         if (descriptorObj is null) return;
-        var descriptor = su.reader.ResolveDict(descriptorObj);
+        var descriptor = su.reader.ResolveDict(descriptorObj) ?? knownDescriptor;
         if (descriptor is null) return;
 
         // Only process TrueType fonts with FontFile2

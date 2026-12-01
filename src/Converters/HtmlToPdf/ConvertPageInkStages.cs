@@ -222,6 +222,75 @@ internal static partial class HtmlToPdfConverter
         cv.profile.inkWidenPt = ink;
     }
 
+    /// <summary>The styled flow on a sheet whose size or margins the caller set: a block box the page declares wider than
+    /// the content box is laid out whole and the pages are shrunk onto the sheet, as Chrome prints - its fit to the page
+    /// width (Chrome: a form whose `.page { width: 1024px }` sections overflow an A4 sheet without side margins is drawn
+    /// at 595 / 768 = 0.775, its 14 px text 8.1 pt). The flow runs on a sheet 1/s the size, margins and all, and each
+    /// finished page is drawn at s (see FinishCanvasAndPageFit). A sheet the page grows to hold keeps its own model.</summary>
+    private static void ShrinkStyledSheetToPage(ConvertState cv)
+    {
+        if (!cv.uaNoFontDoc || !(cv.marginsExplicit || (cv.pageInfo?.WidthAssigned ?? false))
+            || cv.profile.scaleToPageWidth || cv.singlePage || cv.scalePendingS > 0) return;
+        var avail = cv.pageWidth - cv.marginLeft - cv.marginRight;
+        if (avail <= 0) return;
+        double widest = 0;
+        foreach (var b in cv.blocks)
+            if (b.WidthPx > 0 && !b.WidthBoxAuto && !b.IsTable)
+                widest = Math.Max(widest, b.LeftIndent + b.WidthPx * PxPt + Math.Max(0, b.RightInsetPt));
+        var floorW = WidestSheetMinWidthPt(cv, avail);
+        widest = Math.Max(widest, floorW);
+        if (widest <= avail + 0.5) return;
+        // Chrome's fit is the page box over the overflow, which runs from the page box's left edge through the body's
+        // left inset to the widest box's right edge (the body's right inset is not in it), never below two thirds
+        // (probed: a 930 px floored invoice on A4 under 20 pt margins prints at 555.28 / 703.5 = 0.789, its 30 px title
+        // 17.77 pt; boxes 1200 px and wider all print at 2/3).
+        var pageL = Math.Min(cv.marginLeft, PageMarginLeftPt(cv));
+        var pageR = Math.Min(cv.marginRight, PageMarginRightPt(cv));
+        var (insetL, insetR) = (cv.marginLeft - pageL, cv.marginRight - pageR);
+        var s = Math.Max((cv.pageWidth - pageL - pageR) / (insetL + widest), PrintFitFloor);
+        if (s >= 1) return;
+        cv.shrinkS = s;
+        cv.scaleReqPageW = cv.pageWidth;
+        cv.scaleReqPageH = cv.pageHeight;
+        cv.pageWidth /= s;
+        cv.pageHeight /= s;
+        // (the page box's margins grow with the sheet; the body's insets are lengths of the page itself)
+        cv.marginLeft = pageL / s + insetL;
+        cv.marginRight = pageR / s + insetR;
+        cv.marginTop /= s;
+        cv.marginBottom /= s;
+        // (a box the sheet floors is the flow's box: it runs on into the body's right inset - the viewport grows only to
+        //  the overflow - and, under the floor, past the page box, where the drawing is cut)
+        if (floorW > cv.pageWidth - cv.marginLeft - cv.marginRight)
+            cv.marginRight = Math.Max(0, cv.pageWidth - cv.marginLeft - floorW);
+        cv.availContentW = cv.pageWidth - cv.marginLeft - cv.marginRight;
+    }
+
+    /// <summary>Chrome's print fit never shrinks a page below two thirds (probed: boxes 900 to 2000 px wide on a Letter
+    /// sheet's 576 px content box all print at 0.667); what still runs past is cut at the page box's right edge.</summary>
+    private const double PrintFitFloor = 2.0 / 3.0;
+
+    /// <summary>The widest `min-width` the sheet floors an in-flow box of the page by, in points, when it is wider than
+    /// <paramref name="avail"/> (0 otherwise): a rule of one compound selector (`#fattura-elettronica`, `div.sheet`)
+    /// whose names the markup carries, stating an absolute length, neither floated nor taken out of the flow.</summary>
+    private static double WidestSheetMinWidthPt(ConvertState cv, double avail)
+    {
+        double widest = 0;
+        foreach (var entry in cv.css)
+        {
+            var (selector, rule) = (entry.Key, entry.Value);
+            if (!rule.TryGetValue("min-width", out var minWidth)
+                || TryParseLength(StripImportant(minWidth).Trim()) is not { } minPt || minPt <= Math.Max(avail, widest)
+                || !SafeRegex.IsMatch(selector.Trim(), @"^[A-Za-z]*(?:[.#][A-Za-z_-][\w-]*)+$")
+                || SelectorNamesAbsentName(cv, selector)
+                || rule.TryGetValue("float", out var fl) && !StripImportant(fl).Trim().Equals("none", StringComparison.OrdinalIgnoreCase)
+                || rule.TryGetValue("position", out var pos) && SafeRegex.IsMatch(pos, @"\b(?:absolute|fixed)\b", RegexOptions.IgnoreCase))
+                continue;
+            widest = minPt;
+        }
+        return widest;
+    }
+
     /// <summary>The widest ink the flow blocks declare, measured from the content box's left
     /// edge: a declared-width image, a form control's box, a painted declared box, or the text
     /// inside an unpainted declared box as far as it runs. Tables keep their own width model.</summary>

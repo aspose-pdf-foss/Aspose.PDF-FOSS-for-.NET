@@ -15,6 +15,14 @@ public sealed partial class PdfSigner
     {
         var sa = new SignAppearanceState();
         sa.pdfData = pdfData;
+        RunSignAppearanceFlow(sa, certificate, options, appearance);
+        return sa.fileBytes;
+    }
+
+    /// <summary>The visible-signature flow over the bytes or the original the state names; the result is left in the state.</summary>
+    private static void RunSignAppearanceFlow(SignAppearanceState sa, PdfCertificate certificate,
+        SignatureOptions? options, SignatureAppearance appearance)
+    {
         sa.certificate = certificate;
         options ??= new SignatureOptions();
         sa.options = options;
@@ -31,7 +39,7 @@ public sealed partial class PdfSigner
         sa.appearance.Location ??= sa.options.Location;
         sa.appearance.ContactInfo ??= sa.options.ContactInfo;
 
-        using var doc = OpenDoc(sa.pdfData, sa.options.Password);
+        using var doc = OpenSigned(sa.pdfData, sa.original, sa.options.Password);
         sa.doc = doc;
         sa.reader = sa.doc.Reader;
         sa.trailer = sa.reader.Trailer;
@@ -39,18 +47,20 @@ public sealed partial class PdfSigner
 
         AllocateAppearanceObjects(sa);
 
-        using var ms = new MemoryStream();
+        using var ms = OpenSignedOutput(sa.original);
         sa.ms = ms;
+        sa.pageRef = FindPageRef(sa.reader, Math.Max(0, sa.appearance.PageNumber - 1));
+        // A rectangle given in the page as shown, on a page turned a quarter: across the
+        // shown page is up the page's own space, so its sides change places.
+        if (sa.appearance is { RectInShownPage: true, Rect: { } shown } && PageTurn(sa.reader, sa.pageRef) == QuarterTurnDegrees)
+            sa.appearance.Rect = new Rectangle(shown.LLY, shown.LLX, shown.URY, shown.URX);
         WriteAppearanceSignatureObjects(sa);
 
-        sa.pageRef = FindPageRef(sa.reader, Math.Max(0, sa.appearance.PageNumber - 1));
         LinkAppearanceWidgetToPage(sa);
 
         WriteAppearanceCatalogAndXref(sa);
 
         EmbedAppearanceSignature(sa);
-
-        return sa.fileBytes;
     }
 
     private static PdfDictionary BuildSignatureFieldWithAppearance(

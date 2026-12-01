@@ -28,7 +28,10 @@ internal static partial class SvgToPdfConverter
         // an (often identity) transform="matrix(...)" on the same <text> - for that
         // shape the matrix is just another CTM term, not the position, and treating it
         // as the round-trip case drops x/y entirely and stacks every run at the origin.
-        if (sx.tmMatrix is not null && (sx.elem.HasAttribute("x") || sx.elem.HasAttribute("y")))
+        // A tspan that places itself (x, y, dx, dy) is the same third-party shape: its lines stand where it says,
+        // not all at the matrix's origin on top of each other.
+        if (sx.tmMatrix is not null && (sx.elem.HasAttribute("x") || sx.elem.HasAttribute("y")
+                || sx.elem.SelectSingleNode(".//*[local-name()='tspan'][@x or @y or @dx or @dy]") is not null))
             sx.tmMatrix = null;
         // A pure matrix() transform is applied through the text matrix (Tm) in
         // EmitRun — emitting it as a cm too would double the translation.

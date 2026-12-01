@@ -49,8 +49,8 @@ public class OptimizationOptions
     public bool SubsetFonts { get; set; }
 
     /// <summary>Strip page-piece information and other private (application-specific)
-    /// information from the document. Stored only; private-info entries are not
-    /// currently removed.</summary>
+    /// information from the document: the /PieceInfo of pages, forms and the other objects
+    /// below the catalog.</summary>
     public bool RemovePrivateInfo { get; set; }
 
     /// <summary>Image-compression sub-options.</summary>

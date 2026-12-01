@@ -69,7 +69,24 @@ internal static partial class HtmlToPdfConverter
     /// An inline style declaring the property the rule hides by decides instead.</summary>
     private static bool HiddenUnderOpenAncestor(TableParseState ps, List<(string Context, string Target, string Prop)> chains, Token tok, string tag)
     {
-        var open = ps.cellOpenElems ??= new List<HtmlNode>();
+        if (!HiddenUnderOpenCellElements(ps.cellOpenElems ??= new List<HtmlNode>(), ps.cell is not null, chains, tok, tag)) return false;
+        if (!tok.IsSelfClosing && !VoidTags.Contains(tag)) { ps.hiddenSubTag = tag; ps.hiddenSubDepth = 1; }
+        return true;
+    }
+
+    /// <summary>The metric grid's walk of the same rules: a cell's text is read off the table's own markup, so
+    /// `.a .b { display: none }` must skip a `p.b` inside `td.a` there as well.</summary>
+    private static bool MetricHiddenUnderOpenAncestor(MetricTableState mt, Token tok, string tag)
+    {
+        var chains = HidingDescendantRules(mt.css);
+        if (chains.Count == 0) return false;
+        return HiddenUnderOpenCellElements(mt.mps.cellOpenElems ??= new List<HtmlNode>(), mt.mps.cell is not null, chains, tok, tag);
+    }
+
+    /// <summary>Keeps the list of elements open inside the current cell (a cell opening starts it afresh) and
+    /// reports an opening tag a hiding rule reaches through one of them.</summary>
+    private static bool HiddenUnderOpenCellElements(List<HtmlNode> open, bool inCell, List<(string Context, string Target, string Prop)> chains, Token tok, string tag)
+    {
         if (tok.IsClose)
         {
             var at = open.FindLastIndex(n => n.Tag == tag);
@@ -78,15 +95,10 @@ internal static partial class HtmlToPdfConverter
         }
         var isCell = tag is "td" or "th";
         if (isCell) open.Clear();
-        else if (ps.cell is null) return false;
+        else if (!inCell) return false;
         var node = new HtmlNode { Tag = tag, Attrs = tok.Attributes };
-        var container = !tok.IsSelfClosing && !VoidTags.Contains(tag);
-        if (!isCell && ChainReaches(node, open, chains, tok.Attributes))
-        {
-            if (container) { ps.hiddenSubTag = tag; ps.hiddenSubDepth = 1; }
-            return true;
-        }
-        if (container) open.Add(node);
+        if (!isCell && ChainReaches(node, open, chains, tok.Attributes)) return true;
+        if (!tok.IsSelfClosing && !VoidTags.Contains(tag)) open.Add(node);
         return false;
     }
 

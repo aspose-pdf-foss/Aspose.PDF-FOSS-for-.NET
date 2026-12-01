@@ -364,6 +364,7 @@ internal static partial class XfaRenderer
                 HScale = pStyle.hScale ?? FontHorizontalScale(e),
             };
             pRun.LetterSpacing = pStyle.lsPt ?? (pStyle.lsEm is { } em ? em * pRun.Size : 0);
+            if (TextDecoration(p.GetAttribute("style")) is { } pDeco) (pRun.Underline, pRun.LineThrough) = pDeco;
             CollectRuns(ctx, p, pRun, para.Runs);
 
             var maxRun = Math.Max(para.Runs.DefaultIfEmpty(pRun).Max(r => r.Size), 1);

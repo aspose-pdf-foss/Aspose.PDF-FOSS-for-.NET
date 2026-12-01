@@ -61,6 +61,48 @@ public partial class Table
             // its place in the block: a continuation opens at its portion's top.
             if (!EmitSpanBlockLine(slc, fontName, linkPage, block, x, w, top, li, li - lineStart)) break;
         }
+        EmitSpanBlockObjects(slc, block, x, w, top, lineStart, lineCount);
+    }
+
+    /// <summary>The block's pictures, nested grids and graphs on the reserve lines this page draws:
+    /// each seated at its first line's top and aligned as the block's text is. A picture joins the
+    /// page's images, a graph the page's graphs; a grid is built in place and its first page spliced in.</summary>
+    private void EmitSpanBlockObjects(SlicesContentState slc, SpanBlock block, double x, double w, double top, int lineStart, int lineCount)
+    {
+        if (block.Objects is null) return;
+        foreach (var obj in block.Objects)
+        {
+            if (obj.LineIndex < lineStart || obj.LineIndex >= lineStart + lineCount) continue;
+            var gaps = 0.0;
+            for (var li = lineStart; li <= obj.LineIndex; li++) gaps += block.Lines[li].TopGap;
+            var objTop = top - slc.offset - gaps - (obj.LineIndex - lineStart) * block.LineHeight - obj.RuleInset;
+            var objX = obj.Align switch
+            {
+                HorizontalAlignment.Center => x + Math.Max(slc.padLeft, (w - obj.Width) / 2),
+                HorizontalAlignment.Right => Math.Max(x + slc.padLeft, x + w - slc.padRight - obj.Width),
+                _ => x + slc.padLeft,
+            };
+            if (obj.Picture is { } picture)
+                slc.pageImages.Add((picture, new Rectangle(objX, objTop - obj.Height, objX + obj.Width, objTop)));
+            else if (obj.Graph is { } graph)
+                slc.pageGraphs.Add(graph.Build(null, objX, objTop - obj.Height));
+            else if (obj.Grid is { } grid && !_measureOnly && _buildPage is not null)
+                SpliceSpanBlockGrid(slc, grid, objX, objTop);
+        }
+    }
+
+    /// <summary>A nested grid built in place at the block's content origin: its first page slice joins
+    /// this stream where the block draws, its own graph and image draws the page's lists.</summary>
+    private void SpliceSpanBlockGrid(SlicesContentState slc, Table grid, double gridX, double gridTop)
+    {
+        grid.FlowLeftOffset = gridX;
+        List<byte[]> slices;
+        try { slices = grid.BuildMultiPage(_buildPage!, gridTop, _curPageBottom, _curFreshTopMargin); }
+        catch { return; }
+        if (slices.Count == 0) return;
+        slc.builder.AppendStream(slices[0]);
+        if (grid.LastGraphDraws.Count > 0) slc.pageGraphs.AddRange(grid.LastGraphDraws[0]);
+        if (grid.LastImageDraws.Count > 0) slc.pageImages.AddRange(grid.LastImageDraws[0]);
     }
 
     /// <summary>Register the slice's hyperlinks, radio options and checkboxes on the link page.</summary>
@@ -283,9 +325,8 @@ public partial class Table
         {
             foreach (var (bdK, bdC) in bdDecs)
             {
-                var bdCol = bdK <= 2
-                    ? slc.line.ForegroundColor ?? Color.FromArgb(0, 0, 0)
-                    : bdC ?? Color.FromArgb(0, 0, 0);
+                // A text-decoration run states its own colour (text-decoration-color) or takes the text's.
+                var bdCol = bdC ?? (bdK <= 2 ? slc.line.ForegroundColor : null) ?? Color.FromArgb(0, 0, 0);
                 slc.builder.SetStrokeColor(bdCol.R / 255.0, bdCol.G / 255.0, bdCol.B / 255.0);
                 slc.builder.SetLineWidth(bdK <= 2
                     ? Aspose.Pdf.Converters.HtmlToPdfConverter.RedlineDecorWidthEm * slc.line.FontSize

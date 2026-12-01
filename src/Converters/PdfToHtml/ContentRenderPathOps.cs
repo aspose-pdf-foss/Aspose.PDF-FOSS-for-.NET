@@ -98,6 +98,7 @@ public sealed partial class PdfToHtmlConverter
                         defaultFontName: ct.defaultFontName,
                         authoredPathShape: ct.authoredPathShape, perGlyphDivs: ct.perGlyphDivs,
                         model: ct.model, initialClipD: boxClipD, initialClipId: boxClipId,
+                        ocLayers: FormOcLayers(ct, formRes),
                         initialFillAlpha: ct.fillAlpha, frameWidth: ct.frameWidth);
                 }
                 ct.visitedForms.Remove(formStream);
@@ -421,4 +422,17 @@ public sealed partial class PdfToHtmlConverter
     /// states share; the state's own counter serves the dialects that render without one.</summary>
     private static int NextGradientNumber(ContentRenderState ct) =>
         ct.imageSink is { } sink ? ++sink.GradientSeq : ++ct.shadingSeq;
+    /// <summary>The layers a form's content may open: the page's, with the optional-content groups the form's own
+    /// resources name added - a page imported as a form carries its layers in the form's /Properties. Null when the
+    /// save does not convert marked content to layers.</summary>
+    private static Dictionary<string, (string Name, string? GroupTitle)>? FormOcLayers(ContentRenderState ct, PdfDictionary? formResources)
+    {
+        if (ct.ocLayers is null) return null;
+        var own = BuildOcLayerMap(formResources, ct.reader);
+        if (own is null) return ct.ocLayers;
+        var merged = new Dictionary<string, (string Name, string? GroupTitle)>(ct.ocLayers);
+        foreach (var pair in own) merged[pair.Key] = pair.Value;
+        return merged;
+    }
 }
+

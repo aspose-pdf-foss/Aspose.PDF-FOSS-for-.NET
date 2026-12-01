@@ -39,7 +39,7 @@ internal static partial class HtmlToPdfConverter
             var lfParts = kv.Key.Trim().Split((char[]?)null,
                 StringSplitOptions.RemoveEmptyEntries);
             if (lfParts.Length > 0
-                && lfParts[^1].Split('.')[0].ToLowerInvariant()
+                && lfParts[^1].Split('.', ':')[0].ToLowerInvariant()
                     is "table" or "td" or "th" or "tr") continue;
             // An IMG-scoped class — every use of the class in the document sits
             // on an <img> tag — sizes the IMAGE, not the flow: the pure UA
@@ -72,7 +72,7 @@ internal static partial class HtmlToPdfConverter
             // one line box to the container BOX and leaves the rhythm alone. So none of them makes
             // the sheet layout-declaring, and treating them as such cost the whole UA structure.
             if (kv.Value.TryGetValue("width", out var fwCont)
-                && SafeRegex.IsMatch(fwCont.Trim(), @"^[0-9.]+%$")
+                && SafeRegex.IsMatch(StripImportant(fwCont).Trim(), @"^[0-9.]+%$")
                 && kv.Value.Keys.All(pk => pk is "width" or "float" or "position"
                     or "overflow" or "color" or "background-color" or "background"
                     or "display" or "height" or "min-height"
@@ -192,7 +192,10 @@ internal static partial class HtmlToPdfConverter
                 && ibkv.Value.TryGetValue("display", out var ibd)
                 && ibd.Trim().Equals("inline-block", StringComparison.OrdinalIgnoreCase)
                 && ibkv.Value.TryGetValue("width", out var ibwv)
-                && ((TryParseLength(ibwv) is { } ibwPt2 && ibwPt2 > 0) || PercentFraction(ibwv) > 0))
+                && ((TryParseLength(ibwv) is { } ibwPt2 && ibwPt2 > 0) || PercentFraction(ibwv) > 0)
+                // (a drawn check box - an empty inline-block span of a stated size - is no label column, and a rule naming
+                //  a class no element carries - a framework's `.carousel-control .icon-prev` - is no column at all)
+                && EmptyInlineBoxClass(MarkupSansScripts(cv), ibkv) is null && !(IsFrameworkSheet(cv) && SelectorNamesAbsentName(cv, ibkv.Key)))
             { cv.inlineBlockColRules = true; break; }
 
         // CSS-faithful metric flow (gated): a stylesheet that positions the page itself —
@@ -383,9 +386,55 @@ internal static partial class HtmlToPdfConverter
     private static void ClassifyUaNoFontDocument(ConvertState cv, HtmlLoadOptions? options)
     {
         cv.uaNoFontDoc = HasNoDeclaredFontFlow(cv) && ReadsAsPlainUaPage(cv, options);
+        // (a row the sheet takes out of its table is no row: its cells stand in the first column as a grid of their own)
+        if (cv.uaNoFontDoc) cv.html = BlockRowsAsGrids(cv.html);
+        if (cv.uaNoFontDoc) cv.html = WithTextTransformsApplied(cv.html, options);
+        // (...and a sectioning element is the block a div is: its style, id and class reach the flow as a div's do)
+        if (cv.uaNoFontDoc)
+        {
+            _ = CentredWrapperBox(cv);   // (read off the markup as written, before `main` is spelt `div`)
+            cv.sectionedHtml = cv.html;   // (...which the logical structure is still built from: a section is tagged as one)
+            // (...and keeps its own tag for the selectors that name it: `main p` reaches the paragraphs in it, `div p` does not)
+            cv.html = SafeRegex.Replace(cv.html, @"<(/?)(section|article|main|header|footer|nav|aside)\b(?=[\s>/])",
+                m => m.Groups[1].Length > 0 ? "</div" : "<div " + UaSectionTagAttr + "=\"" + m.Groups[2].Value.ToLowerInvariant() + "\"",
+                RegexOptions.IgnoreCase);
+            cv.html = FormsOutsideTablesAsDivs(cv.html);
+            cv.html = EmptyInlineBoxesAsDivs(cv);
+            cv.html = InlineDivsAsSpans(cv);
+            cv.html = BlockLabelsAsDivs(cv);
+        }
         DetectFieldListDoc(cv);
         if (Environment.GetEnvironmentVariable("ASPOSE_TRACE_PROFILE") == "1")
             Console.Error.WriteLine($"[profile] uaNoFontDoc={cv.uaNoFontDoc} noDeclaredFontFlow={HasNoDeclaredFontFlow(cv)} plainPage={ReadsAsPlainUaPage(cv, options)} metricFlow={cv.profile.metricFlow} mshtml={cv.uaMshtml} cssLayoutFree={cv.cssLayoutFree} brokenBy=[{cv.cssLayoutFreeBrokenBy}] breakers=[{(cv.cssLayoutFreeBreakers is null ? "" : string.Join(" ;; ", cv.cssLayoutFreeBreakers))}] cssRealFamily={cv.cssRealFamily} by=[{cv.cssRealFamilyBy}] uaBodyFace={cv.uaBodyFace} mso={cv.profile.msoFilteredDoc} deadCss={cv.profile.deadExternalCss} absLedger={cv.absSpanLedger} fieldset={cv.fieldsetDoc} customFace={cv.customFontFaceDoc} mozEmail={cv.mozEmailDoc} uaGridBoxes={cv.profile.uaGridBoxes} sectioned={cv.profile.sectionedReport} floatBoth={cv.profile.floatBothSidesDoc} fieldList={cv.profile.fieldListDoc}/{cv.profile.fieldLabelFrac}/'{cv.profile.fieldLabelSuffix}'/{cv.profile.fieldsClass}/{cv.profile.fieldsInsetPt} keys=[{string.Join("|", cv.css.Keys)}]");
+    }
+
+    /// <summary>A form standing outside every table is a block like a div (Chrome's sheet: `form { display: block }`)
+    /// and an element the sheet's chains step through (`#InstanceForm .green-back`): it is spelt as a div keeping its
+    /// own tag, as a sectioning element is. A form between a table's rows is left as written - the grid's parser
+    /// skips it there.</summary>
+    private static string FormsOutsideTablesAsDivs(string html)
+    {
+        if (html.IndexOf("<form", StringComparison.OrdinalIgnoreCase) < 0) return html;
+        var sb = new StringBuilder(html.Length + 64);
+        var tables = 0;
+        var spelt = new Stack<bool>();
+        var at = 0;
+        foreach (Match m in SafeRegex.Matches(html, @"<(/?)(table|form)\b", RegexOptions.IgnoreCase))
+        {
+            var close = m.Groups[1].Length > 0;
+            if (m.Groups[2].Value.Equals("table", StringComparison.OrdinalIgnoreCase))
+            {
+                tables = Math.Max(0, tables + (close ? -1 : 1));
+                continue;
+            }
+            bool asDiv;
+            if (close) asDiv = spelt.Count > 0 && spelt.Pop();
+            else spelt.Push(asDiv = tables == 0);
+            if (!asDiv) continue;
+            sb.Append(html, at, m.Index - at).Append(close ? "</div" : "<div " + UaSectionTagAttr + "=\"form\"");
+            at = m.Index + m.Length;
+        }
+        return sb.Append(html, at, html.Length - at).ToString();
     }
 
     /// <summary>The CSS3 paged-media page names a sheet declares, selector -> page name, read from the
@@ -644,6 +693,9 @@ internal static partial class HtmlToPdfConverter
                 // the title VerdanaBold 10.5 at the UA top, the cells Verdana 10.5).
                 && !SafeRegex.IsMatch(kv.Key.Trim(), @"^[a-zA-Z]*#[\w-]+$")
                 && !IsRunScopedFamilySelector(kv.Key)
+                // ...and a bare block-TAG rule rides its own blocks the same way (`p { font-family: Arial }`
+                // styles the paragraphs, the rest of the page keeps the UA structure)
+                && !IsBlockTagFamilySelector(kv.Key)
                 && kv.Value.TryGetValue("font-family", out var ffDecl)
                 && FirstFontFamily(ffDecl) is { } ffName
                 // A comma INSIDE the single (quoted) name is the junk-family
@@ -657,6 +709,10 @@ internal static partial class HtmlToPdfConverter
         cv.uaBodyFaceFromAttr = false;
     }
 
+    /// <summary>A rule on one block tag other than the root's (`p`, `div`, `li`, `blockquote`...).</summary>
+    private static bool IsBlockTagFamilySelector(string selector)
+        => SafeRegex.IsMatch(selector.Trim(), @"^(?:p|div|li|blockquote|pre|dd|dt|address|center)$", RegexOptions.IgnoreCase);
+
     /// <summary>Every property of one stylesheet rule is checked for the layout declarations that end the layout-free flow.</summary>
     private static void ScanRuleProperties(ConvertState cv, KeyValuePair<string, Dictionary<string, string>> kv)
     {
@@ -665,12 +721,48 @@ internal static partial class HtmlToPdfConverter
         // here, not once per property)
         if (SafeRegex.IsMatch(kv.Key.Trim(), @"^(?:\d+(?:\.\d+)?%|from|to)(?:\s*,\s*(?:\d+(?:\.\d+)?%|from|to))*$",
                 RegexOptions.IgnoreCase)) return;
+        // ...and so is a FRAMEWORK sheet's rule whose selector names a class or an id no element of the page carries: it
+        // matches nothing, whatever it declares (a Bootstrap form page's `.carousel-indicators li`, `.has-error
+        // .form-control`, of thousands of component rules the page uses a handful of; a page's own sheet keeps the
+        // calibrated reading of its rules)
+        if (IsFrameworkSheet(cv) && SelectorNamesAbsentName(cv, kv.Key)) return;
 #pragma warning disable S3267 // a step loop: each call does the work and returns false to stop - as a LINQ predicate the side effects would hide in a query
         foreach (var prop in kv.Value.Keys)
 #pragma warning restore S3267
         {
             if (!ScanRulePropertyForLayout(cv, kv, prop)) break;
         }
+    }
+
+    /// <summary>Whether the selector names a class or an id that no element of the page carries (a negation's
+    /// argument and an attribute test are not read): such a selector matches no element.</summary>
+    /// <summary>The count of keyed rules from which a page's sheet is a component framework's (a Bootstrap form page's
+    /// sheet keys some 700, a page's own sheet a few dozen to a couple of hundred): its rules style every component
+    /// the framework offers, not the page.</summary>
+    private const int FrameworkSheetSelectorCount = 500;
+
+    /// <summary>Whether the page carries a framework's sheet: its rule map holds at least
+    /// <see cref="FrameworkSheetSelectorCount"/> selectors.</summary>
+    private static bool IsFrameworkSheet(ConvertState cv) => cv.css.Count >= FrameworkSheetSelectorCount;
+
+    private static bool SelectorNamesAbsentName(ConvertState cv, string selector)
+    {
+        var sel = SafeRegex.Replace(selector, @":not\([^)]*\)|\[[^\]]*\]", "");
+        if (sel.IndexOfAny(new[] { '.', '#' }) < 0) return false;
+        if (cv.markupNames is null)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match a in SafeRegex.Matches(MarkupSansScripts(cv), @"\b(class|id)\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>""']+))", RegexOptions.IgnoreCase))
+            {
+                var prefix = a.Groups[1].Value.Equals("id", StringComparison.OrdinalIgnoreCase) ? "#" : ".";
+                var value = a.Groups[2].Success ? a.Groups[2].Value : a.Groups[3].Success ? a.Groups[3].Value : a.Groups[4].Value;
+                foreach (var name in value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) names.Add(prefix + name);
+            }
+            cv.markupNames = names;
+        }
+        foreach (Match m in SafeRegex.Matches(sel, @"[.#][A-Za-z_-][\w-]*"))
+            if (!cv.markupNames.Contains(m.Value)) return true;
+        return false;
     }
 
     /// <summary>The markup without its script and style bodies, computed once per document.</summary>
@@ -711,6 +803,22 @@ internal static partial class HtmlToPdfConverter
         return SafeRegex.IsMatch(html,
             @"<div\b[^>]*\bid\s*=\s*[""']?" + name + @"(?:\s|[""'>])[^>]*>\s*<table\b",
             RegexOptions.IgnoreCase);
+    }
+
+    /// <summary>A selector the flow's blocks read their box from: a bare block tag, a class, or a tag with a class.</summary>
+    private static bool IsBlockBoxSelector(string selector)
+        => SafeRegex.IsMatch(selector.Trim(), @"^(?:(?:body|p|div|h[1-6]|blockquote|pre|address|center|label|ol|ul|li)(?:\.[\w-]+)?|\.[\w-]+)$", RegexOptions.IgnoreCase);
+
+    /// <summary>A two-part descendant selector whose subject is a block the flow lays out: an ancestor named by tag,
+    /// class or id, then a block tag (with a class or not) or a class.</summary>
+    private static bool IsDescendantBlockSelector(string selector)
+        => SafeRegex.IsMatch(selector.Trim(), @"^(?:[a-z]+[1-6]?(?:\.[\w-]+)?|[#.][\w-]+)\s+(?:(?:p|div|h[1-6]|blockquote|pre|address|center|label|li)(?:\.[\w-]+)?|\.[\w-]+)$", RegexOptions.IgnoreCase);
+
+    /// <summary>A `margin` shorthand of one to four non-negative lengths (no auto, no percent).</summary>
+    private static bool MarginShorthandOfLengths(string value)
+    {
+        var parts = StripImportant(value).Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length is >= 1 and <= 4 && parts.All(part => IsZeroLength(part) || TryParseLength(part) is > 0);
     }
 
     /// <summary>A `margin` shorthand whose left and right values are zero (two to four values).</summary>
@@ -848,7 +956,7 @@ internal static partial class HtmlToPdfConverter
         // PAGINATED report — its header rows repeat on every page a table
         // spans, a behaviour the metric grid does not model; such documents
         // keep the legacy calibrated flow.
-        && !(cv.css.TryGetValue("thead", out var theadRule)
+        && !(SafeRegex.IsMatch(cv.html, @"<thead\b", RegexOptions.IgnoreCase) && cv.css.TryGetValue("thead", out var theadRule)
             && theadRule.TryGetValue("display", out var theadDisp)
             && theadDisp.Contains("table-header-group", StringComparison.OrdinalIgnoreCase))
         // Excel-export markup (the xlNN cell classes) is its own dialect —
@@ -868,6 +976,20 @@ internal static partial class HtmlToPdfConverter
         && WinMetricsFor("Times New Roman") is not null;
     }
 
+    /// <summary>The installed face that draws a built-in face's metrics (Helvetica - Arial, Times - Times New Roman,
+    /// Courier - Courier New), where it is installed; null for any other name.</summary>
+    private static string? BuiltInFaceInstalledTwin(string family)
+    {
+        var twin = family.Trim().ToLowerInvariant() switch
+        {
+            "helvetica" => "Arial",
+            "times" => "Times New Roman",
+            "courier" => "Courier New",
+            _ => null,
+        };
+        return twin is not null && WinMetricsFor(twin) is not null ? twin : null;
+    }
+
     /// <summary>The UA body face: a body or div rule naming an installed face at the UA base size, unless a real family is declared outside the body.</summary>
     private static void ResolveUaBodyFace(ConvertState cv)
     {
@@ -876,14 +998,24 @@ internal static partial class HtmlToPdfConverter
         if (!realFamilyOutsideBody
             && cv.css.TryGetValue("body", out var uaBodyRule)
             && uaBodyRule.TryGetValue("font-family", out var uaBodyFam)
-            && FirstFontFamily(uaBodyFam) is { } uaBodyName && !uaBodyName.Contains(',')
-            && WinMetricsFor(uaBodyName) is not null
-            // an explicit UA-base size, or none at all (the rule pins only
-            // the face — the size stays the UA 16px root)
+            && FirstFontFamily(uaBodyFam) is { } uaBodyNamed && !uaBodyNamed.Contains(',')
+            // (a built-in face's name is the installed face of its metrics: Helvetica is Arial)
+            && (WinMetricsFor(uaBodyNamed) is not null ? uaBodyNamed : BuiltInFaceInstalledTwin(uaBodyNamed)) is { } uaBodyName
+            // no size at all (the rule pins only the face - the size stays the UA 16px root), the UA base
+            // size, or any stated length: the flow's own size, as the body's `font:` shorthand states it below
             && (!uaBodyRule.TryGetValue("font-size", out var uaBodyFsV)
-                || (TryParseLength(uaBodyFsV) is { } uaBodyFsPt
-                    && Math.Abs(uaBodyFsPt - uaBasePt) < 0.01)))
+                || (TryParseLength(uaBodyFsV.Trim()) is { } uaBodyFsPt
+                    && (Math.Abs(uaBodyFsPt - uaBasePt) < 0.01 || uaBodyFsPt > 0))))
+        {
             cv.uaBodyFace = uaBodyName;
+            if (uaBodyRule.TryGetValue("font-size", out var uaBodySizeV) && TryParseLength(uaBodySizeV.Trim()) is { } uaBodySizePt
+                && Math.Abs(uaBodySizePt - uaBasePt) >= 0.01)
+            {
+                cv.uaBodyFontPt = uaBodySizePt;
+                cv.uaBodyFaceFromAttr = true;
+                cv.bodyRuleOwnSize = true;
+            }
+        }
         // …or the body's FONT shorthand, at the size it states (the XML tree view's `BODY { font: x-small
         // 'Verdana' }`: the reference draws every run Verdana 7.5 under it and keeps the UA structure).
         if (cv.uaBodyFace is null && !realFamilyOutsideBody

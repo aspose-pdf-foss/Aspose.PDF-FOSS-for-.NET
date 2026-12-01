@@ -16,6 +16,19 @@ public sealed partial class Document
 {
     private sealed partial class FlowLayout
     {
+        /// <summary>The text a fragment draws: a control character is not text - a NUL, an escape, a form
+        /// feed, a delete or a C1 code draws nothing and takes no room (probed: "A[\u0000]B" draws and reads
+        /// back "A[]B" in any face). Tabs and line ends keep their meaning.</summary>
+        private static string WithoutControlCharacters(string? text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            static bool Dropped(char c) => char.IsControl(c) && c is not ('\t' or '\n' or '\r');
+            if (!text.Any(Dropped)) return text;
+            var kept = new System.Text.StringBuilder(text.Length);
+            foreach (var c in text.Where(c => !Dropped(c))) kept.Append(c);
+            return kept.ToString();
+        }
+
         /// <summary>Baseline raise of a footnote marker over its parent line's
         /// baseline, in the row model where the marker's row bottom sits
         /// (rowPitch - markerSize) above the parent row bottom and each baseline
@@ -74,15 +87,25 @@ public sealed partial class Document
         /// <summary>The bullet's code in the Standard-14 metrics (WinAnsi).</summary>
         private const int WinAnsiBullet = 0x95;
 
-        /// <summary>Draw a list marker with its right edge at <paramref name="rightX"/> on the
-        /// baseline the item's first body line opens on; the cursor does not move, the item's
-        /// own text follows on that line.</summary>
-        public void WriteListMarker(string marker, Text.TextState itemState, double fontSize, double rightX)
+        /// <summary>The line an item's first body line opens on, as the flow stands before the
+        /// item is laid: the slot it is on now and the baseline the next line would take. A
+        /// marker stands there when the item's text lays no line the flow can capture.</summary>
+        public (int Slot, double Baseline, double Left) NextLineSeat(Text.TextState itemState, double fontSize)
         {
             var lineHeight = fontSize + itemState.LineSpacing;
             var baseline = _lastBodyBaseline.HasValue
                 ? _lastBodyBaseline.Value - lineHeight
                 : FirstBaselineSeat(itemState, fontSize, lineHeight);
+            return (_currentSlot, baseline, CurLeft - LeftIndent);
+        }
+
+        /// <summary>Draw a list marker with its right edge at <paramref name="rightX"/> on the
+        /// line the item's first body line was laid on, on the page that line landed on: an item
+        /// pushed over a page break takes its marker with it (it used to stay on the start page,
+        /// at the baseline the item would have opened on there).</summary>
+        public void WriteListMarker(string marker, Text.TextState itemState, double fontSize, double rightX,
+            (int Slot, double Baseline, double Left) line)
+        {
             var fontName = itemState.Font?.FontName ?? "Helvetica";
             var w = 0.0;
             foreach (var c in marker)
@@ -94,10 +117,12 @@ public sealed partial class Document
                 var cw = Text.Standard14Fonts.GetWidth(fontName, code);
                 w += (cw < 0 ? 500 : cw) * fontSize / 1000.0;
             }
-            var tf = new Text.TextFragment(marker) { Position = new Text.Position(rightX - w, baseline) };
+            var tf = new Text.TextFragment(marker) { Position = new Text.Position(rightX - w, line.Baseline) };
             tf.TextState.FontSize = (float)fontSize;
             if (itemState.Font is not null) tf.TextState.Font = itemState.Font;
-            new Text.TextBuilder(_startPage).AppendTextInline(tf);
+            var builder = new Text.TextBuilder(_startPage);
+            if (line.Slot >= 0) builder.ContentSink = content => AddContentToSlot(line.Slot, content);
+            builder.AppendTextInline(tf);
         }
 
         public bool WriteTextFragment(Text.TextFragment tf)
@@ -138,9 +163,23 @@ public sealed partial class Document
             // of the fullest column), not _curY (which may be near the top of a later,
             // shorter column).
             RecordSlotBottom(_colLefts is not null ? _colDeepestY : _curY);
+            PublishLaidOutBox(wtf, tf);
 
             WriteFragmentNotesAndLinks(wtf, tf);
             return true;
+        }
+
+        /// <summary>A paragraph laid out in one region reports the box its lines took there
+        /// - from the cursor it began at down to the one it left, as wide as its widest
+        /// line - where it kept the one-line estimate made before any layout. A paragraph
+        /// continued in another region keeps that estimate: no single box holds it.</summary>
+        private void PublishLaidOutBox(FlowTextFragmentState wtf, Text.TextFragment tf)
+        {
+            if (wtf.fragSlot != _currentSlot || wtf.fragTop <= _curY) return;
+            var width = 0.0;
+            foreach (var line in wtf.allLines)
+                width = Math.Max(width, wtf.useEmbeddedFont ? wtf.contentWidth : MeasureLineWidth(line, wtf.baseFont, wtf.fontSize));
+            tf.Rectangle = new Rectangle(CurLeft, _curY, CurLeft + Math.Min(width, wtf.contentWidth), wtf.fragTop);
         }
 
         /// <summary>Writes a fragment that places itself — one the caller positioned, or one
@@ -211,6 +250,20 @@ public sealed partial class Document
 
         /// <summary>Lifts a font, size or leading a caller attached to a SEGMENT up onto the
         /// fragment when the fragment itself never set one.</summary>
+        /// <summary>The font style every segment with text set and shares; null when one sets none
+        /// or two differ.</summary>
+        private static Text.FontStyles? FragmentSegmentsShareOneTouchedStyle(Text.TextFragment tf)
+        {
+            Text.FontStyles? style = null;
+            foreach (var s in tf.Segments)
+            {
+                if (string.IsNullOrEmpty(s.Text)) continue;
+                if (s.TextState.ExplicitFontStyle is not { } own || (style is { } seen && seen != own)) return null;
+                style = own;
+            }
+            return style;
+        }
+
         private static void PromoteSegmentStylesToFragment(Text.TextFragment tf)
         {
             // Promote a segment-level font/size up to the fragment when the
@@ -250,6 +303,10 @@ public sealed partial class Document
                     // sees the caller's leading rather than the fragment default.
                     if (tf.TextState.LineSpacing <= 0 && s.TextState.LineSpacing > 0)
                         tf.TextState.LineSpacing = s.TextState.LineSpacing;
+                    // ...and so does a style every segment shares: an italic segment drew upright
+                    // (its Times New Roman italic as the upright face, Helvetica italic as Helvetica).
+                    if (!tf.TextState.FontStyleTouched && FragmentSegmentsShareOneTouchedStyle(tf) is { } style)
+                        tf.TextState.FontStyle = style;
                     if ((tf.TextState.Font?.SourceFontData ?? tf.TextState.FontData) is not null
                         && tf.TextState.FontSize > 0 && tf.TextState.LineSpacing > 0) break;
                 }
@@ -300,6 +357,13 @@ public sealed partial class Document
         /// flows normally.</summary>
         private bool? FragmentSegmentsRefuseFlow(Text.TextFragment tf)
         {
+            static bool HasScriptSegment(Text.TextFragment f)
+            {
+                foreach (var s in f.Segments)
+                    if (!string.IsNullOrEmpty(s.Text) && s.TextState is { } st && (st.Superscript || st.Subscript)) return true;
+                return false;
+            }
+
             // Per-segment explicit Position means the caller wants precise control; otherwise
             // tf.Text (concatenated from all segments via RefreshTextFromSegments)
             // is the paragraph's logical content and flow-wraps correctly even when the
@@ -321,11 +385,46 @@ public sealed partial class Document
                 // page full of "label: value" fragments collapsed into one
                 // overlapping line at the top. Only genuinely complex shapes
                 // (multi-line, wrapping, links, decorations) keep the fallback.
-                if (Text.TextBuilder.SegmentStylesDiffer(tf, tf.TextState.FontSize))
-                    return TryWriteStyledSegmentsLine(tf);
+                if (Text.TextBuilder.SegmentStylesDiffer(tf, tf.TextState.FontSize) || HasScriptSegment(tf))
+                    return TryWriteStyledSegmentsLine(tf) || SeatStyledSegmentsAtCursor(tf);
             }
+            // A paragraph that is a sub- or superscript as a whole draws as one script run
+            // when it fits a line; a longer one flows as plain text.
+            else if ((tf.TextState.Subscript || tf.TextState.Superscript) && !string.IsNullOrEmpty(tf.Text)
+                && TryWriteStyledSegmentsLine(tf))
+                return true;
             return null;
         }
+
+        /// <summary>A styled-segments paragraph the single-line writer does not draw (an
+        /// embedded face, a rule, a link) is written by the builder, seated on the flow's
+        /// next line and on the page the flow has reached: handed to the dispatcher's
+        /// fixed-position writer it was stamped at the top of the start page, over the
+        /// text already there, while the paragraphs round it had moved on. False for a
+        /// paragraph that needs more than a line here (it wraps, or breaks its own lines),
+        /// which keeps the dispatcher's writer.</summary>
+        private bool SeatStyledSegmentsAtCursor(Text.TextFragment tf)
+        {
+            double size = tf.TextState.FontSize > 0 ? tf.TextState.FontSize : DefaultSeatedSize;
+            foreach (var seg in tf.Segments)
+            {
+                var text = seg.Text ?? string.Empty;
+                if (text.IndexOf('\n') >= 0 || text.IndexOf('\r') >= 0) return false;
+                if (seg.TextState is { FontSizeTouched: true, FontSize: > 0 } st && st.FontSize > size) size = st.FontSize;
+            }
+            var line = size + Math.Max(0, tf.TextState.LineSpacing);
+            EnsureRoom(line);
+            tf.Position = new Text.Position(CurLeft, _curY - size);
+            new Text.TextBuilder(_startPage) { ContentSink = WriteContent }.AppendTextInline(tf);
+            _curY -= line;
+            _lastBodyBaseline = null;
+            _colDeepestY = Math.Min(_colDeepestY, _curY);
+            RecordSlotBottom(_colLefts is not null ? _colDeepestY : _curY);
+            return true;
+        }
+
+        /// <summary>The size a seated paragraph that states none is given a line for.</summary>
+        private const double DefaultSeatedSize = 12;
 
         /// <summary>Resolves the paragraph's face, size and write width, and wraps its text to
         /// that width. False means the region has no width to write in.</summary>
@@ -343,7 +442,7 @@ public sealed partial class Document
                          == Text.TextFormattingOptions.WordWrapMode.NoWrap;
             wtf.firstLineIndent = (double)(tf.TextState.FormattingOptions?.FirstLineIndent ?? 0f);
             wtf.subsequentLinesIndent = (double)(tf.TextState.FormattingOptions?.SubsequentLinesIndent ?? 0f);
-            wtf.rawText = tf.Text ?? string.Empty;
+            wtf.rawText = WithoutControlCharacters(tf.Text);
             wtf.charSpacing = tf.TextState.CharacterSpacing;
             // A hanging indent narrows every line but the first, so the lines wrap at the
             // width they are drawn in: the paginator takes the narrowed width and a first-line

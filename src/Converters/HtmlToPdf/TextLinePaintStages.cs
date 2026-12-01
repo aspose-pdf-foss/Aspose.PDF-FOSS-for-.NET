@@ -6,6 +6,30 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>The width of the frame round a box of the styled flow; zero for an unframed one.</summary>
+    private static double UaBoxFramePt(Block block)
+        => block.UaPadBox && block.BorderWidth > 0 && block.BorderColor is not null && !block.BorderTopOnly ? block.BorderWidth : 0;
+
+    /// <summary>A filled block of the styled flow paints its PADDING box, line by line: from the padding's left edge
+    /// across the content width and the right padding, the top padding above the first line and the bottom
+    /// padding under the last (Chrome: a 40 px bar padded 3 px is 34.5 pt wide and 4.5 taller than its line).</summary>
+    private static void PaintUaPadBoxLine(BlockTextState bt, StringBuilder bgSb)
+    {
+        // (a framed box fills its border box: the frame's width more on every side)
+        var frame = UaBoxFramePt(bt.block);
+        var boxX = bt.marginLeft + bt.block.LeftIndent - bt.block.BgPadLeftPt;
+        var boxW = bt.block.BgPadLeftPt + bt.block.UaPadBoxContentWPt + bt.block.BgPadRightPt + 2 * frame;
+        var boxTop = bt.flow.y + (bt.metrics.firstLineOfBlock ? bt.block.BgPadTopPt + frame : 0);
+        var closes = bt.block.UaPadBoxCloses && bt.lineIdx == bt.metrics.lines.Length - 1;
+        var contentBottom = bt.flow.y - bt.metrics.lineHeight;
+        // (a stated height is the content box's: the fill reaches that far under the block's first line top)
+        if (closes && bt.block.ExplicitHeight > 0)
+            contentBottom = Math.Min(contentBottom, bt.metrics.yBeforeBlockLines - frame - bt.block.ExplicitHeight);
+        var boxBottom = contentBottom - (closes ? bt.block.BgPadBottomPt + frame : 0);
+        bgSb.Append($"{boxX.ToString("F2", bt.invc)} {boxBottom.ToString("F2", bt.invc)} {boxW.ToString("F2", bt.invc)} {(boxTop - boxBottom).ToString("F2", bt.invc)} re f Q");
+        bt.flow.page.AddContentStream(Encoding.ASCII.GetBytes(bgSb.ToString()));
+    }
+
     /// <summary>The block's declared background fill paints behind the line, over the box the sheet gives it.</summary>
     private static void PaintLineBackgroundBox(BlockTextState bt)
     {
@@ -49,6 +73,7 @@ internal static partial class HtmlToPdfConverter
             // down one line height, one UA body margin short of the content
             // right edge (measured: the saved-page title strip fills
             // 96..646.5 x 97.2..110.8 around its 108.0 baseline).
+            else if (bt.block.UaPadBox && bt.profile.metricFlow && bt.metrics.metricDrop > 0) PaintUaPadBoxLine(bt, bgSb);
             else if (bt.profile.metricFlow && bt.metrics.metricDrop > 0)
             {
                 var bgX = bt.marginLeft + bt.block.LeftIndent;

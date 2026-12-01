@@ -53,6 +53,31 @@ internal static partial class HtmlToPdfConverter
         return (band + 1) * bandH + (model.WidowTopPt - model.ContentTopPt);
     }
 
+    /// <summary>The sheet's default margins, the ones every fixed-layout dialect was measured at.</summary>
+    private const double FixedDefaultSideMarginPt = 90.0, FixedDefaultEndMarginPt = 72.0;
+
+    /// <summary>Margins the caller set are the sheet's: the content moves by each and the sheet grows or
+    /// shrinks by both sides' (probed on the round trip of an export with a bleed: margins of -141.73, 0 and
+    /// +141.73 move the first line by the margin and the sheet width by twice it). A side left alone keeps
+    /// the default the dialect was measured at.</summary>
+    private static void ApplyFixedSheetMargins(FixedSheetModel model, PageInfo? pageInfo)
+    {
+        if (pageInfo?.Margin is not { } margin || !(margin.IsTouched || pageInfo.MarginAssigned)) return;
+        var all = pageInfo.MarginAssigned && !margin.IsTouched;
+        var dLeft = all || margin.LeftTouched ? margin.Left - FixedDefaultSideMarginPt : 0;
+        var dRight = all || margin.RightTouched ? margin.Right - FixedDefaultSideMarginPt : 0;
+        var dTop = all || margin.TopTouched ? margin.Top - FixedDefaultEndMarginPt : 0;
+        var dBottom = all || margin.BottomTouched ? margin.Bottom - FixedDefaultEndMarginPt : 0;
+        model.MarginLeftPt += dLeft;
+        model.RightPadPt += dRight;
+        model.ContentTopPt += dTop;
+        if (model.WidowTopPt > 0) model.WidowTopPt += dTop;
+        // (a dialect that measures its own pitch keeps the band between the margins)
+        if (model.BandPitchPt > 0) model.BandPitchPt -= dTop + dBottom;
+        else model.ContentBottomPt += dBottom;
+        if (model.FitBottomPt > 0) model.FitBottomPt -= dBottom;
+    }
+
     /// <summary>The sheet the bands are drawn on: its height, the band it holds and the width its widest element needs.</summary>
     private static (double pageH, double bandH, double pageW)? SolveFixedLayoutSheet(HtmlLoadOptions? options, List<FixedPageDiv> divs, bool emGridMarkup, FixedSheetModel model)
     {
@@ -60,6 +85,7 @@ internal static partial class HtmlToPdfConverter
         double bandH = default;
         double pageW = default;
         var pageInfo = options?.PageInfo;
+        ApplyFixedSheetMargins(model, pageInfo);
         pageH = pageInfo?.Height is > 0 ? pageInfo.Height : 841.89;
         if (pageInfo?.LandscapeRequested == true && pageInfo.Width > pageH)
             pageH = pageInfo.Width;
@@ -83,7 +109,7 @@ internal static partial class HtmlToPdfConverter
         double maxRight = MeasureFixedSheetDivs(divs, model, emGridMarkup);
         if (maxRight <= 0)
             foreach (var div in divs) maxRight = Math.Max(maxRight, div.SrcW);
-        pageW = FixedMarginLeftPt + maxRight + model.RightPadPt;
+        pageW = model.MarginLeftPt + maxRight + model.RightPadPt;
         return (pageH, bandH, pageW);
     }
 
@@ -114,7 +140,7 @@ internal static partial class HtmlToPdfConverter
                 var bgW = div.BackgroundW > 0 ? div.BackgroundW : div.SrcW;
                 var bgH = div.BackgroundH > 0 ? div.BackgroundH : div.SrcH;
                 page.AddImage(div.Background, new Aspose.Pdf.Rectangle(
-                    FixedMarginLeftPt, pageH - yOff - bgH, FixedMarginLeftPt + bgW, pageH - yOff));
+                    model.MarginLeftPt, pageH - yOff - bgH, model.MarginLeftPt + bgW, pageH - yOff));
             }
             catch { /* undecodable background — text still imports */ }
         }
@@ -154,7 +180,7 @@ internal static partial class HtmlToPdfConverter
                 var placement = new[]
                 {
                     div.SrcW / vw, 0, 0, -div.SrcH / vh,
-                    FixedMarginLeftPt, pageH - yOff,
+                    model.MarginLeftPt, pageH - yOff,
                 };
                 try { ReplaySvgObject(page, replaySvgText, placement, replaySvgDir, options); }
                 catch { /* a partial page graphic still beats none */ }
@@ -202,7 +228,7 @@ internal static partial class HtmlToPdfConverter
             if (lineText.Trim().Length == 0) continue;
             if (FixedLineSeat(s, model, li, cum, bandH, band) is not { } lineTop) continue;
             var y = pageH - (lineTop + (s.BaselineDropPt > 0 ? s.BaselineDropPt : s.FontSize));
-            var runX = FixedMarginLeftPt + s.Left;
+            var runX = model.MarginLeftPt + s.Left;
 
             // Split into runs by resolved face: the document's own @font-face
             // program where it has the glyph, else the mapped system face,

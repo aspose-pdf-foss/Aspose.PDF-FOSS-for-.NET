@@ -19,16 +19,6 @@ private sealed class TableWidthSolveState
     // deliberately NOT fill targets here: the stylesheet grids resolve through
     // the percent/colgroup models above.
     public double tableWidthAbsPt;
-    // Space and no-break space share one glyph, and the first of the two to occur
-    // in the document's rendered text decides how BOTH read back out of the page —
-    // a document that opens with an &nbsp; cell reports nbsp between all its words,
-    // one that opens with plain text reports plain spaces even for &nbsp; entities.
-    // ...and the decision belongs to the DOCUMENT, not to one grid: a lifted
-    // nested table renders as its own Table, so scanning this one alone let an
-    // inner grid that opens with plain text report plain spaces while the sheet's
-    // very first cell held an &nbsp;. Walk the nested grids in document order too,
-    // and hand every one of them the same winner.
-    public List<Aspose.Pdf.Table> grids = null!;
     // The extraction inputs, captured from the method parameters.
     public TableColumnModel colModel = null!;
     public Table table = null!;

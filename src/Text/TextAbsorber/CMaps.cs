@@ -166,11 +166,14 @@ public sealed partial class TextAbsorber
         return tokens;
     }
 
+    /// <summary>A source code as an int; -1 for one that is not hex or is wider than any code a
+    /// font shows (a malformed <c>&lt;FFFFFFFF&gt;</c> range), which the sections then skip -
+    /// read as 0 it mapped code 0 to the range's destination.</summary>
     private static int ParseHexInt(string hex)
     {
-        if (long.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out var val))
-            return val > int.MaxValue ? 0 : (int)val;
-        return 0;
+        if (long.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out var val) && val <= int.MaxValue)
+            return (int)val;
+        return -1;
     }
 
     private static string HexToString(string hex)

@@ -14,7 +14,8 @@ public sealed partial class TextFragmentAbsorber
         (double Llx, double Lly, double Urx, double Ury)? inheritedClip = null,
         bool strictFonts = false,
         HashSet<object>? seenForms = null,
-        List<string>? missingFontKeys = null)
+        List<string>? missingFontKeys = null,
+        Dictionary<string, PdfDictionary>? drawingFonts = null)
     {
         if (depth > 10) return; // prevent infinite recursion
         var xr = new ExtractRunsState();
@@ -33,6 +34,11 @@ public sealed partial class TextFragmentAbsorber
         xr.seenForms = seenForms;
         xr.missingFontKeys = missingFontKeys;
         xr.fonts = ResolveFonts(xr.resourceDict, xr.reader);
+        // A form that names a font it does not hold takes it from the content that draws it, as the page's
+        // resources are inherited by a form with none of its own (a stamp form whose fonts were hoisted to the page).
+        if (drawingFonts is not null)
+            foreach (var (key, font) in drawingFonts)
+                xr.fonts.TryAdd(key, font);
         xr.t3Names = BuildType3SynthesizedNames(xr.resourceDict, xr.reader);
         xr.lexer = new PdfLexer(xr.streamBytes);
         xr.operands = new List<PdfObject>();
@@ -223,6 +229,9 @@ public sealed partial class TextFragmentAbsorber
     // match and splice the exact rectangle operator out of the page content stream.
     private readonly record struct RawFillRect(double Llx, double Lly, double Urx, double Ury, Color FillColor,
         double RawX = 0, double RawY = 0, double RawW = 0, double RawH = 0);
+
+    /// <summary>Where a captured fill lies on the page, handed to the fragment beside its raw operands.</summary>
+    private static (double Llx, double Lly, double Urx, double Ury) PageBox(RawFillRect r) => (r.Llx, r.Lly, r.Urx, r.Ury);
 
     /// <summary>Spatial index over a page's fill rects keyed on each rect's vertical
     /// midpoint. The per-run background/underline/strikeout probes only care about rects

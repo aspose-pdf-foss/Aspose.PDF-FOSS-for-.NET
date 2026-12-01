@@ -387,7 +387,7 @@ public sealed partial class TextFragmentAbsorber
                         return;
                     var xobjBytes = xr.reader.DecodeStream(xobjStream);
                     var runCountBefore = xr.result.Count;
-                    ExtractRuns(xobjBytes, xobjDict, xr.reader, xr.result, xr.depth + 1, xobjCtm, xr.fillRects, xr.useFontEngineEncoding, xr.keepAllFillRects, xr.coverRects, xr.currentClip, seenForms: xr.seenForms, missingFontKeys: xr.missingFontKeys);
+                    ExtractRuns(xobjBytes, xobjDict, xr.reader, xr.result, xr.depth + 1, xobjCtm, xr.fillRects, xr.useFontEngineEncoding, xr.keepAllFillRects, xr.coverRects, xr.currentClip, seenForms: xr.seenForms, missingFontKeys: xr.missingFontKeys, drawingFonts: xr.fonts);
                     // Only a form reaching past the clip it is drawn under can lose text to it.
                     if (partForms is not null && (seenBefore || FormReachesPastClip(xr, xobjDict, xobjCtm)))
                         KeepWhatThisDoShows(xr.result, runCountBefore, xobjStream, partForms, seenBefore, xobjCtm);

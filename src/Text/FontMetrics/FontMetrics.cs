@@ -88,6 +88,9 @@ internal sealed partial class FontMetrics
     // Reverse /ToUnicode (unicode code point -> character CODE), the mapping a
     // subset with no cmap still carries; built lazily from the Type0 dict.
     private PdfDictionary? _type0Dict;
+    // A simple font's own dictionary: its /Differences name the codes characters past the single-byte
+    // ones are drawn with.
+    private PdfDictionary? _simpleDict;
     // The predefined CMap (other than Identity) a Type0 font's codes are written in: its codes
     // are one or two bytes long and select CIDs through its table, and /W is keyed by CID.
     private PredefinedCMap? _codeCMap;
@@ -493,6 +496,10 @@ internal sealed partial class FontMetrics
                 char code = '?';
                 if (ch < 256) code = ch;
                 else if (_isStandard14 && Aspose.Pdf.Content.ContentStreamBuilder.ToWinAnsi(ch) is var ansi && ansi < 256) code = ansi;
+                // ...and one the font's /Differences draw at a code of their own (an arrow at 127) by
+                // that code's width.
+                else if (TextReplacer.DifferencesCodes(_simpleDict, _reader) is { } drawn && drawn.TryGetValue(ch, out var own))
+                    code = (char)own;
                 total += UnicodeQuoteWidth(ch) ?? GetWidth(code);
             }
         }

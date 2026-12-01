@@ -196,10 +196,14 @@ public sealed partial class TextFragmentAbsorber
             }
             if (firstGlyphRun < 0) firstGlyphRun = ri;
             lastGlyphRun = ri;
-            minX = Math.Min(minX, Math.Min(px, px2));
-            minY = Math.Min(minY, Math.Min(py, py2));
-            maxX = Math.Max(maxX, Math.Max(px, px2));
-            maxY = Math.Max(maxY, Math.Max(py, py2));
+            // The other two corners: a turned run's box encloses all four.
+            var (px3, py3) = ApplyCtm(runStartX + run.TmA * scaledW + run.TmC * descentOff,
+                                       runStartY + run.TmB * scaledW + run.TmD * descentOff, run.Ctm);
+            var (px4, py4) = ApplyCtm(runStartX + run.TmC * ascentH, runStartY + run.TmD * ascentH, run.Ctm);
+            minX = Math.Min(minX, Math.Min(Math.Min(px, px2), Math.Min(px3, px4)));
+            minY = Math.Min(minY, Math.Min(Math.Min(py, py2), Math.Min(py3, py4)));
+            maxX = Math.Max(maxX, Math.Max(Math.Max(px, px2), Math.Max(px3, px4)));
+            maxY = Math.Max(maxY, Math.Max(Math.Max(py, py2), Math.Max(py3, py4)));
         }
 
         if (sentinels is not null && minY <= maxY)

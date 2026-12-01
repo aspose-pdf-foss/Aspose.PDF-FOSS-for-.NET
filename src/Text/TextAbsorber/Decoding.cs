@@ -135,7 +135,7 @@ public sealed partial class TextAbsorber
 
         if (encodingDict is not null)
         {
-            differences = ParseDifferencesEncoding(encodingDict, reader);
+            differences = GlyphIndexDifferences(fontDict, encodingDict, reader) ?? ParseDifferencesEncoding(encodingDict, reader);
             baseEncodingName = encodingDict.GetName("BaseEncoding");
         }
 
@@ -631,7 +631,7 @@ public sealed partial class TextAbsorber
         CidFontInfo? info = null;
         try
         {
-            var built = CidFontInfo.TryBuild(fontDict, reader);
+            var built = CidFontInfo.TryBuild(fontDict, reader)?.ForReadingText();
             if (built is { LegacyCodepage: not 0 }) info = built;
         }
         catch { info = null; }

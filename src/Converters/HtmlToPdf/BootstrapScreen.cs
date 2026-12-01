@@ -194,6 +194,7 @@ internal static partial class HtmlToPdfConverter
         {
             ParseBootstrapToken(bb, tok);
         }
+        if (bb.unmodelledText) bb.blocks.Clear();
         return bb.blocks;
     }
 

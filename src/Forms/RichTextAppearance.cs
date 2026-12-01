@@ -53,7 +53,7 @@ public sealed partial class RichTextBoxField
     /// face, size and colour its elements and styles give it.</summary>
     private void ApplyRichMarkup(string rv)
     {
-        var lines = ParseRichLines(rv);
+        var lines = ParseRichLines(rv, FieldRichStyle());
         if (lines.Count == 0) return;
         var plain = new StringBuilder();
         for (var i = 0; i < lines.Count; i++)
@@ -68,12 +68,12 @@ public sealed partial class RichTextBoxField
     /// <summary>Reads the markup into hard lines of styled pieces. The reader is lenient as a viewer is: tags
     /// may be unclosed or closed without an opener, attribute values may stand unquoted, and a void tag needs no
     /// slash. Whitespace that only formats the markup between tags is dropped.</summary>
-    private static List<RichLine> ParseRichLines(string markup)
+    private static List<RichLine> ParseRichLines(string markup, RichStyle start)
     {
         var lines = new List<RichLine>();
         var line = new RichLine();
         var styles = new Stack<(string Tag, RichStyle Style)>();
-        var style = new RichStyle();
+        var style = start;
         var pos = 0;
         void Break(bool always)
         {
@@ -112,6 +112,19 @@ public sealed partial class RichTextBoxField
         }
         if (line.Pieces.Count > 0 || lines.Count == 0) lines.Add(line);
         return lines;
+    }
+
+    /// <summary>The style markup that sets none is drawn in: the field's default style string (/DS) laid over the
+    /// size of its /DA, else Helvetica 12. A viewer reads the same two entries; a fixed 12 pt drew a field whose
+    /// /DS says 7 pt at nearly twice its size.</summary>
+    private RichStyle FieldRichStyle()
+    {
+        var style = new RichStyle();
+        var daSize = SafeRegex.Match(InheritedAppearanceString ?? string.Empty, @"([\d.]+)\s+Tf");
+        if (daSize.Success && double.TryParse(daSize.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var size) && size > 0)
+            style.Size = size;
+        if (Reader.Resolve(Dict.Get("DS")) is PdfString ds) ApplyRichCss(ds.ToText(), style);
+        return style;
     }
 
     private static void AddRichText(RichLine line, string text, RichStyle style)
@@ -180,6 +193,15 @@ public sealed partial class RichTextBoxField
                 case "font-style": style.Italic = value.StartsWith("italic", StringComparison.OrdinalIgnoreCase) || value.StartsWith("oblique", StringComparison.OrdinalIgnoreCase); break;
                 case "color": if (ColorOperator(value) is { } op) style.Color = op; break;
                 case "text-align": style.Align = value.ToLowerInvariant(); break;
+                case "font":
+                    // The shorthand a /DS writes: "font: Helvetica,sans-serif 7.0pt" - the size token, the family before it.
+                    var shorthand = SafeRegex.Match(value, @"([\d.]+)\s*(pt|px)\b");
+                    if (shorthand.Success && double.TryParse(shorthand.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var fontSize) && fontSize > 0)
+                    {
+                        style.Size = shorthand.Groups[2].Value == "px" ? fontSize * PxToPt : fontSize;
+                        if (value.Substring(0, shorthand.Index).Trim() is { Length: > 0 } family) style.Family = FirstFamily(family);
+                    }
+                    break;
                 case "font-size":
                     var m = SafeRegex.Match(value, @"^([\d.]+)\s*(pt|px)?");
                     if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var size) && size > 0)

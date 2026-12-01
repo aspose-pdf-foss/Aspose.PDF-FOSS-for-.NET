@@ -207,11 +207,49 @@ internal static partial class PdfAValidator
                         CheckFontDescriptor(document, descendant, baseFont, isPdfA1, page.Number, issues, violations);
                     }
                 }
+                if (isPdfA1) CheckCompositeCMap(document, font, baseFont, page.Number, issues, violations);
                 continue;
             }
 
             CheckFontDescriptor(document, font, baseFont, isPdfA1, page.Number, issues, violations);
         }
+    }
+
+    /// <summary>
+    /// ISO 19005-1 clause 6.3.3.3: every CMap a composite font is declared with is embedded,
+    /// Identity-H and Identity-V apart - a predefined name alone is not enough in part 1 - and
+    /// an embedded CMap states the same writing mode in its stream dictionary as in its CMap
+    /// file (a dictionary that states none says 0).
+    /// </summary>
+    private static void CheckCompositeCMap(Document document, PdfDictionary font, string baseFont,
+        int pageNumber, List<string> issues, List<PdfAViolation> violations)
+    {
+        void Report(string message)
+        {
+            issues.Add(message);
+            violations.Add(new PdfAViolation
+            {
+                Rule = "FontCMapEmbedding",
+                Clause = "6.3.3.3",
+                Description = message,
+                PageNumber = pageNumber,
+            });
+        }
+
+        if (font.GetName("Encoding") is { } name)
+        {
+            if (name is not ("Identity-H" or "Identity-V"))
+                Report($"CMap '{name}' of font '{baseFont}' is not embedded");
+            return;
+        }
+        if (document.Reader.Resolve(font.Get("Encoding")) is not PdfStream cmap) return;
+        string program;
+        try { program = System.Text.Encoding.ASCII.GetString(document.Reader.DecodeStream(cmap)); }
+        catch { return; }
+        var inFile = System.Text.RegularExpressions.Regex.Match(program, @"/WMode\s+(\d+)\s+def");
+        var fileMode = inFile.Success ? long.Parse(inFile.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+        if (fileMode != cmap.Dict.GetInt("WMode", 0))
+            Report($"Inconsistent WMode entries in the embedded CMap of font '{baseFont}'");
     }
 
     private static void CheckFontDescriptor(Document document, PdfDictionary font,

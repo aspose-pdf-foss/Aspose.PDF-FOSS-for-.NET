@@ -267,7 +267,7 @@ public sealed partial class Page
     /// <summary>Write the operators held in Contents into the page's streams: written back at save
     /// they would replace a wrap or a resize. The decorations registered on the page's text stay registered: each
     /// is drawn at save through the redraws of the content since its text was read (see TransformsSince).</summary>
-    private void FlushHeldContent()
+    internal void FlushHeldContent()
     {
         _contents?.FlushToPage();
         // Operators read since (a measurement) stay held: written back at save they too would

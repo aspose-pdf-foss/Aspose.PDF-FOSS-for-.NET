@@ -252,14 +252,15 @@ public partial class Table
     {
         lock (_cellFaceTtfs)
         {
-            if (_cellFaceTtfs.TryGetValue((family, bold, italic), out var cached)) return cached;
+            var cache = Aspose.Pdf.Text.FontRepository.FaceCache(_cellFaceTtfs, family);
+            if (cache.TryGetValue((family, bold, italic), out var cached)) return cached;
             byte[]? ttf = null;
             try { ttf = Aspose.Pdf.Text.FontRepository.GetTtfData(CellFaceName(family, bold, italic)); }
             catch { /* a font that cannot be found or read leaves the fallback in place */ }
             if (ttf is null && (bold || italic))
                 try { ttf = Aspose.Pdf.Text.FontRepository.GetTtfData(family); }
                 catch { /* a font that cannot be found or read leaves the fallback in place */ }
-            _cellFaceTtfs[(family, bold, italic)] = ttf;
+            cache[(family, bold, italic)] = ttf;
             return ttf;
         }
     }
@@ -557,6 +558,45 @@ public partial class Table
             }
             cur.Append(ch);
             curW += chW;
+        }
+        if (cur.Length > 0) lines.Add(cur.ToString());
+        return lines;
+    }
+
+    /// <summary>Word-first width wrap for cell text in a CJK-capable face: lines break at spaces
+    /// (a line's trailing space stays on it but does not count toward the fit), and only a word
+    /// wider than the box on its own is cut between characters - as it lays
+    /// "abc def ghi jkl mno 一二三" in a 60 pt cell (abc def ghi / jkl mno / 一二三) and a run of
+    /// ideographs with no space in it. Every character is kept.</summary>
+    private static List<string> WrapWordsToWidth(string s, double fontSize, double availWidth, byte[] ttf)
+    {
+        var lines = new List<string>();
+        if (availWidth <= 0) { lines.Add(s); return lines; }
+        var cur = new System.Text.StringBuilder();
+        double curW = 0;
+        foreach (var token in SplitKeepingSpaces(s))
+        {
+            var word = token.TrimEnd(' ');
+            var wordW = MeasureWidthWithFont(word, fontSize, ttf);
+            var tokenW = MeasureWidthWithFont(token, fontSize, ttf);
+            if (cur.Length > 0 && curW + wordW > availWidth)
+            {
+                lines.Add(cur.ToString());
+                cur.Clear();
+                curW = 0;
+            }
+            if (cur.Length == 0 && wordW > availWidth)
+            {
+                // A word the box cannot hold is cut between characters; its last piece opens
+                // the line the next word may join.
+                var pieces = WrapCjkToWidth(token, fontSize, availWidth, ttf);
+                for (var i = 0; i < pieces.Count - 1; i++) lines.Add(pieces[i]);
+                cur.Append(pieces[^1]);
+                curW = MeasureWidthWithFont(pieces[^1], fontSize, ttf);
+                continue;
+            }
+            cur.Append(token);
+            curW += tokenW;
         }
         if (cur.Length > 0) lines.Add(cur.ToString());
         return lines;

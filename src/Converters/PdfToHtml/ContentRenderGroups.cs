@@ -99,7 +99,7 @@ public sealed partial class PdfToHtmlConverter
         p.Style = ct.groupStyle; p.DeclStyle = ct.groupDeclStyle; p.FauxBold = ct.groupFauxBold;
         p.R = ct.groupR; p.G = ct.groupG; p.B = ct.groupB; p.Transparent = ct.groupTransparent; p.Alpha = ct.groupAlpha;
         p.Ascent = ct.groupAscent; p.LineHeight = ct.groupLineHeight;
-        p.Z = ct.groupZ; p.McSeq = ct.groupMcSeq; p.TjNum = ct.groupTjNum; p.Chars = ct.groupChars;
+        p.Z = ct.groupZ; p.McSeq = ct.groupMcSeq; p.TjNum = ct.groupTjNum; p.SqueezePt = ct.groupSqueezePt; p.Chars = ct.groupChars;
         p.Seq = ct.groupSeq;
         p.LastShowText = ct.groupLastShowText;
         // The parked line owns its collections; the active slot takes fresh ones,
@@ -115,6 +115,7 @@ public sealed partial class PdfToHtmlConverter
         ct.groupActive = false;
         ct.groupLastShowText = "";
         ct.groupTjNum = 0;
+        ct.groupSqueezePt = 0;
         ct.groupChars = 0;
         ct.groupPinned = true;
         ct.groupEndX = 0;
@@ -137,7 +138,7 @@ public sealed partial class PdfToHtmlConverter
         ct.groupStyle = p.Style; ct.groupDeclStyle = p.DeclStyle; ct.groupFauxBold = p.FauxBold;
         ct.groupR = p.R; ct.groupG = p.G; ct.groupB = p.B; ct.groupTransparent = p.Transparent; ct.groupAlpha = p.Alpha;
         ct.groupAscent = p.Ascent; ct.groupLineHeight = p.LineHeight;
-        ct.groupZ = p.Z; ct.groupMcSeq = p.McSeq; ct.groupTjNum = p.TjNum; ct.groupChars = p.Chars;
+        ct.groupZ = p.Z; ct.groupMcSeq = p.McSeq; ct.groupTjNum = p.TjNum; ct.groupSqueezePt = p.SqueezePt; ct.groupChars = p.Chars;
         ct.groupSeq = p.Seq;
         ct.groupLastShowText = p.LastShowText;
         ct.groupActive = true;
@@ -156,13 +157,18 @@ public sealed partial class PdfToHtmlConverter
         // one: a word continued in a show of its own, abutting the one before, stays one word.
         var wordGapPt = WordGapShare * NominalWordSpaceEm * ct.groupFontSize;
         var prevEnd = double.NaN;
+        ct.groupGapSpaces = 0;
+        ct.groupGapPt = 0;
         foreach (var (x, seg, _, glyphEnd) in ordered)
         {
             if (seg.Length == 0) continue;
-            if (textOnly && joined.Length > 0
+            if (joined.Length > 0
                 && !char.IsWhiteSpace(joined[joined.Length - 1]) && !char.IsWhiteSpace(seg[0])
-                && (double.IsNaN(prevEnd) || x - prevEnd >= wordGapPt))
+                && (double.IsNaN(prevEnd) ? textOnly : x - prevEnd >= wordGapPt))
+            {
                 joined.Append(' ');
+                if (!double.IsNaN(prevEnd)) { ct.groupGapSpaces++; ct.groupGapPt += x - prevEnd; }
+            }
             joined.Append(seg);
             prevEnd = glyphEnd > x ? glyphEnd : double.NaN;
         }
@@ -174,10 +180,15 @@ public sealed partial class PdfToHtmlConverter
     {
         if (styleReg is null || !ct.lineOk || ct.lineGlyphs is not { Count: > 0 }) return false;
         if (ct.rules is not null) return false;   // css text-decoration path keeps legacy emission
-        if (ct.groupAngle != 0) return false;
         if (Math.Abs(ct.groupRawRise) > RiseThreshold) return false;
         var yTop = double.IsNaN(yTopRef) ? pageHeight : yTopRef;
-        var divCls = classNamer.Cls("01");
+        // A turned line is solved like a level one - its glyphs advance along its own baseline - and
+        // its div carries the rotation class; it stays out of the text-layer model, which is laid out
+        // in the page grid.
+        var turned = ct.groupAngle != 0;
+        var divCls = turned
+            ? $"{classNamer.Cls("01")} {classNamer.Cls(styleReg.Rotation(Math.Round(ct.groupAngle, 2)))}"
+            : classNamer.Cls("01");
         var zStyle = zCounter is not null && ct.groupZ > 0 ? $"z-index:{ct.groupZ};" : "";
         // A Type3 face is a set of content-stream procedures, not a program a
         // browser can be handed, so text transcribed from it is a best-effort
@@ -194,7 +205,7 @@ public sealed partial class PdfToHtmlConverter
             ct.groupIsType3 ? null : (x0, x1) => FindLinkTarget(linkTargets, x0, x1, ct.groupY, ownSurface: zCounter is null),
             popup,
             pageTurnedOver ? pageWidth / 12.0 : 0, pageTurnedOver ? pageHeight / 12.0 : 0,
-            emGrid: emCompensation, perGlyph: ct.perGlyphDivs, model: ct.model, seq: ct.groupSeq,
+            emGrid: emCompensation, perGlyph: ct.perGlyphDivs, model: turned ? null : ct.model, seq: ct.groupSeq,
             isMintedStandIn: ct.IsMintedStandIn);
         return solved;
     }
@@ -253,6 +264,7 @@ public sealed partial class PdfToHtmlConverter
         fg.ct.groupSegs.Clear();
         fg.ct.groupActive = false;
         fg.ct.groupTjNum = 0;
+        fg.ct.groupSqueezePt = 0;
         fg.ct.groupChars = 0;
         fg.ct.groupPinned = true;
         fg.ct.groupEndX = 0;

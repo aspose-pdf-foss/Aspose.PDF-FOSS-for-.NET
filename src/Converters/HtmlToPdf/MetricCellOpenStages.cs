@@ -55,6 +55,7 @@ internal static partial class HtmlToPdfConverter
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var hpx))
         {
+            cell.HeightAttrPt = hpx * PxPt;
             // (a row-spanning UA cell's height is its own: it spans its rows, banding none alone -
             // measured on the work permit: a height=50 rowspan=2 cell shares 42.75 over two rows)
             if (mt.stdSerif && cell.RowSpan > 1) cell.HeightPt = Math.Max(cell.HeightPt, hpx * PxPt);

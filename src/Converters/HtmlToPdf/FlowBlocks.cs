@@ -22,11 +22,15 @@ internal static partial class HtmlToPdfConverter
         // A UA document whose tables all stand inside ONE bordered, width-declared div: that div
         // is a frame around them (measured on the valuation report: a 645 px `border: 2px solid`
         // div draws a 1.5 pt black box round its 640 px tables, centred inside it).
+        var unmarked = fbk.frag;
         if (fbk.cv.profile.uaStdSerif) fbk.frag = MarkFramedWrapperDiv(fbk.frag);
         // …and in the chain dialect the border may come from the div's CLASS rule, with no declared
         // width: the frame then spans the content box (measured on the data grid: `.datagrid
         // { border: 1px solid #006699 }` frames 96..499 round its width:100% table).
         else if (_quirksChainSheet) fbk.frag = MarkFramedWrapperDiv(fbk.frag, fbk.cv.css);
+        // (the styled flow's wrapper its rules alone frame carries its whole box - frame, width, padding, height,
+        //  box-sizing - from them)
+        if (fbk.cv.uaNoFontDoc && ReferenceEquals(fbk.frag, unmarked)) fbk.frag = MarkFramedWrapperDiv(fbk.frag, fbk.cv.css, wholeBox: true);
         // (a UA form document grids its tables even when one wrapper table holds every control)
         if (ContainsTable(fbk.frag)
             && (fbk.cv.profile.formDialectTables || !fbk.htmlHasFormInput || fbk.perTableFormGate || fbk.cv.profile.escapedAttrDoc
@@ -40,14 +44,23 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>The fragment with its framed wrapper div renamed to the frame marker tag, when one
     /// bordered, width-declared div opens before the first table and closes after the last.</summary>
-    private static string MarkFramedWrapperDiv(string frag, IReadOnlyDictionary<string, Dictionary<string, string>>? css = null)
+    private static string MarkFramedWrapperDiv(string frag, IReadOnlyDictionary<string, Dictionary<string, string>>? css = null,
+        bool wholeBox = false)
     {
         if (FindFramedWrapperDiv(frag, css) is not var (open, closeAt)) return frag;
         var closeLen = SafeRegex.Match(frag[closeAt..], @"</div\b[^>]*>", RegexOptions.IgnoreCase).Length;
         var openTag = open.Value;
+        // (the styled flow's wrapper carries its rules' whole box on the marker's own style)
+        if (wholeBox && css is not null)
+        {
+            var box = WrapperDivDeclarations(openTag, css).Replace("\"", "'");
+            openTag = SafeRegex.IsMatch(openTag, @"\bstyle\s*=", RegexOptions.IgnoreCase)
+                ? SafeRegex.Replace(openTag, @"\bstyle\s*=\s*([""']).*?\1", "style=\"" + box + "\"", RegexOptions.IgnoreCase)
+                : openTag[..^1] + " style=\"" + box + "\">";
+        }
         // a class-bordered div carries its rule's border on the marker's own style, where the
         // block parser reads the frame from
-        if (css is not null && ClassBorderDecl(openTag, css) is { } clsBorder
+        else if (css is not null && ClassBorderDecl(openTag, css) is { } clsBorder
             && !SafeRegex.IsMatch(DivStyleOf(openTag), @"(?<![-\w])border\s*:", RegexOptions.IgnoreCase))
         {
             var st = DivStyleOf(openTag);

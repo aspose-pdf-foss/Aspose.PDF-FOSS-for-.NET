@@ -81,6 +81,7 @@ public sealed partial class Document
     /// <summary>A table child: measured and placed at the box's column, spilling to the next column or page as its slices demand.</summary>
     private bool LayoutDissolvedTable(Table innerTable, FlowLayout flow, List<(byte[] content, double width, double height)> overflowPages, double marginLeft, double marginBottom)
     {
+        if (flow.InColumns) return LayoutColumnTable(innerTable, flow);
         // The box dissolves into the page flow, so its table
         // anchors at the page's left content margin (a
         // margin-less box still honours the page margins) and its
@@ -134,9 +135,52 @@ public sealed partial class Document
         return false;
     }
 
-    /// <summary>An HTML fragment child laid out through the flow at the box's width.</summary>
-    private static bool LayoutDissolvedHtml(HtmlFragment innerHtml, FlowLayout flow)
+    /// <summary>A table child of a box laid out in columns: fitted to the column the flow stands
+    /// in and continued down the columns after it - and the columns of the next page - as
+    /// its slices demand, the text after it following under its last row. Every slice after
+    /// the first is built from the top the columns start at and moved to the column it
+    /// lands in.</summary>
+    private static bool LayoutColumnTable(Table innerTable, FlowLayout flow)
     {
+        var left = flow.ColumnLeft;
+        var bandTop = flow.ColumnBandTop;
+        innerTable.FlowLeftOffset = left;
+        innerTable.UsableWidthOverride = flow.CurWidth;
+        innerTable.FitUndeclaredColumnsToBand = true;
+        var page = flow.CurrentPage;
+        var slices = innerTable.BuildMultiPage(page, flow.CurrentY, flow.BottomMargin, page.LayoutFrameHeight - bandTop);
+        flow.InjectContentAtCursor(slices[0]);
+        if (innerTable.LastGraphDraws.Count > 0)
+            foreach (var graph in innerTable.LastGraphDraws[0]) flow.InjectContentAtCursor(graph);
+        if (!flow.HasOverflowed && innerTable.LastImageDraws.Count > 0)
+            foreach (var (data, rect) in innerTable.LastImageDraws[0]) flow.CurrentPage.AddLayoutImage(data, rect);
+        if (slices.Count == 1)
+        {
+            flow.AdvanceY(innerTable.LastRenderedHeight);
+            return false;
+        }
+        double dx = 0, dy = 0;
+        for (var i = 1; i < slices.Count; i++)
+        {
+            flow.ForceNextColumn();
+            dx = flow.ColumnLeft - left;
+            dy = flow.ColumnBandTop - bandTop;
+            var moved = new Content.ContentStreamBuilder();
+            moved.SaveState().SetMatrix(1, 0, 0, 1, dx, dy);
+            flow.InjectContentAtCursor(moved.Build());
+            flow.InjectContentAtCursor(slices[i]);
+            flow.InjectContentAtCursor(new Content.ContentStreamBuilder().RestoreState().Build());
+        }
+        flow.MoveCursorTo(innerTable.LastPageEndY + dy);
+        return false;
+    }
+
+    /// <summary>An HTML fragment child laid out through the flow at the box's width.</summary>
+    private bool LayoutDissolvedHtml(HtmlFragment innerHtml, FlowLayout flow)
+    {
+        // A fragment the page flow can set - styled text, paragraphs, headings, lists - sets in the
+        // box as it sets in the page body, in the face, size and colour its text state gives it.
+        if (TryLayoutUaFlowFragmentOn(innerHtml, flow)) return true;
         // A dissolved box renders its HTML as blocks, not as one
         // tag-stripped run: each block is its own paragraph, drawn in
         // the browser default serif face at the browser default block
@@ -219,7 +263,7 @@ public sealed partial class Document
             var tIdx = tocEntries.FindIndex(e => ReferenceEquals(e.h, innerHeading));
             if (tIdx >= 0)
             {
-                var yA = RenderTocEntry(pl, innerHeading, tocEntries[tIdx].pageIdx, flow.CurrentY);
+                var yA = RenderTocEntry(pl, innerHeading, tocEntries[tIdx].pageIdx, flow.CurrentY, authored: true);
                 flow.AdvanceY(flow.CurrentY - yA);
             }
             return true;

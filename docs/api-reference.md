@@ -316,7 +316,8 @@ The import load options (`MdLoadOptions`, `SvgLoadOptions`, `TxtLoadOptions`, `P
 PostScript and Encapsulated PostScript are read by interpreting the program and recording what
 it paints. `PsLoadOptions.FontsFolders` names the folders searched for the font programs the
 source asks for: a face among the standard fourteen is referenced by name, any other face is
-outlined from the program found there, and a face that cannot be found paints no text.
+outlined from the program found there, and a face that cannot be found paints no text. A
+TrueType (Type 42) or CID-keyed TrueType font the job downloads itself draws from its own program.
 Tiling patterns paint (a cell drawn with paths stays vector), composite fonts draw through
 their descendant fonts (escape and 8/8 mapping), and sampled images are drawn from the
 program's own data. Smooth shadings painted with `shfill` are not drawn, and the
@@ -555,7 +556,7 @@ is declared in the top-level `Aspose.Pdf` namespace, listed here as a group.
 | Class                       | Description                                                  |
 |-----------------------------|--------------------------------------------------------------|
 | `ContentStreamBuilder`      | Build PDF content streams                                    |
-| `ExtGState`                 | Graphics-state parameter dictionary                          |
+| `ExtGState`                 | Graphics-state parameter dictionary; `SetsSoftMask` tells whether it sets a soft mask, clears it, or states neither |
 | `GraphicsState`             | Live graphics-state snapshot                                 |
 | `PathExtractor` / `PathSegment` / `ExtractedPath` | Vector-path extraction                |
 | `PathCommand`               | One path-construction command with its coordinates           |

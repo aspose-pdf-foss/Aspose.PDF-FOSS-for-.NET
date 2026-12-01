@@ -33,6 +33,16 @@ public class ExtGStateTests
         Assert.Equal(0.5, capturedFillAlpha);
     }
 
+    [Theory]
+    [InlineData("<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 5 0 R >> >>", true)]
+    [InlineData("<< /Type /ExtGState /SMask /None >>", false)]
+    [InlineData("<< /Type /ExtGState /ca 0.5 >>", null)]
+    public void FromPage_SaysWhetherAStateSetsOrClearsTheSoftMask(string state, bool? sets)
+    {
+        using var doc = Document.Open(BuildPdfWithExtGState("GS1", state));
+        Assert.Equal(sets, ExtGState.FromPage(doc.Pages[1])["GS1"].SetsSoftMask);
+    }
+
     [Fact]
     public void Parse_GsOperator_AppliesStrokeOpacity()
     {
@@ -145,10 +155,9 @@ public class ExtGStateTests
         var device = new Aspose.Pdf.Devices.SvgDevice();
         var svg = device.Process(page);
 
-        // Text runs carry their presentation in a style attribute: the alpha rides in the fill colour once,
-        // with no companion opacity applying it a second time.
-        Assert.Contains("fill:#00000080", svg);
-        Assert.DoesNotContain("fill-opacity", svg);
+        // Text runs carry their presentation in a style attribute: an SVG 1.1 colour, the alpha beside it.
+        Assert.Contains("fill:#000000;fill-opacity:0.5;", svg);
+        Assert.DoesNotMatch("#[0-9A-Fa-f]{8}", svg);
     }
 
     [Fact]

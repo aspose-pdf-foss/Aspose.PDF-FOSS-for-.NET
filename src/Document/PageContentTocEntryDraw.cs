@@ -37,30 +37,18 @@ public sealed partial class Document
         // CJK entry text (Japanese outline titles and the like) has no
         // glyphs in the Standard-14 set — embed a script-matched CJK
         // face and show the run as CID hex.
-        if (s.Length > 0 && ContainsCjkText(s))
-        {
+        if (te.entryFace.Program is null && s.Length > 0 && ContainsCjkText(s))
             pl.tocCjkTtf ??= Text.CjkFallbackFont.ResolveEmbeddableBytes(s);
-            if (pl.tocCjkTtf is { Length: > 0 })
-            {
-                var cjkDict = Table.ResolvePageFontDict(pl.page);
-                var (cjkRes, cjkHex) = Text.Type0FontEmbedder.Embed(
-                    cjkDict, pl.tocCjkTtf, "CJK", s.Replace('\t', ' '),
-                    stripSpacesInBaseFont: true);
-                te.b.BeginText().SetFont(cjkRes, te.entrySize).SetFillColor(0, 0, 0)
-                    .SetTextMatrix(1, 0, 0, 1, x, y).ShowTextHex(cjkHex).EndText();
-                return;
-            }
-        }
-        te.b.BeginText().SetFont(te.entryFontRes, te.entrySize).SetFillColor(0, 0, 0)
-            .SetTextMatrix(1, 0, 0, 1, x, y).ShowText(s).EndText();
+        var cjk = te.entryFace.Program is null && s.Length > 0 && ContainsCjkText(s) ? pl.tocCjkTtf : null;
+        ShowTocRun(te.b, pl.page, te.entryFace, te.entryFontRes, te.entrySize, x, y, s, cjkTtf: cjk);
     }
 
     /// <summary>Emit the entry: its lines and prefix as positioned text shows, the deferred leader and page number, the link rectangle and the pending slot.</summary>
     private static void EmitTocEntry(TocEntryState te, PageLayoutState pl, Heading h, int destIdx)
     {
         te.b = new Content.ContentStreamBuilder();
-        te.entryFontRes = te.entryFace == "Helvetica"
-            ? pl.fontName! : Table.RegisterFont(pl.page, te.entryFace);
+        te.entryFontRes = te.entryFace.Std14 == "Helvetica"
+            ? pl.fontName! : Table.RegisterFont(pl.page, te.entryFace.Std14);
         // Every entry opens with an EMPTY text show at the
         // line start (extraction reports an empty fragment before each
         // entry's text), keeping fragment counts and order stable.
@@ -87,7 +75,7 @@ public sealed partial class Document
         }
 
         te.lastY = te.entryY - (te.wrapped.Count - 1) * te.lineH;
-        te.lastLineW = MeasureEntry(te.wrapped[^1].text, te.entrySize, te.entryFace);
+        te.lastLineW = te.entryFace.Measure(te.wrapped[^1].text, te.entrySize);
 
         te.linkTop = te.entryY - te.descFrac * te.entrySize + te.lineH;
         te.linkRect = new Rectangle(te.indent, te.linkTop - te.wrapped.Count * te.lineH,
@@ -104,8 +92,7 @@ public sealed partial class Document
             te.fmtState?.Underline == true,
             te.prefix, te.wrapped[0].x,
             h.DestinationPage, destIdx, te.linkRect, h,
-            te.deferFinal ? te.wrapped[^1].text : string.Empty, te.wrapped[^1].x,
-            te.entryAdvance));
+            te.deferFinal ? te.wrapped[^1].text : string.Empty, te.wrapped[^1].x));
 
         // The next entry (or paragraph) continues from this entry's last
         // line-box BOTTOM (baseline minus descent) — the next entry then
@@ -129,13 +116,7 @@ public sealed partial class Document
                 var gh = pl.tocEntries[gi].h;
                 var gLevel = gh.Level > 0 ? gh.Level : 1;
                 if (gLevel != te.level) break;
-                var gText = gh.Text;
-                if (string.IsNullOrEmpty(gText) && gh.Segments.Count > 0)
-                {
-                    var gsb = new System.Text.StringBuilder();
-                    foreach (Text.TextSegment ghs in gh.Segments) gsb.Append(ghs.Text);
-                    gText = gsb.ToString();
-                }
+                var gText = HeadingChainText(gh);
                 var gLines = 0;
                 foreach (var gl in (gText ?? string.Empty)
                              .Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
@@ -185,13 +166,26 @@ public sealed partial class Document
             }
             te.colLeft = pl.tocColLefts[pl.tocCol];
             te.colWidth = pl.tocColWidths[pl.tocCol];
-            te.indent = te.colLeft + (te.fmt?.Margin?.Left ?? 0);
+            te.indent = te.colLeft + EntryIndent(te, h);
             te.rightStop = te.colLeft + te.colWidth - (te.fmt?.Margin?.Right ?? 0);
             te.pageNumX = te.rightStop - te.pageNumWidth;
             te.wrapped = WrapEntryLines(te);
         }
 
     }
+
+    /// <summary>A heading's text as its segments spell it, one after another.</summary>
+    private static string HeadingChainText(Heading h)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (Text.TextSegment segment in h.Segments) text.Append(segment.Text);
+        return text.ToString();
+    }
+
+    /// <summary>How far an entry stands in from its column: the level format's left margin,
+    /// else the heading's own (a level-2 heading with Margin.Left 24 and no format starts 24 pt
+    /// in, where it used to start at the column's edge).</summary>
+    private static double EntryIndent(TocEntryState te, Heading h) => te.fmt?.Margin?.Left ?? h.Margin?.Left ?? 0;
 
     /// <summary>The entry's prefix, heading text, per-glyph advance from the heading's own face, page number, indent and wrapped lines.</summary>
     private static void ResolveTocEntryText(TocEntryState te, PageLayoutState pl, Heading h, int destIdx)
@@ -215,66 +209,49 @@ public sealed partial class Document
                 parts.Add(Heading.FormatNumber(h.Style, pl.tocCounters[k]));
             if (parts.Count > 0) te.prefix = string.Join(".", parts) + "  ";
         }
-        te.headingText = h.Text;
-        if (string.IsNullOrEmpty(te.headingText) && h.Segments.Count > 0)
-        {
-            var segText = new System.Text.StringBuilder();
-            foreach (Text.TextSegment hseg in h.Segments) segText.Append(hseg.Text);
-            te.headingText = segText.ToString();
-        }
+        // The entry reads the whole segment chain: Heading.Text is the first segment alone, and a
+        // heading of a bold label plus a plain run listed only its label.
+        te.headingText = HeadingChainText(h);
         te.entryBody = te.headingText ?? string.Empty;
-        te.entryAdvance = null;
-        te.segFont0 = null;
-#pragma warning disable S1751 // takes the first segment
-        foreach (Text.TextSegment hseg0 in h.Segments) { te.segFont0 = hseg0.TextState.Font; break; }
-#pragma warning restore S1751
-        if (te.segFont0?.SourceFontData?.TtfData is { Length: > 0 } segTtf)
-        {
-            try
-            {
-                var segParser = new Text.GlyphOutlineParser(segTtf);
-                if (segParser.CMap.Count > 0)
-                {
-                    double upm = segParser.UnitsPerEm;
-                    var sizeForMeasure = te.entrySize;
-                    te.entryAdvance = s =>
-                    {
-                        double units = 0;
-                        var ci = 0;
-                        while (ci < s.Length)
-                        {
-                            int cp = s[ci];
-                            if (char.IsHighSurrogate(s[ci]) && ci + 1 < s.Length
-                                && char.IsLowSurrogate(s[ci + 1]))
-                            { cp = char.ConvertToUtf32(s[ci], s[ci + 1]); ci++; }
-                            units += segParser.CMap.TryGetValue(cp, out var gid) && gid > 0
-                                ? segParser.GetAdvanceWidth(gid)
-                                : upm / 2.0;
-                            ci++;
-                        }
-                        return units / upm * sizeForMeasure;
-                    };
-                }
-            }
-            catch { /* unparsable program: Standard-14 measure */ }
-        }
         te.pageNumStr = destIdx > 0
             ? destIdx.ToString(System.Globalization.CultureInfo.InvariantCulture)
             : string.Empty;
-        te.pageNumWidth = MeasureEntry(te.pageNumStr, te.entrySize, te.entryFace);
+        te.pageNumWidth = te.entryFace.Measure(te.pageNumStr, te.entrySize);
 
         te.colLeft = pl.tocColLefts[pl.tocCol];
         te.colWidth = pl.tocColWidths[pl.tocCol];
-        te.indent = te.colLeft + (te.fmt?.Margin?.Left ?? 0);
+        te.indent = te.colLeft + EntryIndent(te, h);
         te.rightStop = te.colLeft + te.colWidth - (te.fmt?.Margin?.Right ?? 0);
         te.pageNumX = te.rightStop - te.pageNumWidth;
 
-        te.prefixWidth = MeasureEntry(te.prefix, te.entrySize, te.entryFace);
+        te.prefixWidth = te.entryFace.Measure(te.prefix, te.entrySize);
 
         te.wrapped = WrapEntryLines(te);
 
         te.entryMarginBottom = (te.fmt?.Margin?.Bottom ?? h.Margin?.Bottom ?? 0);
         te.forceTocGroupBreak = false;
+    }
+
+    /// <summary>The entry's face and colour, each from the first that names one: the level
+    /// format, then - for a heading authored on the TOC page - the heading's own text state and
+    /// its first segment's. With no font named the entry is set in the Helvetica variant of the
+    /// level format's style. It used to be that Helvetica in black whatever the heading asked for
+    /// (a red Courier level format, a green Times segment, a blue Times heading).</summary>
+    private static TocEntryFace ResolveTocEntryFace(TocEntryState te, Heading h)
+    {
+        Text.TextState? seg0 = null;
+#pragma warning disable S1751 // takes the first segment
+        foreach (Text.TextSegment s in h.Segments) { seg0 = s.TextState; break; }
+#pragma warning restore S1751
+        var own = te.authored;
+        var fill = te.fmtState?.ExplicitForegroundColor
+            ?? (own ? h.TextState.ExplicitForegroundColor ?? seg0?.ExplicitForegroundColor : null)
+            ?? Color.Black;
+        var font = te.fmtState?.ExplicitFont ?? (own ? h.TextState.ExplicitFont ?? seg0?.ExplicitFont : null);
+        if (font is not null && TocEntryFace.Of(font, fill) is { } face) return face;
+        var style = te.fmtState is null ? 0
+            : (te.fmtState.IsBold ? Text.FontStyles.Bold : 0) | (te.fmtState.IsItalic ? Text.FontStyles.Italic : 0);
+        return TocEntryFace.Standard(EntryFace(style), fill);
     }
 
     /// <summary>The entry's format row, face, size, leader, indent, line pitch and the first baseline below the top margin.</summary>
@@ -295,13 +272,12 @@ public sealed partial class Document
             if (te.segSpacing == 0) te.segSpacing = textState.LineSpacing;
             if (te.segSize is not null && te.segSpacing != 0) break;
         }
+        // A heading authored on the TOC page sizes its entry by its own text state after its
+        // segments (a 12 pt heading lists at 12, where it listed at the 10 pt default).
         te.entrySize = te.fmtState is { FontSizeTouched: true } fts
             ? (double)fts.FontSize
-            : te.segSize ?? DefaultTocEntrySize;
-        if (te.fmtState is null) te.entryFace = "Helvetica";
-        else
-            te.entryFace = EntryFace((te.fmtState.IsBold ? Text.FontStyles.Bold : 0)
-                | (te.fmtState.IsItalic ? Text.FontStyles.Italic : 0));
+            : te.segSize ?? (te.authored ? h.TextState.ExplicitFontSize : null) ?? DefaultTocEntrySize;
+        te.entryFace = ResolveTocEntryFace(te, h);
         te.entryLeader = te.fmt?.LineDash
             ?? pl.page.TocInfo?.LineDash ?? Text.TabLeaderType.Dot;
         te.subIndent = (double)(te.fmt?.SubsequentLinesIndent ?? 0);

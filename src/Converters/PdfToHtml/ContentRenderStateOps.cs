@@ -223,6 +223,36 @@ public sealed partial class PdfToHtmlConverter
             }
         }
         ct.ocDepth.Push(opened);
+        // A layer's graphics are its own: collected apart while the layer is open and written inside its div
+        // when it closes, as the text drawn in the layer is - where every path went to the one page-wide SVG
+        // outside the layers, and the layer divs held text only.
+        if (opened > 0)
+        {
+            var captures = !ct.textOnly && ct.externalSvgPaths is not null && ct.imageSink is not null;
+            ct.layerSvgs.Push(captures ? ct.svgPaths : null);
+            if (captures) ct.svgPaths = new StringBuilder();
+        }
+    }
+
+    /// <summary>The graphics a closing layer collected, written inside its div as the layer's own SVG: a sidecar
+    /// file the div refers to, or the markup itself in a self-contained save. The lower left of the page box is
+    /// the origin the paths are in.</summary>
+    private static void EmitLayerSvg(ContentRenderState ct, StringBuilder layerSvg)
+    {
+        if (layerSvg.Length == 0 || ct.imageSink is null) return;
+        var originY = double.IsNaN(ct.yTopRef) ? 0 : ct.yTopRef - Math.Floor(ct.pageHeight);
+        var svgDoc = BuildSvgDocument(layerSvg.ToString(), ct.pageWidth, ct.pageHeight, ++ct.imageSink.SvgBodyCounter,
+            ct.authoredPathShape, ct.authoredPathShape ? ct.classNamer.Cls("04") : null, ct.pageLLX, originY,
+            frameWidthPt: Math.Floor(ct.pageWidth), frameHeightPt: Math.Floor(ct.pageHeight));
+        if (ct.authoredPathShape)
+        {
+            ct.sb.Append($"<div style=\"position:relative;\">{svgDoc}</div>");
+            return;
+        }
+        var url = ct.imageSink.AddSvgSidecar(Encoding.UTF8.GetBytes(svgDoc));
+        ct.sb.Append($"<div style=\"position:relative;\"><object data=\"{url}\" type=\"image/svg+xml\" class=\"{ct.classNamer.Cls("04")}\" " +
+            $"style=\"position:absolute; width:{EmG7(Math.Floor(ct.pageWidth) / 12.0)}; height:{Em4T(Math.Floor(ct.pageHeight) / 12.0)}em;\">" +
+            $"<embed src=\"{url}\" type=\"image/svg+xml\" /></object></div>");
     }
 
     /// <summary>One arm of the enclosing token loop, verbatim; an
@@ -233,6 +263,11 @@ public sealed partial class PdfToHtmlConverter
         if (ct.ocDepth.Count > 0 && ct.ocDepth.Pop() is var closing and > 0)
         {
             FlushParkedLines(ct, ct.styleReg, ct.sb, ct.pageHeight, ct.pageWidth, ct.textOnly, ct.classNamer, ct.linkTargets, ct.rotReg, ct.pageLLX, ct.yTopRef, ct.zCounter, ct.pageTurnedOver, ct.emCompensation);
+            if (ct.layerSvgs.Count > 0 && ct.layerSvgs.Pop() is { } pageSvg)
+            {
+                EmitLayerSvg(ct, ct.svgPaths);
+                ct.svgPaths = pageSvg;
+            }
             for (var c = 0; c < closing; c++) ct.sb.Append("</div>");
         }
     }
@@ -375,14 +410,26 @@ public sealed partial class PdfToHtmlConverter
             ? TryBuildTintMap(ct.resources, scs.Value, ct.reader) : null;
     }
 
+    /// <summary>The operands as colour components, or null when one is not a number (a pattern's name).</summary>
+    private static double[]? NumericOperands(List<PdfObject> operands)
+    {
+        if (operands.Count == 0) return null;
+        var nums = new double[operands.Count];
+        for (var i = 0; i < operands.Count; i++)
+        {
+            if (operands[i] is not (PdfInteger or PdfReal)) return null;
+            nums[i] = Num(operands[i]);
+        }
+        return nums;
+    }
+
     /// <summary>One arm of the enclosing token loop, verbatim; an
     /// arm-level continue/break became a return.</summary>
     private static void SetFillColorOp(ContentRenderState ct)
     {
-        if (ct.fillTintMap is not null && ct.operands.Count == 1
-            && ct.operands[0] is PdfInteger or PdfReal)
+        if (ct.fillTintMap is not null && NumericOperands(ct.operands) is { } fillComponents)
         {
-            var (tr, tg, tb) = ct.fillTintMap(Num(ct.operands[0]));
+            var (tr, tg, tb) = ct.fillTintMap(fillComponents);
             ct.r = tr; ct.g = tg; ct.b = tb;
             ct.pathState.FillR = tr; ct.pathState.FillG = tg; ct.pathState.FillB = tb;
         }
@@ -397,10 +444,9 @@ public sealed partial class PdfToHtmlConverter
     /// arm-level continue/break became a return.</summary>
     private static void SetStrokeColorOp(ContentRenderState ct)
     {
-        if (ct.strokeTintMap is not null && ct.operands.Count == 1
-            && ct.operands[0] is PdfInteger or PdfReal)
+        if (ct.strokeTintMap is not null && NumericOperands(ct.operands) is { } strokeComponents)
         {
-            var (tr, tg, tb) = ct.strokeTintMap(Num(ct.operands[0]));
+            var (tr, tg, tb) = ct.strokeTintMap(strokeComponents);
             ct.pathState.StrokeR = tr; ct.pathState.StrokeG = tg; ct.pathState.StrokeB = tb;
         }
         else if (TryColorComponents(ct.operands) is (var sr, var sg, var sbb))

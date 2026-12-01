@@ -45,6 +45,7 @@ internal static partial class HtmlToPdfConverter
         // order-ticket th { font-size: 80%; text-align: left }).
         if (mt.stdSerif && mt.css.TryGetValue(tag, out var cellTagRule))
             ApplyCellClassBag(mt.mps, mt.stdSerif, mt.mps.cell, cellTagRule);
+        if (mt.stdSerif) ApplyScopedCellRules(mt, mt.mps.cell, tag, tok);
         // …and the element rule's line-height paces the cell's line box: a length as it stands, a
         // percent, number or em of the cell's size (MEASURED, the evaluation form: `TD { font-size:
         // .75em; line-height: 150% }` rows pitch 13.5 = 1.5 x 9, its blank <br> rows included)
@@ -107,6 +108,71 @@ internal static partial class HtmlToPdfConverter
             ApplyMetricCellAttributes(mt, mt.mps.cell, ca);
         }
         ApplyMetricCellCascadeBorders(mt, mt.mps.cell, tag, tok.Attributes);
+        // (a collapsed grid's row rule is drawn on the row's cells: `table tbody tr { border-bottom: 1pt solid }`)
+        if (mt.mps.rowRuleBottomW > 0 && mt.mps.cell.BorderBottomW <= 0)
+        {
+            mt.mps.cell.BorderBottomW = mt.mps.rowRuleBottomW;
+            if (mt.mps.rowRuleBottomCol is { } ruleCol) mt.mps.cell.BorderBottomCol = ruleCol;
+        }
+    }
+
+    /// <summary>A styled-flow cell takes the face of the sheet rule that reaches it, in whatever spelling the flat rules
+    /// cannot key, and the cell rules scoped under a class or an id of its table, of a table that one is nested in, or
+    /// of a block the table stands in - the plain rule and the ones that address the cell by its place in the row.</summary>
+    private static void ApplyScopedCellRules(MetricTableState mt, MetricCell cell, string tag, Token tok)
+    {
+        if (SheetFaceReachingCell(mt, tag, tok) is { } reachingFace) cell.Face = reachingFace;
+        // (a grid that already draws its class's cell rule as its own ruled grid keeps that drawing - its
+        //  percent width is still the column's share: Chrome, `table.sig td { width: 50% }` halves the grid)
+        if (mt.mps.collapsedGrid || mt.mps.bordered || mt.collapseBoxW > 0)
+        {
+            if (mt.mps.collapsedGrid)
+                foreach (var scope in mt.mps.tableClassNames)
+                    if ((ScopedRule(mt.css, scope, tag) ?? (!scope.StartsWith('#') && mt.css.TryGetValue("table." + scope + " " + tag, out var tagScoped) ? tagScoped : null)) is { } gridRule
+                        && gridRule.TryGetValue("width", out var gridWidth)
+                        && SafeRegex.Match(gridWidth, @"^\s*([\d.]+)\s*%\s*$") is { Success: true } gridShare)
+                        cell.WidthPct = DtpNum(gridShare.Groups[1].Value);
+            return;
+        }
+        foreach (var scope in mt.mps.hostTableClassNames.Concat(mt.mps.tableClassNames))
+        {
+            // (the rules that address the cell by its place under the scope, their percent width the column's share)
+            foreach (var placeRule in ScopedCellPlaceRules(mt.css, scope, tag, mt.mps.row!.Count + 1))
+            {
+                ApplyCellClassBag(mt.mps, mt.stdSerif, cell, placeRule);
+                if (placeRule.TryGetValue("width", out var placeWidth) && SafeRegex.Match(placeWidth, @"^\s*([\d.]+)\s*%\s*$") is { Success: true } share)
+                    cell.WidthPct = DtpNum(share.Groups[1].Value);
+            }
+            if (ScopedRule(mt.css, scope, tag) is { } scopedRule)
+                // (its borders stay with the grid's own ruled drawing - except in a collapsed sheet grid, whose
+                // cells each draw the sides their rule states)
+                ApplyCellClassBag(mt.mps, mt.stdSerif, cell, scopedRule.Where(d => mt.mps.sheetSpacingZero || !d.Key.StartsWith("border", StringComparison.OrdinalIgnoreCase))
+                    .ToDictionary(d => d.Key, d => d.Value, StringComparer.OrdinalIgnoreCase));
+        }
+    }
+
+    /// <summary>The installed face of the last sheet rule whose subject is this cell - its tag, its classes, its id -
+    /// or one of the scopes the table stands in (a wrapper's class, a host table's), or every element (`*`); the body's
+    /// own rule is the body face and names none. Null where no such rule names an installed face.</summary>
+    private static string? SheetFaceReachingCell(MetricTableState mt, string tag, Token tok)
+    {
+        if (mt.css is not Dictionary<string, Dictionary<string, string>> sheet || !KeptRulesTable.TryGetValue(sheet, out var kept)
+            || kept.FamilyDecls.Count == 0) return null;
+        var cell = ChainTokElem(tag, tok.Attributes);
+        var scopes = new List<CssElem>();
+        // (...the blocks open round a nested grid inside its host cell among them)
+        foreach (var scope in mt.mps.hostTableClassNames.Concat(mt.mps.tableClassNames).Concat(mt.mps.hostBlockClasses ?? Array.Empty<string>()))
+            scopes.Add(scope.StartsWith('#') ? new CssElem { Tag = "div", Id = scope[1..] } : new CssElem { Tag = "div", Classes = new[] { scope } });
+        string? face = null;
+        foreach (var rule in kept.Families)
+        {
+            if (rule.Selector.Equals("body", StringComparison.OrdinalIgnoreCase)) continue;
+            // (a scope reaches the cell by inheritance: only a rule that asks for no tag, or for the scope's own class or id alone)
+            var reaches = rule.Subject is not { } subject || ChainSegMatches(subject, cell)
+                || (subject.Tag is null && scopes.Exists(s => ChainSegMatches(subject, s)));
+            if (reaches && FirstInstalledFamily(rule.Family) is { } installed && WinMetricsFor(installed) is not null) face = installed;
+        }
+        return face;
     }
 
     /// <summary>The sheet's descendant-chain rules that end in the cell's tag and run only through the

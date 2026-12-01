@@ -21,13 +21,8 @@ public sealed partial class SvgDevice
         m1[4] * m2[1] + m1[5] * m2[3] + m2[5],
     };
 
-    /// <summary>A text colour as #RRGGBBAA: a text run states its alpha in its fill colour alone, opaque
-    /// included (#000000FF), and carries no companion opacity that would apply the alpha twice.</summary>
-    private static string FormatHex(double r, double g, double b, double a = 1.0) =>
-        $"{FormatOpaqueHex(r, g, b)}{ClampByte(a):X2}";
-
-    /// <summary>A path colour as #RRGGBB, the colour syntax SVG 1.1 knows: a path states its alpha in its
-    /// fill-opacity or stroke-opacity attribute.</summary>
+    /// <summary>A colour as #RRGGBB, the colour syntax SVG 1.1 knows: a path or a text run states its alpha
+    /// in its fill-opacity or stroke-opacity.</summary>
     private static string FormatOpaqueHex(double r, double g, double b) =>
         $"#{ClampByte(r):X2}{ClampByte(g):X2}{ClampByte(b):X2}";
 
@@ -100,15 +95,31 @@ public sealed partial class SvgDevice
         return (r, g, b);
     }
 
+    /// <summary>CMYK→RGB through the profile table the renderers use for k/K (<see cref="CmykToRgbLut"/>): the
+    /// drawing paints the process colours the page renders in.</summary>
     private static (double r, double g, double b) CmykToRgb(double c, double m, double y, double k)
     {
-        double r = default;
-        double g = default;
-        double b = default;
-        r = (1 - c) * (1 - k);
-        g = (1 - m) * (1 - k);
-        b = (1 - y) * (1 - k);
-        return (r, g, b);
+        var (r, g, b) = CmykToRgbLut.Convert(c, m, y, k);
+        return (r / 255.0, g / 255.0, b / 255.0);
+    }
+
+    /// <summary>The colour map of a named /ColorSpace resource: components → RGB exactly as the renderers paint
+    /// them (the content parser's `scn`) - tints of any transform, Lab, Indexed, ICC, process colour. Null for a
+    /// pattern space or a name the resources do not hold.</summary>
+    private static Func<double[], (double r, double g, double b)>? ColorMapOf(string name, PdfDictionary? resources, PdfReader reader)
+    {
+        var csDict = resources is not null ? reader.ResolveDict(resources.Get("ColorSpace")) : null;
+        if (csDict is null || reader.Resolve(csDict.Get(name)) is not PdfArray arr || arr.Count < 1) return null;
+        if ((reader.Resolve(arr[0]) as PdfName)?.Value == "Pattern") return null;
+        var resolver = new Aspose.Pdf.Content.ContentStreamParser(reader);
+        return components => resolver.ColorIn(csDict, name, components);
+    }
+
+    /// <summary>The operands as colour components, or null when one is not a number.</summary>
+    private static double[]? NumericComponents(List<PdfObject> operands)
+    {
+        if (operands.Count == 0 || operands.Any(o => o is not (PdfInteger or PdfReal))) return null;
+        return operands.Select(Num).ToArray();
     }
 
     private static string MapLineCap(int cap) => cap switch
@@ -207,7 +218,25 @@ public sealed partial class SvgDevice
         // A pattern the form sets is placed in the form's own space (PDF 32000-1 §8.7.3.1).
         formGs.PatternBase = formGs.Ctm;
 
+        // The soft mask in force when the form is drawn masks what the form draws as a whole: it goes on a group
+        // around the form, and the form's content starts without one - a /None set inside the form ends only a mask
+        // set inside it (§11.6.5.2), where it ended the outer mask and the form painted unmasked.
+        var mask = gs.MaskId;
+        formGs.MaskId = null;
+        if (mask is not null) sb.Append($"<g mask=\"url(#{mask})\">");
+        // A transparency group is composited as a whole (§11.6.6): the alpha in force when it is drawn is the group's
+        // opacity, and its content starts opaque in the normal blend mode - where each element took the outer alpha
+        // until the group's own state set another (an Illustrator watermark drawn at 10% painted solid black).
+        var groupOpacity = IsTransparencyGroup(xobj, reader) && gs.FillAlpha < 1 ? gs.FillAlpha : 1;
+        if (groupOpacity < 1)
+        {
+            formGs.FillAlpha = formGs.StrokeAlpha = 1;
+            formGs.BlendMode = "Normal";
+            sb.Append($"<g opacity=\"{F(groupOpacity)}\">");
+        }
         RenderToSvg(formBytes, formResources, reader, sb, depth + 1, formGs, usedBlendModes, links);
+        if (groupOpacity < 1) sb.AppendLine("</g>");
+        if (mask is not null) sb.AppendLine("</g>");
     }
 
     /// <summary>Emit an image XObject as an inline data-URI PNG. The image's unit
@@ -221,11 +250,14 @@ public sealed partial class SvgDevice
         try
         {
             bytes = new ImageXObject(name, xobj, reader).ToPng();
-            // Every embedded image is expected to go through the
-            // BCL Bitmap PNG encoder; re-encode through GDI+ so chunk layout
-            // and byte bulk match that output (the zipped-output sizes the
-            // corpus pins are the BCL encoder's).
-            if (Compat.IsWindowsVersionAtLeast(6, 1))
+            // A document saved as SVG embeds each image as the BCL Bitmap PNG
+            // encoder writes it; re-encode through GDI+ so chunk layout and
+            // byte bulk match that output (the zipped-output sizes the corpus
+            // pins are the BCL encoder's). The device used on its own (a
+            // converter drawing pages to read them back) keeps the managed
+            // PNG, as on every other system: the same pixels, without decoding
+            // and encoding each image once more.
+            if (SaveOptions is not null && Compat.IsWindowsVersionAtLeast(6, 1))
             {
                 try { bytes = GdiReencodePng(bytes); }
                 catch { /* keep the managed-encoder PNG */ }
@@ -274,9 +306,15 @@ public sealed partial class SvgDevice
         {
             // General placement: the unit square flips vertically under the page
             // transform, so fold the flip into the matrix and draw at (0,-1).
+            // The clip is in page space: on the <image> it would be read through the image's own
+            // transform (a clip-path resolves in the user space of the element it sits on), so it
+            // goes on a wrapping group.
             var transform = $"matrix({F(m[0])} {F(m[1])} {F(m[2])} {F(m[3])} {F(m[4])} {F(m[5])})";
-            sb.AppendLine($"<image{ClipAttribute(gs)} x=\"0\" y=\"-1\" width=\"1\" height=\"1\" " +
+            var clip = ClipAttribute(gs);
+            if (clip.Length > 0) sb.AppendLine($"<g{clip}>");
+            sb.AppendLine($"<image x=\"0\" y=\"-1\" width=\"1\" height=\"1\" " +
                 $"preserveAspectRatio=\"none\" transform=\"{transform} scale(1,-1)\" xlink:href=\"{href}\" />");
+            if (clip.Length > 0) sb.AppendLine("</g>");
         }
         if (link is not null) sb.AppendLine("</a>");
     }

@@ -109,7 +109,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
     {
         if (verts.Length == 0 || tris.Length == 0) return;
         var ctm = state.Ctm;
-        var alpha = (byte)(state.FillAlpha * 255);
+        var alpha = ColorByte.Of(state.FillAlpha);
         foreach (var (ia, ib, ic) in tris)
         {
             var va = verts[ia]; var vb = verts[ib]; var vc = verts[ic];
@@ -128,7 +128,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
     {
         if (patches.Length == 0) return;
         var ctm = state.Ctm;
-        var alpha = (byte)(state.FillAlpha * 255);
+        var alpha = ColorByte.Of(state.FillAlpha);
         // Sub-grid resolution. 16×16 gives 256 cells per patch — plenty of
         // smoothness even for full-page gradients while keeping rasterisation
         // bounded. Real-world mesh-shading PDFs typically have only a handful
@@ -307,7 +307,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         var invScale = 1.0 / ctx.Scale;
         var mbLlx = ctx.MediaBox.LLX;
         var mbLly = ctx.MediaBox.LLY;
-        var alpha = (byte)(state.FillAlpha * 255);
+        var alpha = ColorByte.Of(state.FillAlpha);
         var csName = fn.ColorSpaceName;
         var input = new double[2];
 
@@ -375,7 +375,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         ash.invScale = 1.0 / ash.ctx.Scale;
         ash.mbLlx = ash.ctx.MediaBox.LLX;
         ash.mbLly = ash.ctx.MediaBox.LLY;
-        ash.alpha = (byte)(ash.state.FillAlpha * 255);
+        ash.alpha = ColorByte.Of(ash.state.FillAlpha);
         ash.csName = ash.axial.ColorSpaceName;
         ash.input = new double[1];
 
@@ -445,7 +445,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         rs.invScale = 1.0 / rs.ctx.Scale;
         rs.mbLlx = rs.ctx.MediaBox.LLX;
         rs.mbLly = rs.ctx.MediaBox.LLY;
-        rs.alpha = (byte)(rs.state.FillAlpha * 255);
+        rs.alpha = ColorByte.Of(rs.state.FillAlpha);
         rs.csName = rs.radial.ColorSpaceName;
         rs.input = new double[1];
 
@@ -581,12 +581,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         return (r, g, b);
     }
 
-    private static byte ToByteClamp(double v)
-    {
-        if (v <= 0) return 0;
-        if (v >= 1) return 255;
-        return (byte)(v * 255);
-    }
+    private static byte ToByteClamp(double v) => ColorByte.Of(v);
 
     // ── Tiling-pattern fill ────────────────────────────────────────
     //

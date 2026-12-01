@@ -104,15 +104,16 @@ internal static partial class HtmlToPdfConverter
     /// blocks. The box wraps everything the element contains, tables included, so the
     /// span is reported in the source's own coordinates: the offset of the open tag and
     /// the offset just past its matching close, with the border's width and colour and
-    /// the element's top padding. Callers draw the sides as the content flows past, over
-    /// however many pages it takes.</summary>
-    internal static List<(int Start, int End, double BorderWidthPt, Color BorderColor, double PadTopPt)>
+    /// the element's top padding and the background its box is filled with. Callers draw
+    /// the sides as the content flows past, over however many pages it takes.</summary>
+    internal static List<(int Start, int End, double BorderWidthPt, Color BorderColor, double PadTopPt, Color? BackColor)>
         FramedBlockSpans(string html)
     {
-        var spans = new List<(int, int, double, Color, double)>();
+        var spans = new List<(int, int, double, Color, double, Color?)>();
         if (string.IsNullOrEmpty(html)) return spans;
         var css = ParseStyleSheet(html);
-        if (css.Count == 0) return spans;
+        // (a frame comes from a sheet rule or from the element's own style attribute)
+        if (css.Count == 0 && html.IndexOf("border", StringComparison.OrdinalIgnoreCase) < 0) return spans;
         // Blank out style/script bodies and comments so a selector's own text (".x { border
         // … }") cannot be read back as markup — the same trick SegmentHtmlTables
         // uses, keeping indices into the ORIGINAL string valid.
@@ -147,7 +148,8 @@ internal static partial class HtmlToPdfConverter
 
             var bs = new BlockStyle();
             foreach (var prop in new[] { "border", "border-width", "border-color",
-                         "border-top", "border-bottom", "border-left", "border-right" })
+                         "border-top", "border-bottom", "border-left", "border-right",
+                         "background", "background-color" })
                 if (decls.TryGetValue(prop, out var bv)) ApplyDeclaration(prop, bv, bs);
             if (bs.BorderColor is null || bs.BorderWidth <= 0) continue;
 
@@ -176,7 +178,11 @@ internal static partial class HtmlToPdfConverter
                 if (depth == 0) { end = m2.Index + m2.Length; break; }
             }
             if (end < 0) continue;   // unbalanced markup — no frame rather than a wrong one
-            spans.Add((open.Index, end, bs.BorderWidth, bs.BorderColor, padTop));
+            // The frame fills its box only when it wraps blocks of its own: a framed element
+            // holding bare text is the block the renderer paints, background included.
+            var wrapsBlocks = SafeRegex.IsMatch(scan.Substring(open.Index + open.Length, end - open.Index - open.Length),
+                @"<(div|p|h[1-6]|ul|ol|table|blockquote|pre)\b", RegexOptions.IgnoreCase);
+            spans.Add((open.Index, end, bs.BorderWidth, bs.BorderColor, padTop, wrapsBlocks ? bs.BackgroundColor : null));
         }
         return spans;
     }

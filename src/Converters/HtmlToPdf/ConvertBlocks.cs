@@ -112,6 +112,8 @@ internal static partial class HtmlToPdfConverter
         // and the div segmenter would cut its tables apart.
         if (depth > 6 || !structured || cv.profile.bodyPinnedW > 0)
             return BuildFlowBlocks(cv, absSpanLedger, beforeMarkers, elementGridFace, htmlHasFormInput, inlineBlockColRules, perTableFormGate, rowBlocks, sheetChromesCells, frag);
+        // (the elements the sheet hides go first: a cut inside one would lose it - see StripSheetHiddenElements)
+        frag = StripSheetHiddenElements(frag, cv.css);
         // px-width float columns convert to fractions of the box they live IN —
         // the page content at the top level, the enclosing column when nested.
         var segs = SegmentDivStructures(frag, cv.profile.printGrid ? cv.css : null,
@@ -168,6 +170,7 @@ internal static partial class HtmlToPdfConverter
                         BoxAscentPt = cv.profile.printGrid || seg.BoxHeightPt > 0 ? 0 : firstTextSize * 0.9,
                         BoxPadSidePt = cv.profile.printGrid ? seg.PadSidePt : 0,
                         BoxBorderGray = seg.BorderGray,
+                        BoxBorderColor = seg.BorderColor,
                         BoxWidthPt = seg.BoxWidthPt, BoxHeightPt = seg.BoxHeightPt,
                     });
                     list.AddRange(innerBlocks);

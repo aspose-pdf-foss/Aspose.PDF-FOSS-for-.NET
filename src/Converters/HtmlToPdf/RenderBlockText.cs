@@ -21,12 +21,19 @@ internal static partial class HtmlToPdfConverter
             Console.WriteLine(Compat.Format(CultureInfo.InvariantCulture,
                 $"[seat] cw={cv.flow.contentWidth:0.##} avail={rb.availWidth:0.##} li={block.LeftIndent:0.##} ri={block.RightInsetPt:0.##} top={cv.pageHeight - cv.marginTop:0.##} entry={rb.yAtBlockEntry:0.##} afterDrop={yBeforeSpacing:0.##} seat={cv.flow.y:0.##} fs={rb.metrics.blockFontSize:0.##} lh={rb.metrics.lineHeight:0.##} mt={block.MarginTop:0.##} mb={block.MarginBottom:0.##} prevLh={cv.flow.prevFlowLineHeight:0.##} prevFs={cv.flow.prevFlowFontSize:0.##} prevText={cv.flow.prevBlockWasText} hb={cv.flow.lastWasHardBreak} fam={block.FontFamily} mw={block.MaxWidthPt:0.##} band={rb.metrics.bandFace} qw={cv.quirksWrapW:0.##} fl={rb.floatLines} ua={cv.uaFlow} mf={cv.profile.metricFlow} md={rb.metrics.metricDrop:0.#} mface={rb.metrics.metricMeasureFace} pts={cv.profile.ptStyledFragment} l0w={(rb.metrics.lines.Length > 0 && !string.IsNullOrEmpty(block.FontFamily) ? MeasureFaceText(block.FontFamily, rb.metrics.lines[0], rb.metrics.blockFontSize) : 0):0.#} lines={rb.metrics.lines.Length} '{(block.Text.Length > 24 ? block.Text[..24] : block.Text)}'"));
         ResolveBackgroundImage(block, options);
+        if (block.UaPadBox)
+        {
+            // (a frame round a box that states no width takes its two edges out of the wrap box)
+            if (!block.WidthOwn) rb.availWidth -= 2 * UaBoxFramePt(block);
+            block.UaPadBoxContentWPt = rb.availWidth;
+        }
         WriteBlockLines(cv, rb, block);
         // The sheet-typography flow: the lines stepped one plain ascent side past the last
         // baseline's descent side; give it back so the cursor is the block's box bottom.
         if (cv.profile.sheetBoxFlow && rb.metrics.blockFontSize > 0 && !string.IsNullOrEmpty(block.Text)
             && block.FontFamily is { Length: > 0 } bottomFace && WinMetricsFor(bottomFace) is not null)
             cv.flow.y += LineBoxAbove(bottomFace, rb.metrics.blockFontSize, rb.metrics.lineHeight);
+        NoteSheetSeatLeft(cv, rb, block);
         DrawBlockBoxes(cv, rb, block);
         DrawDeclaredBoxAndInlineIcon(cv, rb, block);
         if (rb.coverDrop > 0 && !(cv.profile.floatBothSidesDoc && rb.paddingBelow > 0)) cv.flow.y += rb.coverDrop;

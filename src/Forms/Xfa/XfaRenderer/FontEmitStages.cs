@@ -160,8 +160,11 @@ internal static partial class XfaRenderer
                 // Default XFA aspect ("fit"): preserve the image's natural
                 // ratio inside the box, anchored at the box's top-left.
                 double dw = it.W, dh = it.H, dy = it.Y;
+                // A format the size reader does not know (a TIFF) fits by the pixel size its image
+                // object was decoded at: only the ratio matters here.
+                var added = page.Resources.Images[page.Resources.Images.Count];
                 if (!it.Stretch
-                    && Document.TryGetImageNaturalSizePt(imageData) is (var nw, var nh)
+                    && (Document.TryGetImageNaturalSizePt(imageData) ?? (added.Width, added.Height)) is (var nw, var nh)
                     && nw > 0 && nh > 0)
                 {
                     var s = Math.Min(it.W / nw, it.H / nh);

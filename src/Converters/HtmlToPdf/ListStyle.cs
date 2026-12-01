@@ -56,27 +56,24 @@ internal static partial class HtmlToPdfConverter
                 }
             var selectors = new List<string> { name };
             selectors.AddRange(hooks);
-            // (the open ancestors, the element itself last on the stacks, hook "ancestor element" rules)
-            for (var i = 0; i < pb.divTagStack.Count - 1; i++)
-            {
-                var anc = new List<string> { pb.divTagStack[i] };
-                if (i < pb.divClassStack.Count)
-                    foreach (var c in pb.divClassStack[i].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        anc.Add("." + c);
-                        // (…and the ancestor's tag-compound hook, `div.ls ul`)
-                        anc.Add(pb.divTagStack[i] + "." + c);
-                    }
-                foreach (var a in anc)
+            // (the elements open above it - the element itself last on the chain - hook "ancestor element"
+            // rules: `div.ls ul`, `#invoice ul`, `.page-class li`)
+            var chain = OpenAncestors(pb);
+            for (var i = 0; i < chain.Count - 1; i++)
+                foreach (var a in AncestorHookKeys(chain[i], css))
                 {
                     selectors.Add(a + " " + name);
                     selectors.AddRange(hooks.Where(h => h[0] == '.').Select(h => a + " " + h));
                 }
-            }
-            if (attrs is not null && attrs.TryGetValue("id", out var id) && !string.IsNullOrWhiteSpace(id))
-                selectors.Add("#" + id.Trim());
             foreach (var sel in selectors)
                 if (css.TryGetValue(sel, out var rule) && RuleListStyle(rule) is { } ruled) type = ruled;
+            // (…then the longer chains the flat map cannot key, `.page .details .column`, then its id)
+            if (chain.Count > 0 && pb.chainRules is not null && MatchedChainRules(pb.chainRules, chain) is { } chained)
+                foreach (var r in chained)
+                    if (RuleListStyle(r.Decls) is { } chainedType) type = chainedType;
+            if (attrs is not null && attrs.TryGetValue("id", out var id) && !string.IsNullOrWhiteSpace(id)
+                && css.TryGetValue("#" + id.Trim(), out var idRule) && RuleListStyle(idRule) is { } idType)
+                type = idType;
         }
         if (attrs is not null && attrs.TryGetValue("style", out var style) && !string.IsNullOrEmpty(style))
         {
@@ -157,9 +154,10 @@ internal static partial class HtmlToPdfConverter
 
     private static bool OpenAncestorMatches(ParseBlocksState pb, string compound)
     {
-        // (the open ancestors, the element itself last on the stacks)
-        for (var i = 0; i < pb.divTagStack.Count - 1; i++)
-            if (CompoundMatches(compound, pb.divTagStack[i], i < pb.divClassStack.Count ? pb.divClassStack[i] : null))
+        // (the open ancestors, the element itself last on the chain)
+        var chain = OpenAncestors(pb);
+        for (var i = 0; i < chain.Count - 1; i++)
+            if (CompoundMatches(compound, chain[i].Tag, chain[i].Classes is { } cls ? string.Join(" ", cls) : null))
                 return true;
         return false;
     }

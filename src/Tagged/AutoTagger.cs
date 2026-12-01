@@ -32,6 +32,7 @@ internal static partial class AutoTagger
         public bool ColumnStart;  // the first line of a column after the first in a column band
         public double ColumnRight; // the right edge of the line's column (0: the page's text margin)
         public bool Toc;          // an entry of a table of contents: read whole, an entry of its own
+        public bool Across;       // a word stamped at a slant across the page's text: an artifact wherever it stands
     }
 
     /// <summary>One item of a list: its lines, where its label starts and where its body
@@ -126,6 +127,7 @@ internal static partial class AutoTagger
         // one in a Document element.
         var carried = CollectCarriedProperties(document);
         var structRoot = tc.StructTreeRootElement;
+        var authorTables = CollectAuthorTables(structRoot.ChildElements.OfType<LogicalStructure.StructureElement>());
         structRoot.ClearChildren();
         var docRoot = new LogicalStructure.DocumentElement();
         structRoot.AppendChild(docRoot);
@@ -149,7 +151,7 @@ internal static partial class AutoTagger
         var forms = new FormUse(document);
         foreach (var (page, lines) in pageLines)
         {
-            pages.Add(PreparePage(page, lines, pages.Count > 0 ? pages[^1] : null, forms));
+            pages.Add(PreparePage(page, lines, pages.Count > 0 ? pages[^1] : null, forms, authorTables.TryGetValue(page.Number, out var authors) ? authors : []));
             progress.Analysed(pages.Count);
         }
         MarkDecorativeImages(pages);
@@ -256,7 +258,8 @@ internal static partial class AutoTagger
     /// <summary>Everything about a page that does not depend on the rest of the document: its
     /// content operations, images, tables (ruled or aligned), and its lines split into columns
     /// and put in reading order.</summary>
-    private static PageWork PreparePage(Page page, List<Line> rows, PageWork? previous, FormUse forms)
+    private static PageWork PreparePage(Page page, List<Line> rows, PageWork? previous, FormUse forms,
+        List<(Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY)> authorTables)
     {
         var pw = new PageWork { Page = page };
         // Words a link annotation covers become shows of their own, for its Link to own.
@@ -275,7 +278,7 @@ internal static partial class AutoTagger
         // Rows inside a ruled table are the table's, even where they recur at the top of every page
         // (a long table's header rows): the header repeated after a page break is marked when the
         // table joins across it.
-        foreach (var line in rows.Where(l => l.Running != 0 && ruled.Any(t => InRegion(l, t.region))))
+        foreach (var line in rows.Where(l => l.Running != 0 && !l.Across && ruled.Any(t => InRegion(l, t.region))))
             line.Running = 0;
         var content = rows.Where(l => l.Running == 0).ToList();
         pw.Tables = ruled.Where(t => content.Any(l => InRegion(l, t.region))).ToList();
@@ -308,6 +311,18 @@ internal static partial class AutoTagger
         pw.Tables.AddRange(PieceRuledTables(rules, content, pw.Tables));
         // A shade's edges part a table's cells as rules do (a grey box beside a heading, no rule drawn round it).
         pw.TableCells = pw.Tables.Select(t => MergedCells(t, rules.Concat(ShadeEdges(pw, t.region, content)).ToList())).ToList();
+        // Where the text reads as a table, and the author tagged a table there, the table is the one the author's rows and cells
+        // say (see CollectAuthorTables): the text alone cuts a table of two-line cells into pieces. What the author calls a
+        // table and the text shows as none - a list of references, labels beside their text - is read as the text shows it.
+        var shown = authorTables.Count == 0 ? [] : DetectTextTables(content.Where(l => !l.Toc && !pw.Tables.Any(t => InRegion(l, t.region))
+            && !InFrames(pw, l)).ToList(), pw.Figures).Select(t => t.Item1).ToList();
+        // (a table the text reads with the author's rows and columns is read already)
+        foreach (var table in authorTables.Where(a => shown.Any(t => RegionsMeet(t.region, a.region)) && !shown.Any(t => RegionsMeet(t.region, a.region) && t.rows == a.rows && t.cols == a.cols)
+                     && !pw.Tables.Any(t => RegionsMeet(t.region, a.region))))
+        {
+            pw.Tables.Add(table);
+            pw.TableCells.Add(SingleCells(table.rows, table.cols));
+        }
         var ruledCount = pw.Tables.Count;
         if (ContinuedTextTable(content.Where(l => !l.Toc && !pw.Tables.Any(t => InRegion(l, t.region))).ToList(), previous) is { } continued)
         {
@@ -897,6 +912,7 @@ internal static partial class AutoTagger
         // Snapshot each fragment's geometry once, skipping any with no resolved rectangle.
         var glyphs = new List<Glyph>();
         var sideways = new List<(Glyph Glyph, int Turn)>();
+        var slanted = new List<Glyph>();
         foreach (TextFragment f in absorber.TextFragments)
         {
             if (string.IsNullOrWhiteSpace(f.Text)) continue;
@@ -907,11 +923,13 @@ internal static partial class AutoTagger
             var size = Math.Abs(f.TextState?.FontSize ?? 0);
             var glyph = new Glyph(rect.LLY, rect.LLX, size, f.BaselinePosition?.YIndent ?? rect.LLY, rect.URX, rect.URY, f.Text, f.TextState?.Font?.FontName);
             if (Turn(f.TextState?.Rotation ?? 0) is { } turn) sideways.Add((glyph, turn));
+            else if (Slanted(f.TextState?.Rotation ?? 0)) slanted.Add(glyph);
             else
                 foreach (var (x, r, text) in WidePieces(f, rect, size))
                     glyphs.Add(glyph with { x = x, r = r, text = text });
         }
         var stamps = MarginStamps(glyphs, sideways);
+        stamps.AddRange(StampsAcross(glyphs, slanted));
 
         // Group glyphs whose bottom Y is within a small tolerance into one line: of the line's
         // first glyph or of its lowest so far (a bullet set a little below its text, beside a
@@ -966,6 +984,42 @@ internal static partial class AutoTagger
         if (Math.Abs(r - SidewaysUp) <= SidewaysTolerance) return SidewaysUp;
         if (Math.Abs(r - SidewaysDown) <= SidewaysTolerance) return SidewaysDown;
         return null;
+    }
+
+    /// <summary>Whether text at <paramref name="rotation"/> degrees is set at a slant: neither along the page, nor on its
+    /// side, nor upside down.</summary>
+    private static bool Slanted(double rotation)
+    {
+        var r = ((rotation % QuarterTurn) + QuarterTurn) % QuarterTurn;
+        return r > SidewaysTolerance && r < QuarterTurn - SidewaysTolerance;
+    }
+
+    private const double QuarterTurn = 90;
+
+    /// <summary>Text set at a slant across the page's upright text - a word stamped corner to corner over the body, its
+    /// box holding the body's words - is no line of the text: each such fragment is a line marked as an artifact, as a
+    /// stamp along the margin is. Slanted text holding none of the page's words - a chart's slanted label - joins
+    /// <paramref name="glyphs"/> and lines up as any other.</summary>
+    private static List<Line> StampsAcross(List<Glyph> glyphs, List<Glyph> slanted)
+    {
+        var stamps = new List<Line>();
+        var upright = glyphs.ToList();
+        foreach (var g in slanted)
+        {
+            if (!upright.Any(u => (u.x + u.r) / 2 > g.x && (u.x + u.r) / 2 < g.r && (u.y + u.top) / 2 > g.y && (u.y + u.top) / 2 < g.top))
+            {
+                glyphs.Add(g);
+                continue;
+            }
+            stamps.Add(new Line
+            {
+                // (on the baseline its text starts from: the show that draws it finds this line, not a line of the body's
+                // text its size reaches)
+                Y = g.y, Baseline = g.baseline, Size = g.size, MinX = g.x, Running = ContentMarker.Artifact, Across = true,
+                Frags = [(g.x, g.r, g.text, g.y, g.baseline, g.size, g.font)],
+            });
+        }
+        return stamps;
     }
 
     /// <summary>Text set on its side in the margin beside the body - a stamp along the page's

@@ -41,6 +41,8 @@ private sealed class SvgTextRenderState
     public string fontRes = null!;
     public string embedName = null!;
     public double width;
+    /// <summary>The operators that fit the run to its textLength (Tz or Tc), empty when it states none.</summary>
+    public string lengthAdjust = "";
     public string anchor = null!;
     public double x;
     public bool visible;

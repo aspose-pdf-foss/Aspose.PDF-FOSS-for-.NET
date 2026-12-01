@@ -199,6 +199,9 @@ internal static partial class SvgToPdfConverter
         /// <summary>The alpha ExtGStates of this page by their 255-level value: the reference keeps
         /// one per VALUE, whichever paint asked first (see AlphaGsFor).</summary>
         public Dictionary<int, string> AlphaGsByLevel = new();
+        /// <summary>Fill alpha states sure to carry /ca, by level, for a gradient's shared stop
+        /// opacity (see FillAlphaGsFor).</summary>
+        public Dictionary<int, string> FillAlphaGsByLevel = new();
         /// <summary>Font programs the document itself declares through @font-face
         /// (inline, in a linked stylesheet, or behind an @import), keyed by family.</summary>
         public Dictionary<string, byte[]> DeclaredFaces = new(StringComparer.OrdinalIgnoreCase);
@@ -311,7 +314,7 @@ internal static partial class SvgToPdfConverter
 
     // ── Gradients ───────────────────────────────────────────────────
 
-    private static List<(double Offset, double R, double G, double B)> GradStops(XmlElement grad, Ctx ctx, int depth = 0)
+    private static List<(double Offset, double R, double G, double B)> GradStops(XmlElement grad, Ctx ctx, int depth = 0, bool blendOpacity = true)
     {
         var stops = new List<(double, double, double, double)>();
         foreach (XmlNode child in grad.ChildNodes)
@@ -339,8 +342,9 @@ internal static partial class SvgToPdfConverter
             // draws gradients over white, so a partially transparent stop is
             // the colour blended toward white by (1 − opacity). This keeps the
             // whole ramp in one opaque shading (no soft-mask form, which the
-            // renderers place differently for linear geometries).
-            if (!string.IsNullOrEmpty(opStr))
+            // renderers place differently for linear geometries). Stops sharing ONE
+            // opacity are not blended: that opacity is the fill's own alpha state.
+            if (blendOpacity && !string.IsNullOrEmpty(opStr))
             {
                 var op = Compat.Clamp(ParseOpacity(opStr), 0, 1);
                 r = r * op + (1 - op);
@@ -354,15 +358,17 @@ internal static partial class SvgToPdfConverter
             var href = Href(grad);
             if (!string.IsNullOrEmpty(href) && href.StartsWith('#')
                 && ctx.Defs.TryGetValue(href[1..], out var parent) && IsGradient(parent))
-                return GradStops(parent, ctx, depth + 1);
+                return GradStops(parent, ctx, depth + 1, blendOpacity);
         }
         stops.Sort((a, b) => a.Item1.CompareTo(b.Item1));
         return stops;
     }
 
-    private static (double, double, double) AverageGradientColor(XmlElement grad, Ctx ctx)
+    /// <summary>The mean of the stops: a flat stand-in for the ramp. A fill under its own alpha state
+    /// keeps the true colours of stops sharing one opacity; a stroke, which has no such state, blends them.</summary>
+    private static (double, double, double) AverageGradientColor(XmlElement grad, Ctx ctx, bool blendShared = false)
     {
-        var stops = GradStops(grad, ctx);
+        var stops = GradStops(grad, ctx, blendOpacity: blendShared || UniformStopOpacity(grad, ctx) < 0);
         if (stops.Count == 0) return (0, 0, 0);
         return (stops.Average(s => s.R), stops.Average(s => s.G), stops.Average(s => s.B));
     }

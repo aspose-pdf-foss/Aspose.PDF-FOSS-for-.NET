@@ -361,14 +361,31 @@ public class PdfActionCollection : IEnumerable<PdfAction>
 /// <summary>Appearance-stream dictionary on an annotation (/AP entry):
 /// maps appearance-state name -> <see cref="XForm"/>. Implements the full
 /// <see cref="IDictionary{TKey,TValue}"/> shape for public-API compatibility.
-/// The FOSS implementation backs the dictionary in memory; round-trip
-/// to the /AP entry is not currently emitted at save time.</summary>
+/// An annotation's own dictionary writes every change through to its /AP entry,
+/// so a form set, added or removed here is what the document saves.</summary>
 public class AppearanceDictionary : IDictionary<string, XForm>
 {
     private readonly Dictionary<string, XForm> _entries = new(System.StringComparer.Ordinal);
 
     /// <summary>Creates an empty appearance dictionary.</summary>
     public AppearanceDictionary() { }
+
+    /// <summary>Told of every change after the owner has filled the dictionary: the state
+    /// name and the form now stored under it, or null for a name that was removed.</summary>
+    internal System.Action<string, XForm?>? Written { get; set; }
+
+    private void Store(string key, XForm value, bool mustBeNew)
+    {
+        if (mustBeNew) _entries.Add(key, value); else _entries[key] = value;
+        Written?.Invoke(key, value);
+    }
+
+    private bool Drop(string key)
+    {
+        if (!_entries.Remove(key)) return false;
+        Written?.Invoke(key, null);
+        return true;
+    }
 
     /// <summary>Number of appearance states.</summary>
     public int Count => _entries.Count;
@@ -401,14 +418,14 @@ public class AppearanceDictionary : IDictionary<string, XForm>
     public XForm this[string key]
     {
         get => _entries.TryGetValue(key, out var v) ? v : null!;
-        set => _entries[key] = value;
+        set => Store(key, value, false);
     }
 
     /// <summary>Adds the appearance <c>value</c> under the state name <c>key</c>; throws if the name is already present.</summary>
-    public void Add(string key, XForm value) => _entries.Add(key, value);
+    public void Add(string key, XForm value) => Store(key, value, true);
 
     /// <summary>Add via key/value pair (IDictionary contract).</summary>
-    public void Add(KeyValuePair<string, XForm> item) => _entries.Add(item.Key, item.Value);
+    public void Add(KeyValuePair<string, XForm> item) => Store(item.Key, item.Value, true);
 
     /// <summary>Add via object/object (loose-typed). Throws when the
     /// arguments aren't a (string, XForm) pair.</summary>
@@ -416,11 +433,14 @@ public class AppearanceDictionary : IDictionary<string, XForm>
     {
         if (key is not string s) throw new System.ArgumentException("Key must be a string.", nameof(key));
         if (value is not XForm x) throw new System.ArgumentException("Value must be an XForm.", nameof(value));
-        _entries.Add(s, x);
+        Store(s, x, true);
     }
 
     /// <summary>Removes every appearance state.</summary>
-    public void Clear() => _entries.Clear();
+    public void Clear()
+    {
+        foreach (var key in new List<string>(_entries.Keys)) Drop(key);
+    }
 
     /// <inheritdoc />
     public bool Contains(KeyValuePair<string, XForm> item)
@@ -449,11 +469,11 @@ public class AppearanceDictionary : IDictionary<string, XForm>
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     /// <summary>Removes the appearance stored under the state name <c>key</c>; returns true when one was removed.</summary>
-    public bool Remove(string key) => _entries.Remove(key);
+    public bool Remove(string key) => Drop(key);
 
     /// <inheritdoc />
     public bool Remove(KeyValuePair<string, XForm> item)
-        => Contains(item) && _entries.Remove(item.Key);
+        => Contains(item) && Drop(item.Key);
 
     /// <inheritdoc />
     public bool TryGetValue(string key, out XForm value)

@@ -14,31 +14,17 @@ internal static partial class HtmlToPdfConverter
         SettleFlowBelowTable(tb, table, flow, profile, marginBottom);
     }
 
-    /// <summary>The top margin a table's continuation slices resume below (0: the sheet edge).</summary>
-    private static double ContinuationTopMargin(Table table, HtmlDocProfile profile, string? bodyCssFace, double marginTop, double pageHeight)
-    {
-        if (bodyCssFace is not null) return marginTop;
-        // Escaped-attr dialect: continuation slices resume at the
-        // page's real top margin (the flow's fresh-page top), not at
-        // the sheet edge.
-        if (profile.escapedAttrDoc) return pageHeight - FreshPageTopY(profile, pageHeight, marginTop);
-        // Chain-dialect documents likewise resume below the top
-        // margin — a spilled report row must not draw at the sheet
-        // edge (the y≈9 artefact).
-        if (profile.docChainRules is not null) return marginTop;
-        // …and the over-declared grid document's continuation
-        // slices resume at the page's top margin too.
-        if (profile.overDeclaredGridDoc) return marginTop;
-        // …and an inline-styled grid's do as well (the Verdana
-        // report resumes 50 pt below the sheet edge).
-        return table.InlineFaceGridRatio > 0 ? marginTop : 0;
-    }
+    /// <summary>The top margin a table's continuation slices resume below: the page's own on every sheet (probed
+    /// with tops of 0, 36, 72 and the default - the next row stands at the margin on each page).</summary>
+    private static double ContinuationTopMargin(HtmlDocProfile profile, double marginTop, double pageHeight)
+        // (the escaped-attr dialect resumes at its flow's fresh-page top)
+        => profile.escapedAttrDoc ? pageHeight - FreshPageTopY(profile, pageHeight, marginTop) : marginTop;
 
     /// <summary>Build the table's page slices, then draw each slice with its graphs and images on its page, clipping a float-band column to one page.</summary>
     private static void PlaceTableSlices(TableBlockState tb, Table table, Block block, HtmlFlowCursor flow, HtmlDocProfile profile, Document doc, Core.PdfDictionary docFontDict, List<(Page page, byte[] ops)> floatFirstOps, Stack<(double SavedML, double SavedCW, double TopY, double MinEndY, Page StartPage)> bandStack, string? bodyCssFace, double marginBottom, double marginTop, double pageHeight, double pageWidth)
     {
         tb.slices = table.BuildMultiPage(flow.page, flow.y, marginBottom,
-            ContinuationTopMargin(table, profile, bodyCssFace, marginTop, pageHeight));
+            ContinuationTopMargin(profile, marginTop, pageHeight));
         tb.graphs = table.LastGraphDraws;
         tb.imageDraws = table.LastImageDraws;
         tb.bandClipped = false;

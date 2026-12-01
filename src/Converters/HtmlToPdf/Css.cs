@@ -46,7 +46,9 @@ internal static partial class HtmlToPdfConverter
         // …then the two-part descendant rules the open ancestors satisfy, outer to inner (the flat
         // map keys them "ancestor descendant"): each outranks the bare tag and class rules above, as
         // a descendant selector carries both its parts' specificity.
-        if (ancestors is not null) ApplyAncestorCssRules(cq, ancestors, classes);
+        // (the open blocks end with the element itself - see the chains below - and a descendant rule reaches it through
+        //  an element ABOVE it: `#form .page` styles the sections inside the form, not the form of class `page` itself)
+        if (ancestors is { Count: > 0 }) ApplyAncestorCssRules(cq, ancestors.Take(ancestors.Count - 1).ToList(), classes);
         var id = cq.attrs is not null && cq.attrs.TryGetValue("id", out var idAttr)
             && !string.IsNullOrWhiteSpace(idAttr) ? idAttr.Trim() : null;
         // …and the longer chains the flat map cannot key (three parts and more, a child step), which
@@ -81,10 +83,7 @@ internal static partial class HtmlToPdfConverter
     {
         foreach (var anc in ancestors)
         {
-            var hooks = new List<string> { anc.Tag };
-            if (anc.Classes is not null) foreach (var ac in anc.Classes) hooks.Add("." + ac);
-            if (anc.Id is { Length: > 0 }) hooks.Add("#" + anc.Id);
-            foreach (var hook in hooks)
+            foreach (var hook in AncestorHookKeys(anc, cq.css))
             {
                 ApplyCssSelector(cq, hook + " " + cq.tagLower);
                 foreach (var c in classes)
@@ -95,6 +94,40 @@ internal static partial class HtmlToPdfConverter
                 }
             }
         }
+    }
+
+    /// <summary>The flat-map keys an ancestor heads a two-part descendant rule with - its tag, each class alone
+    /// and with its tag (`ul.column li`), and its id - those the sheet's two-part keys are headed by.</summary>
+    private static List<string> AncestorHookKeys(CssElem anc, IReadOnlyDictionary<string, Dictionary<string, string>>? css)
+    {
+        var hooks = new List<string>();
+        var heads = DescendantHeads(css);
+        if (heads.Count == 0) return hooks;
+        void Hook(string key) { if (heads.Contains(key)) hooks.Add(key); }
+        Hook(anc.Tag);
+        if (anc.Classes is not null) foreach (var ac in anc.Classes) { Hook("." + ac); Hook(anc.Tag + "." + ac); }
+        if (anc.Id is { Length: > 0 }) Hook("#" + anc.Id);
+        return hooks;
+    }
+
+    private static readonly HashSet<string> NoDescendantHeads = new();
+
+    /// <summary>Per parsed sheet, the first parts of its two-part keys (`#invoice ul` -> `#invoice`).</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyDictionary<string, Dictionary<string, string>>, HashSet<string>> DescendantHeadsBySheet = new();
+
+    private static HashSet<string> DescendantHeads(IReadOnlyDictionary<string, Dictionary<string, string>>? css)
+    {
+        if (css is not { Count: > 0 }) return NoDescendantHeads;
+        return DescendantHeadsBySheet.GetValue(css, sheet =>
+        {
+            var heads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in sheet.Keys)
+            {
+                var space = key.IndexOf(' ');
+                if (space > 0) heads.Add(key[..space]);
+            }
+            return heads;
+        });
     }
 
     /// <summary>Parse a tiny subset of CSS from the document's &lt;style&gt; blocks into
@@ -128,6 +161,53 @@ internal static partial class HtmlToPdfConverter
     /// against the collected custom-property map. Unknown names with no fallback resolve to
     /// empty. Custom properties are treated as document-global (last definition wins) — enough
     /// for the common <c>:root</c> / single-rule usage the converter needs.</summary>
+    /// <summary>The web address relative links resolve against: the document's &lt;base href&gt; when it is an
+    /// absolute http(s) address, else a base path that is one; null otherwise (a local folder base leaves links as
+    /// written).</summary>
+    internal static Uri? LinkBase(string html, string? basePath)
+    {
+        static Uri? Web(string? text) =>
+            !string.IsNullOrWhiteSpace(text) && Uri.TryCreate(text!.Trim(), UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) ? uri : null;
+        var baseTag = SafeRegex.Match(html, @"<base\b[^>]*\bhref\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))", RegexOptions.IgnoreCase);
+        var href = baseTag.Success ? (baseTag.Groups[1].Success ? baseTag.Groups[1].Value : baseTag.Groups[2].Success ? baseTag.Groups[2].Value : baseTag.Groups[3].Value) : null;
+        return Web(href) ?? Web(basePath);
+    }
+
+    /// <summary>A link's address resolved against <paramref name="linkBase"/>: a root-relative or relative href
+    /// joins the base as a browser joins it; one with a scheme, and any href without a base, stays as written.</summary>
+    internal static string ResolveLinkUrl(string url, Uri? linkBase)
+    {
+        if (linkBase is null || url.Length == 0 || url.StartsWith("#", StringComparison.Ordinal)
+            || SafeRegex.IsMatch(url, @"^[a-zA-Z][a-zA-Z0-9+.-]*:"))
+            return url;
+        return Uri.TryCreate(linkBase, url, out var resolved) ? resolved.AbsoluteUri : url;
+    }
+
+    /// <summary>The markup with var() resolved inside every style attribute, from the custom properties the
+    /// document's style blocks declare (and those an inline style declares itself). A document without var()
+    /// in its attributes comes back unchanged.</summary>
+    internal static string ResolveInlineStyleVars(string html)
+    {
+        if (html.IndexOf("var(", StringComparison.OrdinalIgnoreCase) < 0) return html;
+        var vars = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (Match block in SafeRegex.Matches(html, @"<style[^>]*>([\s\S]*?)</style>", RegexOptions.IgnoreCase))
+        {
+            var cssText = SafeRegex.Replace(block.Groups[1].Value, @"/\*[\s\S]*?\*/", "");
+            foreach (var groups in SafeRegex.Matches(cssText, @"(--[\w-]+)\s*:\s*([^;}]+)").Select(cv => cv.Groups))
+                vars[groups[1].Value] = groups[2].Value.Trim();
+        }
+        return SafeRegex.Replace(html, @"(\bstyle\s*=\s*)(""|')([^""']*var\([^""']*)\2",
+            m =>
+            {
+                var style = m.Groups[3].Value;
+                var own = new Dictionary<string, string>(vars, StringComparer.Ordinal);
+                foreach (var groups in SafeRegex.Matches(style, @"(--[\w-]+)\s*:\s*([^;]+)").Select(cv => cv.Groups))
+                    own[groups[1].Value] = groups[2].Value.Trim();
+                return m.Groups[1].Value + m.Groups[2].Value + ResolveCssVars(style, own) + m.Groups[2].Value;
+            }, RegexOptions.IgnoreCase);
+    }
+
     private static string ResolveCssVars(string value, Dictionary<string, string> vars)
     {
         if (value.IndexOf("var(", StringComparison.OrdinalIgnoreCase) < 0) return value;
@@ -338,12 +418,25 @@ internal static partial class HtmlToPdfConverter
                     // selector, as does a negation on a bare class or inside a chain.
                     var negated = SafeRegex.Match(key, @"^([a-zA-Z][^\s:>+~\[]*):not\(\s*\.([\w-]+)\s*\)$");
                     if (negated.Success) key = negated.Groups[1].Value;
-                    if (key.Length == 0 || key.IndexOfAny(bodyChain ? new[] { '>', '+', '~', '[' } : new[] { '>', '+', '~', ':', '[' }) >= 0)
+                    // (a row or a cell addressed by its position alone - `tr:nth-child(odd)`, `td:first-child` - keeps
+                    // its own key: the grid reads the rule at the row or the cell that holds the place)
+                    // (…reached through the grid's own structure or not: `table tbody tr:last-child` is `tr:last-child`)
+                    var positional = PositionalTablePartRx.Match(key);
+                    if (positional.Success) key = SafeRegex.Replace(positional.Groups[1].Value, @"\s+", "").ToLowerInvariant();
+                    // (...and a cell addressed by its place under ONE scope - `.info td:first-of-type`, `#area
+                    // td:nth-of-type(2)` - keeps the scope's key with the place spelt as a child position)
+                    var scopedPlace = ScopedCellPlaceRx.Match(key);
+                    if (scopedPlace.Success)
+                    {
+                        result[ScopedCellPlaceKey(scopedPlace)] = new Dictionary<string, string>(decls, StringComparer.OrdinalIgnoreCase);
+                        continue;
+                    }
+                    if (key.Length == 0 || (!positional.Success && key.IndexOfAny(bodyChain ? new[] { '>', '+', '~', '[' } : new[] { '>', '+', '~', ':', '[' }) >= 0))
                         continue;
                     // Simple type / class / id selectors, plus two-part descendant
                     // selectors ("#gbz .gbzt") normalized to a single space — the
                     // styled-run resolver matches those against the ancestor chain.
-                    var parts = key.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    var parts = positional.Success ? new[] { key } : key.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                     // A three-part chain through a purely structural table container
                     // (".listTable tr td") collapses to its ends: a td is always
                     // inside a tr, so the middle part adds no selectivity.
@@ -505,6 +598,12 @@ internal static partial class HtmlToPdfConverter
 
     internal const double SerifWinDescent = 443.0 / 2048.0;
 
+    /// <summary>Arial's (Helvetica's) ascent/descent shares of the em - the strut of a sans line (an inline-block on its
+    /// baseline keeps the half leading and this descent under it).</summary>
+    internal const double UaStrutAscent = 1854.0 / 2048.0;
+
+    internal const double UaStrutDescent = 434.0 / 2048.0;
+
     /// <summary>The HTML default font size (`size=3`) the form-grid struts
     /// resolve against.</summary>
     internal const double FormGridBasePt = 12.0;
@@ -585,7 +684,9 @@ internal static partial class HtmlToPdfConverter
     {
         double pts = 0;
         // Accept "13px" / "10pt" / "1em" / ".875rem" / "6.25in" — CSS permits a
-        // bare leading dot. Reject percent / calc / etc.
+        // bare leading dot. Reject percent / calc / etc. (`!important` is the
+        // declaration's rank in the cascade, not part of its length)
+        if (s.IndexOf('!') >= 0) s = StripImportant(s);
         var m = SafeRegex.Match(s, @"^(-?(?:\d+(?:\.\d+)?|\.\d+))\s*(px|pt|em|rem|in|cm|mm)?$", RegexOptions.IgnoreCase);
         if (!m.Success) return null;
         var n = double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
@@ -711,7 +812,7 @@ internal static partial class HtmlToPdfConverter
         {
             var excluded = sel.Substring(negated + ":not(.".Length).TrimEnd(')');
             if (el.Attrs is not null && el.Attrs.TryGetValue("class", out var ownClasses) && !string.IsNullOrEmpty(ownClasses)
-                && ownClasses.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(c => c.Equals(excluded, StringComparison.Ordinal)))
+                && ClassListHolds(ownClasses, excluded))
                 return false;
             sel = sel.Substring(0, negated);
         }
@@ -728,11 +829,23 @@ internal static partial class HtmlToPdfConverter
         {
             if (el.Attrs is null || !el.Attrs.TryGetValue("class", out var cls) || string.IsNullOrEmpty(cls))
                 return false;
-            var found = false;
-            if (cls.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(c => c.Equals(clsPart, StringComparison.Ordinal))) { found = true; }
-            if (!found) return false;
+            if (!ClassListHolds(cls, clsPart)) return false;
         }
         return true;
+    }
+
+    /// <summary>Whether a class attribute's white-space separated list holds the name, read in place: the selector
+    /// tests run every rule of a sheet against every element, and splitting the list for each made most of their cost.</summary>
+    private static bool ClassListHolds(string classes, string name)
+    {
+        if (name.Length == 0) return false;
+        for (var at = classes.IndexOf(name, StringComparison.Ordinal); at >= 0; at = classes.IndexOf(name, at + 1, StringComparison.Ordinal))
+        {
+            var end = at + name.Length;
+            if ((at == 0 || char.IsWhiteSpace(classes[at - 1])) && (end == classes.Length || char.IsWhiteSpace(classes[end])))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Resolve one CSS property on a DOM element: inline style, then two-part
@@ -936,6 +1049,10 @@ internal static partial class HtmlToPdfConverter
             ["ledger"] = (1224.0, 792.0),
         };
 
+    /// <summary>A page margin's length: an explicit zero is a margin of zero (`@page { margin: 0 }` prints
+    /// edge to edge), where the general length reader keeps null for it.</summary>
+    private static double? PageMarginLength(string s) => IsZeroLength(s) ? 0.0 : TryParseLength(s);
+
     /// <summary>Read the document's <c>@page</c> at-rules (the general one and the
     /// <c>:first</c> page's) off its style blocks. Only sheets that reach paper are
     /// read — a <c>media="screen"</c> block styles the flow but never sizes the sheet.
@@ -994,7 +1111,7 @@ internal static partial class HtmlToPdfConverter
                 {
                     var m = SafeRegex.Match(body, @"\bmargin-" + prop + @"\s*:\s*([^;}]+)",
                         RegexOptions.IgnoreCase);
-                    return m.Success && TryParseLength(m.Groups[1].Value.Trim()) is { } v ? v : null;
+                    return m.Success && PageMarginLength(m.Groups[1].Value.Trim()) is { } v ? v : null;
                 }
                 // The `margin` shorthand's 1-to-4 values seed every side the longhands
                 // do not restate (CSS top / right / bottom / left order).
@@ -1006,7 +1123,7 @@ internal static partial class HtmlToPdfConverter
                         .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                     var vals = new List<double>();
                     foreach (var p in parts)
-                        if (TryParseLength(p) is { } pv) vals.Add(pv);
+                        if (PageMarginLength(p) is { } pv) vals.Add(pv);
                         else vals.Clear();
                     if (vals.Count is 1) { sT = sR = sB = sL = vals[0]; }
                     else if (vals.Count is 2) { sT = sB = vals[0]; sR = sL = vals[1]; }

@@ -281,6 +281,7 @@ public sealed partial class TextAbsorber
             }
             if (!sl.hasSameYLines && !sl.rtlMultiSpan)
             {
+                RelocateRowRevisits(sl);
                 // No reorder/merge needed — still insert the blank rows in place
                 // (from the end backwards so earlier offsets stay valid).
                 if (sl.blankFs > 0)
@@ -299,6 +300,81 @@ public sealed partial class TextAbsorber
             }
         }
         return true;
+    }
+
+    /// <summary>How many lines back a text object drawn back up onto a row is matched with that row (a row's
+    /// second address line, then its class cell: two; a few wrapped lines at most).</summary>
+    private const int RowRevisitLookback = 8;
+
+    /// <summary>A text object drawn back UP onto an earlier row's own baseline, right of where that row ends -
+    /// a table's class cell shown after the row's second address line - is a segment of that row: its text
+    /// joins the row's line at its own column and its own line goes. Only an exact baseline counts (a stamp a
+    /// little off a title's baseline stays a line of its own), and the page's other lines stand as they are:
+    /// the row formation, which joins by box overlap, is not run for this.</summary>
+    private void RelocateRowRevisits(SortLinesState sl)
+    {
+        var dropped = new HashSet<int>();
+        for (var i = 2; i < sl.lines.Length; i++)
+        {
+            if (double.IsNaN(sl.pageYs[i]) || double.IsNaN(sl.pageYs[i - 1]) || sl.pageYs[i] <= sl.pageYs[i - 1] + 2.0) continue;
+            if (string.IsNullOrWhiteSpace(sl.lines[i]) || RevisitedRow(sl, i, dropped) is not { } j) continue;
+            sl.lines[j] = JoinRowRevisit(sl.lines[j], sl.lines[i]);
+            sl.lineEdgeX[j] = Math.Max(sl.lineEdgeX[j], sl.lineEdgeX[i]);
+            dropped.Add(i);
+        }
+        if (dropped.Count == 0) return;
+        var keep = Enumerable.Range(0, sl.lines.Length).Where(k => !dropped.Contains(k)).ToList();
+        sl.lines = keep.Select(k => sl.lines[k]).ToArray();
+        sl.pageYs = keep.Select(k => sl.pageYs[k]).ToList();
+        sl.pageXs = keep.Select(k => sl.pageXs[k]).ToList();
+        sl.pageFs = keep.Select(k => sl.pageFs[k]).ToList();
+        sl.pageRot = keep.Select(k => sl.pageRot[k]).ToList();
+        sl.pageDesc = keep.Select(k => sl.pageDesc[k]).ToList();
+        sl.lineEdgeX = keep.Select(k => sl.lineEdgeX[k]).ToArray();
+        sl.singleSpaceGlyphLine = keep.Select(k => sl.singleSpaceGlyphLine[k]).ToArray();
+        sl.lineSpans = keep.Select(k => sl.lineSpans[k]).ToArray();
+        // (the recorded line positions stay one per emitted line)
+        foreach (var i in dropped.OrderByDescending(k => k))
+        {
+            var at = sl.yStartIndex + i;
+            if (at < _lineYPositions.Count) _lineYPositions.RemoveAt(at);
+            if (at < _lineXPositions.Count) _lineXPositions.RemoveAt(at);
+            if (at < _lineFontSizes.Count) _lineFontSizes.RemoveAt(at);
+            if (at < _lineIsRotated.Count) _lineIsRotated.RemoveAt(at);
+            if (at < _lineDescents.Count) _lineDescents.RemoveAt(at);
+        }
+        _text.Remove(sl.textStartOffset, _text.Length - sl.textStartOffset);
+        _text.Append(string.Join("\n", sl.lines));
+    }
+
+    /// <summary>The row line <paramref name="i"/> revisits: a text line a few lines back, not taken already, on
+    /// its exact baseline and ending left of where it starts; null when there is none.</summary>
+    private static int? RevisitedRow(SortLinesState sl, int i, HashSet<int> dropped)
+    {
+        // (the page's last line has no recorded x yet: its runs say where it starts)
+        var x = sl.pageXs[i];
+        if (double.IsNaN(x))
+            foreach (var s in sl.lineSpans[i])
+                if (double.IsNaN(x) || s.X < x) x = s.X;
+        if (double.IsNaN(x)) return null;
+        var fs = sl.pageFs[i]; if (double.IsNaN(fs) || fs <= 0) fs = 10.0;
+        for (var j = i - 2; j >= Math.Max(0, i - RowRevisitLookback); j--)
+        {
+            if (dropped.Contains(j) || double.IsNaN(sl.pageYs[j]) || string.IsNullOrWhiteSpace(sl.lines[j])) continue;
+            if (Math.Abs(sl.pageYs[i] - sl.pageYs[j]) > SameBaselineTol * fs) continue;
+            if (!double.IsNaN(sl.lineEdgeX[j]) && x >= sl.lineEdgeX[j] - sl.adjacencyTol) return j;
+        }
+        return null;
+    }
+
+    /// <summary>The revisiting line's text put on the row's line at its own column (its leading spaces are its
+    /// column on the page grid), one space after the row's text where that column lies inside it.</summary>
+    private static string JoinRowRevisit(string row, string revisit)
+    {
+        var column = revisit.Length - revisit.TrimStart(' ').Length;
+        var body = row.TrimEnd('\r');
+        var gap = column > body.Length ? column - body.Length : 1;
+        return body + new string(' ', gap) + revisit.TrimStart(' ');
     }
 
     /// <summary>Pairs every text line with its recorded y, x and size, and reads the page's row pitch from them.</summary>
@@ -639,13 +715,56 @@ public sealed partial class TextAbsorber
                 var aW = clampW.TryGetValue(a.Offset, out var acw) ? acw : a.Width;
                 var aEnd = a.X + (aW > 0 && !double.IsNaN(aW) ? aW : 0);
                 var gapW = b.X - aEnd;
-                if (gapW <= 0.35 * fallbackAdv) continue; // thin/backward: no real void
-                var step = gapW / (n + 1);
-                for (int t = 1; t <= n; t++)
-                    cells.Add((aEnd + step * t, step, ' '));
+                var thin = 0.35 * fallbackAdv;
+                if (gapW <= thin) continue; // thin/backward: no real void
+                // A line drawn out of order has other runs standing in the void between the
+                // two: the pad spaces go to what those runs leave of it.
+                var standing = lineSpans.Where(s => s.Offset != a.Offset && s.Offset != b.Offset)
+                    .Select(s => (s.X, s.X + (clampW.TryGetValue(s.Offset, out var cw) ? cw : s.Width)));
+                AppendPadSpaces(cells, n, Uncovered(aEnd, b.X, standing, thin), gapW);
             }
         }
         return true;
+    }
+
+    /// <summary>The stretches of a void that no run stands in, each wider than <paramref name="minWidth"/>.</summary>
+    private static List<(double From, double To)> Uncovered(double from, double to, IEnumerable<(double From, double To)> runs, double minWidth)
+    {
+        var free = new List<(double From, double To)> { (from, to) };
+        foreach (var run in runs)
+        {
+            if (!(run.To > run.From)) continue;
+            var left = new List<(double From, double To)>();
+            foreach (var stretch in free)
+            {
+                if (run.To <= stretch.From || run.From >= stretch.To) { left.Add(stretch); continue; }
+                if (run.From > stretch.From) left.Add((stretch.From, run.From));
+                if (run.To < stretch.To) left.Add((run.To, stretch.To));
+            }
+            free = left;
+        }
+        free.RemoveAll(stretch => stretch.To - stretch.From <= minWidth);
+        return free;
+    }
+
+    /// <summary>A void's pad spaces as cells spread evenly over its free stretches - as many of the
+    /// <paramref name="count"/> as the free share of the void's width holds, one at the least.</summary>
+    private static void AppendPadSpaces(List<(double x, double adv, char c)> cells, int count, List<(double From, double To)> free, double voidWidth)
+    {
+        var freeWidth = free.Sum(stretch => stretch.To - stretch.From);
+        if (freeWidth <= 0) return;
+        var spaces = Math.Max(1, (int)Math.Round(count * Math.Min(1, freeWidth / voidWidth)));
+        var step = freeWidth / (spaces + 1);
+        for (int t = 1; t <= spaces; t++)
+        {
+            var along = step * t;
+            foreach (var stretch in free)
+            {
+                var width = stretch.To - stretch.From;
+                if (along <= width) { cells.Add((stretch.From + along, step, ' ')); break; }
+                along -= width;
+            }
+        }
     }
 
     /// <summary>Folds one member line of an interleaved row into the row's cell grid.</summary>
@@ -909,13 +1028,17 @@ public sealed partial class TextAbsorber
     /// over the gap's blanks when they hold it, else widening the gap - so it reads where it is
     /// drawn, never at the row's end. False when no gap lies within the segment's length of the
     /// column.</summary>
+    /// <summary>How many grid columns a re-draw of the row's own words may lie off them.</summary>
+    private const int RedrawColumnSlack = 1;
+
     private bool SeatInRowGap(int rowStartLen, int abs, string body)
     {
         if (body.Length == 0) return false;
-        // The same words drawn twice over each other read once: the row already holds them within
-        // the segment's length of its column (the copy seated first may have moved to a gap).
-        var from = Math.Max(rowStartLen, abs - body.Length);
-        var to = Math.Min(_text.Length, abs + 2 * body.Length);
+        // The same words drawn twice over each other read once: the row already holds them at the
+        // segment's own column, give or take a cell (a re-draw that thickens them sits a hair off).
+        // A copy drawn a glyph or more further on is text of its own and is seated as such.
+        var from = Math.Max(rowStartLen, abs - RedrawColumnSlack);
+        var to = Math.Min(_text.Length, abs + body.Length + RedrawColumnSlack);
         if (to - from >= body.Length && _text.ToString(from, to - from).Contains(body, StringComparison.Ordinal))
             return true;
         for (var d = 0; d <= body.Length; d++)

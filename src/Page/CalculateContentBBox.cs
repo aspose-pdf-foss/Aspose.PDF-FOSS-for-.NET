@@ -92,6 +92,10 @@ public sealed partial class Page
         var rect = frag.Rectangle;
         if (rect is null || frag.ExtractionCtm is null || frag.Segments.Count == 0)
             return;
+        // A run of spaces draws nothing: like an upright one (IncludeTextSegmentBox) it adds
+        // no box, so a blank line under a flipped matrix does not pull the content box down.
+        if (string.IsNullOrWhiteSpace(frag.Text))
+            return;
 
         Text.TextSegment? seg0 = null;
 #pragma warning disable S1751 // takes the first segment

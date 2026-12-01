@@ -69,6 +69,7 @@ public sealed partial class SvgDevice
         _clipDefs.Clear();
         _clipCounter = 0;
         _gradientDefs.Clear();
+        _masks.Clear();
         _gradientCounter = 0;
         _pageWidth = mb.Width;
         _pageHeight = mb.Height;
@@ -167,6 +168,8 @@ public sealed partial class SvgDevice
         public int RenderMode;       // Tr
         // The id of the clipPath in force (null: unclipped); each element drawn under it refers to it.
         public string? ClipId;
+        // The id of the soft mask in force (null: none), the SVG mask each element drawn under it refers to.
+        public string? MaskId;
 
         // CTM as 6-element matrix [a b c d e f]; includes the page's PDF→SVG flip.
         public double[] Ctm = { 1, 0, 0, 1, 0, 0 };
@@ -183,6 +186,9 @@ public sealed partial class SvgDevice
         // operand-count gray inference (a "1 scn" full tint otherwise paints WHITE).
         public SoftwarePageRenderer.ImageColorSpaceInfo? FillCs;
         public SoftwarePageRenderer.ImageColorSpaceInfo? StrokeCs;
+        // The named colour space's components -> RGB as the renderers paint them (see ColorMapOf).
+        public Func<double[], (double r, double g, double b)>? FillColorMap;
+        public Func<double[], (double r, double g, double b)>? StrokeColorMap;
 
         public GState Clone()
         {
@@ -191,6 +197,7 @@ public sealed partial class SvgDevice
                 FillR = FillR, FillG = FillG, FillB = FillB,
                 StrokeR = StrokeR, StrokeG = StrokeG, StrokeB = StrokeB,
                 FillCs = FillCs, StrokeCs = StrokeCs,
+                FillColorMap = FillColorMap, StrokeColorMap = StrokeColorMap,
                 FillAlpha = FillAlpha, StrokeAlpha = StrokeAlpha,
                 BlendMode = BlendMode,
                 FontSize = FontSize, FontName = FontName,
@@ -202,7 +209,7 @@ public sealed partial class SvgDevice
                 TextLeading = TextLeading,
                 CharSpacing = CharSpacing, WordSpacing = WordSpacing,
                 HorizScale = HorizScale, TextRise = TextRise, RenderMode = RenderMode,
-                ClipId = ClipId,
+                ClipId = ClipId, MaskId = MaskId,
                 Ctm = (double[])Ctm.Clone(),
                 PatternBase = PatternBase, FillIsPattern = FillIsPattern, FillPaint = FillPaint,
             };
@@ -325,9 +332,10 @@ public sealed partial class SvgDevice
         return id;
     }
 
-    /// <summary>The clip-path attribute of an element drawn under the state's clip, or nothing.</summary>
+    /// <summary>The clip-path and mask attributes of an element drawn under the state's clip and soft mask, or
+    /// nothing. Both are in page space, so an element with a transform of its own carries them on a group.</summary>
     private static string ClipAttribute(GState gs) =>
-        gs.ClipId is null ? "" : $" clip-path=\"url(#{gs.ClipId})\"";
+        (gs.ClipId is null ? "" : $" clip-path=\"url(#{gs.ClipId})\"") + (gs.MaskId is null ? "" : $" mask=\"url(#{gs.MaskId})\"");
 
     /// <summary>Transform a point by an affine matrix.</summary>
     private static (double x, double y) Apply(double[] m, double x, double y) =>

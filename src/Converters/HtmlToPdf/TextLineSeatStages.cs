@@ -23,6 +23,9 @@ internal static partial class HtmlToPdfConverter
             // the new page top (a continuation page's first paragraph baseline
             // = topMargin + p-gap + ascent, not topMargin + ascent).
             if (bt.uaFlow && bt.metrics.firstLineOfBlock) bt.flow.y -= bt.block.MarginTop;
+            // (...and its top padding, which is the box's and goes over with it - Chrome: an invoice line's italic
+            //  heading opens a continuation page 15px under the page box, as it opens one mid-page)
+            if (bt.uaFlow && bt.metrics.firstLineOfBlock && bt.block.PadTop > 0) bt.flow.y -= bt.block.PadTop;
             // The sheet-typography flow's continuation line hangs its box from the content top.
             if (bt.profile.sheetBoxFlow && bt.block.FontFamily is { Length: > 0 } contFace
                 && WinMetricsFor(contFace) is not null && bt.metrics.blockFontSize > 0)

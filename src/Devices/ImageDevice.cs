@@ -243,6 +243,18 @@ public abstract class ImageDevice
     /// the bare paper stays transparent instead of being flattened onto white.</summary>
     protected RgbaBuffer RenderPage(Page page, bool transparentBackground)
     {
+        // One page at a time for a document, and for a renderer: a document's reader keeps
+        // one place in its file and one set of caches, and a renderer keeps the state of
+        // the page it is drawing, so pages handed over from several threads at once - one
+        // device shared by a parallel loop - are drawn in turn. The encoding of each
+        // finished page stays with its own thread.
+        lock (page.Reader.RenderGate)
+        lock (_renderer)
+            return RenderPageInTurn(page, transparentBackground);
+    }
+
+    private RgbaBuffer RenderPageInTurn(Page page, bool transparentBackground)
+    {
         // A form a viewer has to build from XFA packets is laid out before its first page is drawn.
         page = Document.PageToRead(page);
         LayOutPendingParagraphs(page);
@@ -298,7 +310,80 @@ public abstract class ImageDevice
         if (TargetWidth <= 0 || TargetHeight <= 0) return rendered;
         if (rendered.Width == TargetWidth && rendered.Height == TargetHeight) return rendered;
 
-        return ResampleBilinear(rendered, TargetWidth, TargetHeight);
+        // A smaller target takes, for each of its pixels, the average of the rendered area
+        // that pixel covers: four neighbouring samples skip most of a 3:1 reduction and
+        // leave small text broken. An enlargement interpolates.
+        return rendered.Width > TargetWidth || rendered.Height > TargetHeight
+            ? ResampleByArea(rendered, TargetWidth, TargetHeight)
+            : ResampleBilinear(rendered, TargetWidth, TargetHeight);
+    }
+
+    /// <summary>The source pixels one target pixel covers along an axis, each with the share
+    /// of it that lies inside the target pixel.</summary>
+    private static (int First, double[] Weights)[] AreaSpans(int srcLength, int dstLength)
+    {
+        var spans = new (int, double[])[dstLength];
+        var scale = (double)srcLength / dstLength;
+        for (var d = 0; d < dstLength; d++)
+        {
+            double from = d * scale, to = Math.Min(srcLength, (d + 1) * scale);
+            var first = Math.Min(srcLength - 1, (int)from);
+            var last = Math.Max(first, Math.Min(srcLength - 1, (int)Math.Ceiling(to) - 1));
+            var weights = new double[last - first + 1];
+            var total = 0.0;
+            for (var i = first; i <= last; i++)
+            {
+                var share = Math.Max(0, Math.Min(to, i + 1) - Math.Max(from, i));
+                weights[i - first] = share;
+                total += share;
+            }
+            // A span of no measurable width (an enlarged axis at a pixel edge) is its first pixel.
+            if (total <= 0) { weights[0] = 1; total = 1; }
+            for (var i = 0; i < weights.Length; i++) weights[i] /= total;
+            spans[d] = (first, weights);
+        }
+        return spans;
+    }
+
+    /// <summary>Resample an RGBA buffer to a smaller pixel size by area averaging: each target
+    /// pixel is the mean of the source area it covers, columns first and then rows.</summary>
+    private static RgbaBuffer ResampleByArea(RgbaBuffer src, int dstW, int dstH)
+    {
+        const int channels = 4;
+        var columns = AreaSpans(src.Width, dstW);
+        var rows = AreaSpans(src.Height, dstH);
+        var narrowed = new double[dstW * src.Height * channels];
+        for (var y = 0; y < src.Height; y++)
+        {
+            var rowAt = y * src.Width * channels;
+            for (var x = 0; x < dstW; x++)
+            {
+                var (first, weights) = columns[x];
+                var at = (y * dstW + x) * channels;
+                for (var i = 0; i < weights.Length; i++)
+                {
+                    var from = rowAt + (first + i) * channels;
+                    for (var c = 0; c < channels; c++) narrowed[at + c] += src.Data[from + c] * weights[i];
+                }
+            }
+        }
+
+        var dst = new byte[dstW * dstH * channels];
+        for (var y = 0; y < dstH; y++)
+        {
+            var (first, weights) = rows[y];
+            for (var x = 0; x < dstW; x++)
+            {
+                var at = (y * dstW + x) * channels;
+                for (var c = 0; c < channels; c++)
+                {
+                    var sum = 0.0;
+                    for (var i = 0; i < weights.Length; i++) sum += narrowed[((first + i) * dstW + x) * channels + c] * weights[i];
+                    dst[at + c] = (byte)Math.Min(byte.MaxValue, Math.Round(sum));
+                }
+            }
+        }
+        return new RgbaBuffer(dst, dstW, dstH);
     }
 
     // Out-of-memory guard: a page whose natural pixel count at the requested DPI

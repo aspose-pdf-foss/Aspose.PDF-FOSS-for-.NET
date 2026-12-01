@@ -33,7 +33,9 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
         _scope = BuildScope(resources);
 
         var contentBytes = SoftwarePageRenderer.GetPageContent(gp.page.Dict, _reader);
-        _patternBaseCtm = gp.initialPageCtm;
+        // Set for the page content phase even on a page with no base transform (identity), so a form's Do can
+        // re-anchor the patterns its content uses (see DrawFormXObject).
+        _patternBaseCtm = gp.initialPageCtm ?? new double[] { 1, 0, 0, 1, 0, 0 };
         RenderContentStream(contentBytes, gp.initialPageCtm, null);
         _patternBaseCtm = null;
 

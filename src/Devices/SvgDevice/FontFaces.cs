@@ -84,6 +84,8 @@ public sealed partial class SvgDevice
         // An installed face standing in for the font: its codes are known through the font's
         // encoding alone, and its family carries the weight and slant the run must ask for.
         public bool HostFace { get; init; }
+        // The ascent and descent the font declares, in the program's units: the subset's line metrics.
+        public (short Ascent, short Descent)? Vertical { get; init; }
         public bool Bold { get; init; }
         public bool Italic { get; init; }
 
@@ -132,6 +134,7 @@ public sealed partial class SvgDevice
                     EncodingGids = cid is null ? SoftwarePageRenderer.BuildEncodingGidMap(fonts, reader, ResourceName, source) : null,
                     UndefinedCodes = cid is null ? SoftwarePageRenderer.BuildUndefinedCodes(font, reader) : null,
                     HostFace = !embedded,
+                    Vertical = embedded ? DeclaredVertical(font, reader, source.UnitsPerEm) : null,
                     Bold = bold,
                     Italic = italic,
                 };
@@ -140,6 +143,24 @@ public sealed partial class SvgDevice
             {
                 return null; // a program that does not load keeps the generic family
             }
+        }
+
+        /// <summary>The ascent and descent the font's descriptor declares, in the program's units. A subset carries
+        /// the face's line metrics, not the extent of the few glyphs it holds: a reader places a line's box by them,
+        /// and a heading of ideographs set in a face whose descriptor goes deeper than its em box sat 0.4 pt high once
+        /// read back. Null when the descriptor declares no ascent above the baseline and descent below it.</summary>
+        private static (short Ascent, short Descent)? DeclaredVertical(PdfDictionary font, PdfReader reader, int unitsPerEm)
+        {
+            var holder = font;
+            if (font.GetName("Subtype") == "Type0")
+                holder = reader.ResolveArray(font.Get("DescendantFonts")) is { Count: > 0 } descendants
+                    ? reader.ResolveDict(descendants[0]) : null;
+            var descriptor = reader.ResolveDict(holder?.Get("FontDescriptor"));
+            if (descriptor?.Get("Ascent") is not { } a || descriptor.Get("Descent") is not { } d) return null;
+            double ascent = Num(reader.Resolve(a) ?? a), descent = Num(reader.Resolve(d) ?? d);
+            if (ascent <= 0 || descent >= 0) return null;
+            var scale = (unitsPerEm > 0 ? unitsPerEm : 1000) / 1000.0;
+            return ((short)Math.Round(ascent * scale), (short)Math.Round(descent * scale));
         }
 
         /// <summary>The glyph a code draws, 0 for none - the renderer's resolution for the font kind.</summary>
@@ -298,7 +319,7 @@ public sealed partial class SvgDevice
             if (_charToGlyph.Count == 0) return null;
             try
             {
-                var ttf = CffToTrueType.BuildSubset(_program.Source, _charToGlyph);
+                var ttf = CffToTrueType.BuildSubset(_program.Source, _charToGlyph, _program.Vertical);
                 return ttf is null ? null : CffToTrueType.MakeShippable(ttf);
             }
             catch

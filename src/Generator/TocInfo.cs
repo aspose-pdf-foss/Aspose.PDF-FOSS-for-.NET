@@ -235,16 +235,33 @@ public partial class Heading : BaseParagraph
 
     /// <summary>The height <see cref="Build(Page, double, double, string, string)"/> takes at
     /// <paramref name="x"/> on <paramref name="page"/>, without drawing it.</summary>
-    internal double MeasureHeight(Page page, double x)
+    internal double MeasureHeight(Page page, double x, double rightMargin = DefaultHeadingRightMargin)
     {
-        var tb = WrapLines(page, x);
+        var tb = WrapLines(page, x, rightMargin);
         return tb.fontSize + (tb.lines.Count - 1) * tb.lineSpacing;
     }
 
+    /// <summary>The right margin a heading wraps against when its caller names none.</summary>
+    internal const double DefaultHeadingRightMargin = 72;
+
+    /// <summary>The distance from a numbered heading's label start to its text: a tab stop
+    /// the text starts at, or the label's own end when the label is wider.</summary>
+    private const double LabelTabPt = 20;
+
+    /// <summary>The face a content heading is set in: its own font, else its first segment's;
+    /// Helvetica when neither names one. It was always Helvetica.</summary>
+    private Document.TocEntryFace HeadingFace()
+    {
+        var font = TextState.ExplicitFont ?? Segments.FirstOrDefault(s => !string.IsNullOrEmpty(s.Text))?.TextState.ExplicitFont;
+        return font is not null && Document.TocEntryFace.Of(font, Color.Black) is { } face
+            ? face : Document.TocEntryFace.Standard("Helvetica", Color.Black);
+    }
+
     /// <summary>The heading's size, line pitch and its text wrapped to the page width.</summary>
-    private TocBuildState WrapLines(Page page, double x)
+    private TocBuildState WrapLines(Page page, double x, double rightMargin)
     {
         var tb = new TocBuildState();
+        tb.face = HeadingFace();
         tb.totalText = string.Join("", Segments.Select(s => s.Text));
         // Real Helvetica advances for the wrap: the crude half-em estimate
         // under-fills typical lines (breaking ~10 chars early); each line
@@ -264,18 +281,26 @@ public partial class Heading : BaseParagraph
         else
             tb.fontSize = Segments.FirstOrDefault(s => s.TextState.FontSizeTouched)?.TextState.FontSize
                 ?? (Segments.Count > 0 ? Segments[1].TextState.FontSize : 12);
+        // Wrapped lines pitch one font size apart, as a text fragment's do (a 10 pt heading
+        // steps 10, where it stepped 12), unless the segment sets its own leading.
         tb.lineSpacing = Segments.Count > 0 && Segments[1].TextState.LineSpacing > 0
             ? Segments[1].TextState.LineSpacing
-            : tb.fontSize * 1.2;
+            : tb.fontSize;
 
-        tb.availWidth = page.LayoutFrameWidth - x - 72; // right margin
+        // The text wraps at the page's right margin (it wrapped 72 pt from the edge whatever
+        // the margin), measured in the face it is drawn in.
+        tb.availWidth = page.LayoutFrameWidth - x - rightMargin;
+        var face = tb.face;
+        var helvetica = face.Program is null && face.Std14 == "Helvetica";
+        var size = tb.fontSize;
+        tb.measure = s => helvetica ? MeasureHelv(s, size) : face.Measure(s, size);
 
         tb.lines = new List<string>();
         tb.cur = new System.Text.StringBuilder();
         foreach (var word in tb.totalText.Split(' '))
         {
             var trial = tb.cur.Length == 0 ? word : tb.cur + " " + word;
-            if (MeasureHelv(trial, tb.fontSize) <= tb.availWidth || tb.cur.Length == 0)
+            if (tb.measure(trial) <= tb.availWidth || tb.cur.Length == 0)
             {
                 if (tb.cur.Length > 0) tb.cur.Append(' ');
                 tb.cur.Append(word);
@@ -292,10 +317,24 @@ public partial class Heading : BaseParagraph
     }
 
     internal (byte[] content, double height) Build(Page page, double x, double y,
-        string fontName, string numberPrefix)
+        string fontName, string numberPrefix, double rightMargin = DefaultHeadingRightMargin)
     {
-        var tb = WrapLines(page, x);
+        var tb = WrapLines(page, x, rightMargin);
         tb.builder = new Content.ContentStreamBuilder();
+        // The heading's own face, when it names one: a Standard-14 font by its resource, a
+        // TrueType face embedded and shown by glyph id.
+        var face = tb.face;
+        var faceFont = face.Std14 == "Helvetica" ? fontName : Table.RegisterFont(page, face.Std14);
+        byte[]? Glyphs(string s)
+        {
+            if (face.Program is not { } program || s.Length == 0) return null;
+            var (res, hex) = Aspose.Pdf.Text.Type0FontEmbedder.Embed(Table.ResolvePageFontDict(page), program,
+                face.Name, s, stripSpacesInBaseFont: true);
+            faceFont = res;
+            return hex;
+        }
+        var lineGlyphs = tb.lines.Select(Glyphs).ToList();
+        var prefixGlyphs = Glyphs(numberPrefix);
 
         tb.capHeight = Aspose.Pdf.Text.Standard14Fonts.GetCapHeight("Helvetica");
         tb.ascent = tb.capHeight > 0 ? tb.capHeight / 1000.0 * tb.fontSize : tb.fontSize * 0.7;
@@ -313,13 +352,18 @@ public partial class Heading : BaseParagraph
         tb.textX = x;
         if (numberPrefix.Length > 0)
         {
-            tb.builder.BeginText().SetFont(fontName, tb.fontSize).SetFillColor(0, 0, 0)
-                .MoveTextPosition(x, tb.baseline).ShowText(numberPrefix).EndText();
-            tb.textX = x + 20;
+            tb.builder.BeginText().SetFont(faceFont, tb.fontSize).SetFillColor(0, 0, 0)
+                .MoveTextPosition(x, tb.baseline);
+            if (prefixGlyphs is not null) tb.builder.ShowTextHex(prefixGlyphs);
+            else tb.builder.ShowText(numberPrefix);
+            tb.builder.EndText();
+            // The text starts at the label's tab stop, or where a label wider than the stop
+            // ends ("1.1.1.1  " runs past it): it used to start at the stop and overprint.
+            tb.textX = x + System.Math.Max(LabelTabPt, tb.measure(numberPrefix));
         }
 
         tb.builder.BeginText();
-        tb.builder.SetFont(fontName, tb.fontSize);
+        tb.builder.SetFont(faceFont, tb.fontSize);
         tb.builder.SetFillColor(0, 0, 0);
         tb.builder.MoveTextPosition(tb.textX, tb.baseline);
 
@@ -332,7 +376,8 @@ public partial class Heading : BaseParagraph
                 tb.builder.MoveTextPosition(x - tb.textX, -tb.lineSpacing);
             else if (i > 1)
                 tb.builder.MoveTextPosition(0, -tb.lineSpacing);
-            tb.builder.ShowText(tb.lines[i]);
+            if (lineGlyphs[i] is { } glyphs) tb.builder.ShowTextHex(glyphs);
+            else tb.builder.ShowText(tb.lines[i]);
         }
         tb.builder.EndText();
 

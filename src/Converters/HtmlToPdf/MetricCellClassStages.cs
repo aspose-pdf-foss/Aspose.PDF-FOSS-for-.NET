@@ -30,6 +30,8 @@ internal static partial class HtmlToPdfConverter
             {
                 var bwm2 = SafeRegex.Match(bVal, @"([\d.]+)\s*px");
                 if (bwm2.Success) mc.WidthPx = DtpNum(bwm2.Groups[1].Value) * PxPt;
+                // (...and in points, inches or centimetres: the same fixed width)
+                else if (TryParseLength(bVal) is > 0 and var bwLen) mc.WidthPx = bwLen;
                 // a class PERCENT width pins its column only when the
                 // table is over-constrained (see the width solve)
                 else if (SafeRegex.Match(bVal, @"([\d.]+)\s*%") is { Success: true } bwPct)
@@ -49,6 +51,13 @@ internal static partial class HtmlToPdfConverter
                 // (a UA form cell's class height is its CONTENT box, banding the row like an
                 // inline one - measured: 26 px rows pitch 22.5 = 19.5 + the pads + the spacing)
                 if (bph.Success && mps.uaFormCells) mc.HeightStylePt = Math.Max(mc.HeightStylePt, DtpNum(bph.Groups[1].Value) * PxPt);
+                // (...and in centimetres, millimetres, inches or points: the height of the cell's content box,
+                //  its padding and rule on top - Chrome: `.note { height: 2.8cm }` under 4 px pads bands 86 pt)
+                if (!bph.Success && TryParseLength(bVal) is > 0 and var bhLen)
+                {
+                    mc.HeightPt = bhLen;
+                    mc.HeightIsContentBox = true;
+                }
                 break;
             }
             case "border-left":
@@ -73,13 +82,15 @@ internal static partial class HtmlToPdfConverter
             "em" => DtpNum(bp.Groups[1].Value) * (mc.FontSize ?? mps.fontSize),
             _ => DtpNum(bp.Groups[1].Value),
         };
+        // (a ruled grid whose padding was read off the sheet's cell rule already pads its rows by it)
+        var pastGridPad = mps.ptFormCells || (mps.cellPadFromSheet && (mps.collapsedGrid || mps.bordered));
         switch (prop)
         {
             // th { padding-top: 1em } grows the row above its text.
-            case "padding-top": mc.PadTopPt = mps.ptFormCells ? Math.Max(0, bpPt - mps.cellPadPt) : bpPt; break;
+            case "padding-top": mc.PadTopPt = pastGridPad ? Math.Max(0, bpPt - mps.cellPadPt) : bpPt; break;
             case "padding-left": mc.PadLeft = bpPt; break;
             case "padding-right": mc.PadRight = bpPt; break;
-            default: mc.PadBottomPt = mps.ptFormCells ? Math.Max(0, bpPt - mps.cellPadPt) : bpPt; break;
+            default: mc.PadBottomPt = pastGridPad ? Math.Max(0, bpPt - mps.cellPadPt) : bpPt; break;
         }
     }
 

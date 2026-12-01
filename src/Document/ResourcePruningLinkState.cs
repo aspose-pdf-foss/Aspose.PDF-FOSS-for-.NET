@@ -12,6 +12,10 @@ public sealed partial class Document
         /// <summary>Every stream compared, in the order the first of equal ones becomes the one kept.</summary>
         public readonly List<(int id, int generation, PdfStream stream, string contentHash)> streams = [];
 
+        /// <summary>The font and font descriptor dictionaries compared alongside the streams: once their
+        /// programs are linked, two copies of one font differ in nothing but their object numbers.</summary>
+        public readonly List<(int id, int generation, PdfDictionary dict)> dicts = [];
+
         /// <summary>The ids of streams held inline.</summary>
         public readonly Dictionary<PdfStream, int> inlineIds = new(ReferenceEqualityComparer.Instance);
 

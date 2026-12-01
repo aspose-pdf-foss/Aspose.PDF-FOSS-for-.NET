@@ -34,6 +34,18 @@ public sealed partial class Document
             if (fx.fbox.Margin?.Bottom > 0) fx.flow.AdvanceY(fx.fbox.Margin.Bottom);
         }
         else if (fx.fbox.PositioningMode == ParagraphPositioningMode.Default
+                 && fx.fbox.Left == 0 && fx.fbox.Top > 0 && fx.fbox.Width <= 0 && fx.fbox.Height <= 0
+                 && fx.fbox.ColumnInfo is { ColumnCount: > 1 }
+                 && fx.fbox.Paragraphs.Any(p => p is Table))
+        {
+            // A box of columns holding a table, set Top below the cursor: its children pour
+            // down the columns from there like those of a box with no offset. The box writer
+            // it used to go to places text alone - the table was left out.
+            fx.flow.AdvanceY(fx.fbox.Top);
+            PlaceDissolvedBox(fx);
+            if (fx.fbox.Margin?.Bottom > 0) fx.flow.AdvanceY(fx.fbox.Margin.Bottom);
+        }
+        else if (fx.fbox.PositioningMode == ParagraphPositioningMode.Default
                  && fx.fbox.Height <= 0 && !fx.fboxIsVisibleBox
                  && fx.fbox.Paragraphs.Count > 0
                  && fx.fbox.Paragraphs.All(p => p is Text.TextFragment))
@@ -272,7 +284,13 @@ public sealed partial class Document
             var savedFbTop = fx.fbox.Top;
             var savedFbLeft = fx.fbox.Left;
             fx.fbox.PositioningMode = ParagraphPositioningMode.Absolute;
-            fx.fbox.Top = fx.page.LayoutFrameHeight - fx.flow.CurrentY + fx.fbox.Top;
+            var anchoredTop = fx.page.LayoutFrameHeight - fx.flow.CurrentY + fx.fbox.Top;
+            // A box the cursor would push past the page's bottom margin (Top = 210 below a 600 pt
+            // graph) is seated from the content top instead, as an absolute box is: anchored at
+            // the cursor it was drawn off the page.
+            var overflows = fx.fbox.Height > 0
+                && anchoredTop + fx.fbox.Height > fx.page.LayoutFrameHeight - fx.marginBottom;
+            fx.fbox.Top = overflows ? fx.marginTop + fx.fbox.Top : anchoredTop;
             fx.fbox.Left = fx.marginLeft + fx.fbox.Left;
             fx.fbox.PageBottomMargin = fx.marginBottom;
             fx.page.AddFloatingBox(fx.fbox);
@@ -304,11 +322,40 @@ public sealed partial class Document
         }
     }
 
+    /// <summary>The background and border of a dissolved box, over the content width from
+    /// <paramref name="top"/> down to <paramref name="bottom"/>, written where the flow stands.</summary>
+    private static void DrawDissolvedChrome(FloatingBoxParagraphState fx, double top, double bottom)
+    {
+        var chromeW = fx.page.LayoutFrameWidth - fx.marginRight - fx.marginLeft;
+        var chromeH = top - bottom;
+        if (chromeW <= 0 || chromeH <= 0) return;
+        var cb = new Content.ContentStreamBuilder();
+        cb.SaveState();
+        if (fx.fbox.BackgroundColor is { } chromeBg)
+            FloatingBox.FillBackground(cb, fx.page, chromeBg, fx.marginLeft, bottom, chromeW, chromeH);
+        if (fx.fbox.Border is { } chromeBorder && chromeBorder.HasAnySide)
+            FloatingBox.StrokeBorder(cb, chromeBorder, fx.marginLeft, bottom, chromeW, chromeH);
+        cb.RestoreState();
+        fx.flow.InjectContentAtCursor(cb.Build());
+    }
+
     /// <summary></summary>
     private void PlaceDissolvedBox(FloatingBoxParagraphState fx)
     {
         var chromeTop = fx.flow.CurrentY;
         var chromePage = fx.flow.CurrentPage;
+        // The box's padding insets its content inside the chrome: Padding 15 starts the first line
+        // 15 pt lower and 15 pt further right, and the next paragraph follows 15 pt below the last.
+        var pad = fx.fbox.Padding;
+        var padLeft = pad?.Left ?? 0;
+        var padRight = pad?.Right ?? 0;
+        if (pad?.Top > 0) fx.flow.AdvanceY(pad.Top);
+        // (the side padding narrows the box's one column: the flow seats its lines in the frame it
+        //  is given, as an offset box's column is given above)
+        (double[] lefts, double[] widths)? padded = (padLeft > 0 || padRight > 0) && (fx.fbox.ColumnInfo?.ColumnCount ?? 0) <= 1
+            ? (new[] { fx.marginLeft + padLeft },
+               new[] { Math.Max(0, fx.page.LayoutFrameWidth - fx.marginRight - padRight - fx.marginLeft - padLeft) })
+            : null;
         FlowLayout.DissolvedBandPlan? plan = null;
         if (!fx.flow.IsDryRun && DissolvedBoxHasNotes(fx.fbox))
         {
@@ -326,30 +373,39 @@ public sealed partial class Document
                 fx.pl.fontName = dryFontName;
                 LayoutDissolvedFloatingBox(fx.fbox, dryFlow, dryPage, fx.tocEntries, fx.pl, dryCounters,
                     new List<(byte[] content, double width, double height)>(),
-                    fx.marginLeft, fx.marginRight, fx.marginBottom);
+                    fx.marginLeft, fx.marginRight, fx.marginBottom, padded);
                 return dryFlow;
             });
             fx.pl.fontName = dryFontName;
             fx.flow.ApplyDissolvedPlan(plan);
         }
-        LayoutDissolvedFloatingBox(fx.fbox, fx.flow, fx.page, fx.tocEntries, fx.pl, fx.headingAutoCounters,
-            fx.overflowPages, fx.marginLeft, fx.marginRight, fx.marginBottom);
-        if (fx.fboxChromeOnFlow && !fx.flow.IsDryRun && ReferenceEquals(chromePage, fx.flow.CurrentPage))
+        // Columns and tables are written to the page as they are laid out, so chrome drawn after
+        // them would cover them: such a box is measured in a dry run first and its chrome drawn
+        // ahead of its content. (Plain text is drawn later than the chrome whatever the order.)
+        var chromeAhead = false;
+        if (fx.fboxChromeOnFlow && !fx.flow.IsDryRun
+            && (fx.fbox.ColumnInfo is { ColumnCount: > 1 } || fx.fbox.Paragraphs.Any(p => p is Table)))
         {
-            var chromeW = fx.page.LayoutFrameWidth - fx.marginRight - fx.marginLeft;
-            var chromeH = chromeTop - fx.flow.CurrentY;
-            if (chromeW > 0 && chromeH > 0)
+            var dryFontName = fx.pl.fontName;
+            var dryPage = fx.page.CreateDetachedSibling();
+            dryPage.Footer = fx.page.Footer;
+            var dryFlow = fx.flow.CreateDryRun(dryPage);
+            LayoutDissolvedFloatingBox(fx.fbox, dryFlow, dryPage, fx.tocEntries, fx.pl,
+                new Dictionary<int, int>(fx.headingAutoCounters),
+                new List<(byte[] content, double width, double height)>(),
+                fx.marginLeft, fx.marginRight, fx.marginBottom, padded);
+            fx.pl.fontName = dryFontName;
+            if (!dryFlow.HasOverflowed)
             {
-                var cb = new Content.ContentStreamBuilder();
-                cb.SaveState();
-                if (fx.fbox.BackgroundColor is { } chromeBg)
-                    FloatingBox.FillBackground(cb, fx.page, chromeBg, fx.marginLeft, fx.flow.CurrentY, chromeW, chromeH);
-                if (fx.fbox.Border is { } chromeBorder && chromeBorder.HasAnySide)
-                    FloatingBox.StrokeBorder(cb, chromeBorder, fx.marginLeft, fx.flow.CurrentY, chromeW, chromeH);
-                cb.RestoreState();
-                fx.flow.InjectContentAtCursor(cb.Build());
+                DrawDissolvedChrome(fx, chromeTop, dryFlow.CurrentY - (pad?.Bottom ?? 0));
+                chromeAhead = true;
             }
         }
+        LayoutDissolvedFloatingBox(fx.fbox, fx.flow, fx.page, fx.tocEntries, fx.pl, fx.headingAutoCounters,
+            fx.overflowPages, fx.marginLeft, fx.marginRight, fx.marginBottom, padded);
+        if (pad?.Bottom > 0) fx.flow.AdvanceY(pad.Bottom);
+        if (!chromeAhead && fx.fboxChromeOnFlow && !fx.flow.IsDryRun && ReferenceEquals(chromePage, fx.flow.CurrentPage))
+            DrawDissolvedChrome(fx, chromeTop, fx.flow.CurrentY);
         // Of the box's own margins only the bottom one acts: it is the gap
         // between the box's last line and the next paragraph. Top and Left
         // do not move a dissolved box (measured 2026-08-23 with each margin

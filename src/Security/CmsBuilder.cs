@@ -110,7 +110,7 @@ internal static partial class CmsBuilder
     /// </summary>
     public static byte[] CreateDetachedSignature(byte[] hash, PdfCertificate certificate,
         DigestHashAlgorithm digest = DigestHashAlgorithm.Sha256, Forms.SignHash? signer = null,
-        Func<byte[], byte[]>? timestamp = null, byte[]? encapsulatedContent = null)
+        Func<byte[], byte[]>? timestamp = null, byte[]? encapsulatedContent = null, bool includeChain = true)
     {
         // Sign the hash (SHA-256 by default, SHA-1 for adbe.pkcs7.sha1). RSA uses the
         // hand-rolled PKCS#1 v1.5 path; DSA/ECDSA delegate to the platform key (r,s emitted
@@ -154,10 +154,13 @@ internal static partial class CmsBuilder
                             eci.WriteContextConstructed(0, content => content.WriteOctetString(encapsulatedContent));
                     });
 
-                    // certificates: [0] IMPLICIT SET { certificate }
+                    // certificates: [0] IMPLICIT SET { the signer's certificate, then the chain its PFX carried } -
+                    // a verifier builds the chain from the signature itself, with no store or fetch to reach the issuer.
                     sd.WriteContextConstructed(0, certs =>
                     {
                         certs.WriteRaw(certificate.CertificateDer);
+                        if (includeChain)
+                            foreach (var der in certificate.ChainDer) certs.WriteRaw(der);
                     });
 
                     // signerInfos: SET { SignerInfo }

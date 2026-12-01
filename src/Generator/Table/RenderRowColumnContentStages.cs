@@ -379,8 +379,9 @@ public partial class Table
         // Its runs still keep their PLACES: the marker column and the
         // item indent survive, drawn in the table's Standard-14 face.
         if (!DrawStyledLineRuns(rc)) return;
-        if (rc.line.BaseFont is { } namedFace && rc.page is not null) rc.plResolvedFont = RegisterFont(rc.page, namedFace);
-        else if (rc.line.Bold && rc.page is not null) rc.plResolvedFont = RegisterFont(rc.page, "Helvetica-Bold");
+        // A continuation slice registers a named or bold face on the start page, as its runs do.
+        if (rc.line.BaseFont is { } namedFace && (rc.page ?? _buildPage) is { } namedPage) rc.plResolvedFont = RegisterFont(namedPage, namedFace);
+        else if (rc.line.Bold && (rc.page ?? _buildPage) is { } boldPage) rc.plResolvedFont = RegisterFont(boldPage, "Helvetica-Bold");
         else rc.plResolvedFont = rc.fontName;
         if (NestedTableRender
             && (rc.line.LinkRuns is { Count: > 0 } || rc.line.Hyperlink is not null))
@@ -597,9 +598,10 @@ public partial class Table
         }
         if (rc.cssCell && rc.line.BoxH > 0) rc.lineTop = rc.cssTop;
         else if (DwFormCells) rc.lineTop = rc.slice.TopY - rc.contentTop - rc.dwLineOff;
-        // XML-generator: cumulative own-size pitch
-        // (14/10/14 stacks at 14, then 10, …).
-        else if (XmlGeneratorModel && rc.xmlMixedSizes) rc.lineTop = rc.xmlTop;
+        // XML-generator and generator cells: cumulative own-size pitch
+        // (14/10/14 stacks at 14, then 10, …) - an 18 pt line over 8 pt ones in a
+        // generator cell pitched every line at 18 and ran the cell's text out of its row.
+        else if ((XmlGeneratorModel || GeneratorCellModel) && rc.xmlMixedSizes) rc.lineTop = rc.xmlTop;
         // Each line the cell declared a box for advances by its OWN box,
         // so the tops are summed rather than multiplied out.
         else if (DeclaresLineBox(rc.line)) rc.lineTop = rc.slice.TopY - rc.contentTop - DeclaredLinesHeight(rc, li);
@@ -652,9 +654,8 @@ public partial class Table
         {
             foreach (var (rdK, rdC) in rdDecs)
             {
-                var rdCol = rdK <= 2
-                    ? rc.line.ForegroundColor ?? Color.FromArgb(0, 0, 0)
-                    : rdC ?? Color.FromArgb(0, 0, 0);
+                // A text-decoration run states its own colour (text-decoration-color) or takes the text's.
+                var rdCol = rdC ?? (rdK <= 2 ? rc.line.ForegroundColor : null) ?? Color.FromArgb(0, 0, 0);
                 rc.builder.SetStrokeColor(rdCol.R / 255.0, rdCol.G / 255.0, rdCol.B / 255.0);
                 rc.builder.SetLineWidth(rdK <= 2
                     ? Aspose.Pdf.Converters.HtmlToPdfConverter.RedlineDecorWidthEm * rc.line.FontSize
@@ -698,7 +699,11 @@ public partial class Table
         // so it is measured exactly: the bare AFM advance its own planner
         // wrapped it with, not the HTML dialects' ~5 % estimate, which would
         // seat a centred line half the inflation off its middle.
-        else if (DeclaresLineBox(rc.line)) rc.w = MeasureWidthExactAfm(rc.line.Text, rc.line.FontSize);
+        // A right-aligned line of a table built through the generator API is placed by the same bare
+        // advance it wraps with: the estimate left a Helvetica line its 5 % short of the cell's edge.
+        // (A justified line spreads by the estimate, which its face's real advance needs.)
+        else if (DeclaresLineBox(rc.line) || (GeneratorDialect && rc.line.Align == HorizontalAlignment.Right))
+            rc.w = MeasureWidthExactAfm(rc.line.Text, rc.line.FontSize);
         else rc.w = MeasureWidth(rc.line.Text, rc.line.FontSize);
         // Over-declared grid dialect: a Type0 line centres on the
         // width its OWN face will draw — the Standard-14 measure
@@ -719,12 +724,15 @@ public partial class Table
         return true;
     }
 
-    /// <summary>A Type0 line draws through its CID face, glyph by glyph, with its own advances and the line's decorations; false when it drew the whole line.</summary>
-    private static bool DrawType0Line(RowColumnState rc)
+    /// <summary>A Type0 line draws through its CID face, glyph by glyph, with its own advances and the line's decorations; false when it drew the whole line.
+    /// A continuation slice has no page yet: its face embeds on the table's start page, whose
+    /// font resources the overflow pages inherit by name (a split Verdana cell went on in
+    /// Helvetica past the first page, its lines broken for Verdana's widths).</summary>
+    private bool DrawType0Line(RowColumnState rc)
     {
-        if (rc.line.Type0Ttf is not null && rc.page is not null)
+        if (rc.line.Type0Ttf is not null && (rc.page ?? _buildPage) is { } facePage)
         {
-            var fontDict = ResolvePageFontDict(rc.page);
+            var fontDict = ResolvePageFontDict(facePage);
             // Mixed-style form-grid line: each run in its own face,
             // advancing by its kerned width.
             if (rc.line.StyleRuns is { Count: > 0 })
@@ -885,10 +893,13 @@ public partial class Table
     /// <summary>The plain lines draw as one text object: a Tm seat, then one T* pitched line per row in its own leading and font.</summary>
     private void DrawPlainCellInk(RowColumnState rc)
     {
+        // A continuation slice registers its named or bold face on the start page, whose fonts
+        // the overflow pages inherit by name (a Courier cell went on in Helvetica overleaf).
         string FontFor(CellLine l)
         {
-            if (l.BaseFont is { } face && rc.page is not null) return RegisterFont(rc.page, face);
-            if (l.Bold && rc.page is not null) return RegisterFont(rc.page, "Helvetica-Bold");
+            var facePage = rc.page ?? _buildPage;
+            if (l.BaseFont is { } face && facePage is not null) return RegisterFont(facePage, face);
+            if (l.Bold && facePage is not null) return RegisterFont(facePage, "Helvetica-Bold");
             return rc.fontName;
         }
         // The lifted dialect keeps deliberate blank line boxes as

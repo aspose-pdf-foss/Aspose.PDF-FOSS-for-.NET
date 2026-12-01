@@ -32,7 +32,8 @@ rendering, accessibility, and comparison.
   rotate, resize, or copy pages across documents through `Page` and `PageCollection`; full
   round-trip save and incremental save preserve bookmarks and outlines, page labels, named
   destinations, document info, XMP metadata, and optional content (OCG) layers; `DictionaryEditor`
-  edits the raw dictionary behind a page, the catalog or a resources dictionary.
+  edits the raw dictionary behind a page, the catalog or a resources dictionary. A file of 64 MB or
+  more is read where it lies rather than loaded into memory, and a merge of files may pass 2 GB.
 - Standard 14 font handling, TrueType / OpenType embedding and subsetting, and Type 1 (PostScript)
   and Type 3 font parsing are handled through `FontRepository` and `FontEmbedder`; the Standard 14
   widths and bounding boxes follow Adobe's own AFM files, and `OpenTypeFeatures` applies a face's
@@ -44,8 +45,11 @@ rendering, accessibility, and comparison.
 - Read, fill, and build AcroForm fields — text, checkbox, radio, choice, button, signature, date,
   rich text, file-select (`FileSelectBoxField`) and paper-barcode (`BarcodeField`) — through `Form`,
   `Field`, `FormFieldBuilder`, `FormEditor`, and `FormDataConverter`, including field-level flatten
-  and JSON/XFDF form-data import and export. Dynamic XFA forms render as their template lays them
-  out, with the load-time scripts run first, and convert to standard AcroForm pages.
+  and JSON/XFDF form-data import and export. The fields' calculate and format scripts run on the
+  library's own JavaScript interpreter, so a filled form recalculates its totals and shows its
+  formatted values, and a barcode field draws its value as a PDF417, QR Code or Data Matrix symbol.
+  Dynamic XFA forms render as their template lays them out, with the load-time scripts run first,
+  and convert to standard AcroForm pages.
 - Add and edit every standard annotation type — link, text, free-text, highlight,
   square/circle/line/polyline, ink, stamp, popup, file attachment, screen, redaction, watermark,
   pre-press marks, and rich media — with appearance generation and flatten. Applying a redaction
@@ -59,7 +63,8 @@ rendering, accessibility, and comparison.
   document timestamps, and external signing through an `ExternalSignature` or a `SignHash`
   callback — through `PdfFileSecurity`, `PdfFileSignature`, `PdfSigner`, and `PdfCertificate`.
   Verification (RSA, and ECDSA on the NIST prime curves) checks the certificate chain against the
-  machine and per-user trust stores when `ValidationOptions` asks for it;
+  machine and per-user trust stores when `ValidationOptions` asks for it, and asks the certificate's
+  OCSP responders and CRL distribution points whether it has been revoked;
   `PdfFileSignature.TryVerifySignature` reports a `VerificationResult` instead of throwing,
   `SignaturesCompromiseDetector` detects forged or wrapped signatures and content appended after
   them, and `UnsignedContentAbsorber` lists the pages, widgets, annotations and forms changed
@@ -78,9 +83,12 @@ rendering, accessibility, and comparison.
   set of them, to standalone SVG.
 - Convert PDF to and from HTML and SVG, load Markdown, XML (`Document.BindXml`), plain-text
   (TXT), PostScript, or Encapsulated PostScript files, and export to Markdown, plain text, PDF/A
-  (1A through 4F), or PDF/UA-1, using `HtmlLoadOptions` / `HtmlSaveOptions`, `SvgLoadOptions`,
+  (1A through 4F), PDF/UA-1, or PDF/X-1a and PDF/X-3 (RGB colour restated in the process inks),
+  using `HtmlLoadOptions` / `HtmlSaveOptions`, `SvgLoadOptions`,
   `MdLoadOptions`, `MarkdownSaveOptions`, `TxtLoadOptions`, `PsLoadOptions`, and
-  `PdfFormatConversionOptions`.
+  `PdfFormatConversionOptions`. An HTML page is laid out from its style sheets as a browser prints
+  it — grid and flex layout, CSS columns, positioned and transformed boxes, borders, backgrounds and
+  the page's own `@font-face` faces — and its scripts are never run.
 - High-level, task-oriented facades cover common workflows: `PdfFileEditor` for
   concatenate/split/resize/extract, `PdfBookmarkEditor` for outline CRUD with XML/HTML export,
   `PdfContentEditor` for annotations/stamps/replace-text, `PdfFileStamp` for header/footer/
@@ -118,13 +126,13 @@ This library publishes prebuilt binaries to NuGet as
 [`Aspose.PDF.FOSS`](https://www.nuget.org/packages/Aspose.PDF.FOSS/):
 
 ```bash
-dotnet add package Aspose.PDF.FOSS --version 26.11.0
+dotnet add package Aspose.PDF.FOSS --version 26.12.0
 ```
 
 Or with a `<PackageReference>`:
 
 ```xml
-<PackageReference Include="Aspose.PDF.FOSS" Version="26.11.0" />
+<PackageReference Include="Aspose.PDF.FOSS" Version="26.12.0" />
 ```
 
 The package ships builds for **netstandard2.0, net48, net8.0, net9.0 and net10.0**, so it runs on
@@ -1817,8 +1825,9 @@ security surface through `PdfFileSecurity` and `PdfFileSignature`. The public AP
 - PostScript and Encapsulated PostScript are read by an interpreter that runs the program and
   records what it paints (`PsLoadOptions`). It covers the language core, paths, clipping,
   transformations, colour, sampled images, user paths, forms, tiling patterns, composite fonts,
-  and text in both the standard faces and any face whose program is supplied through
-  `FontsFolders`. Smooth shading (`shfill`) is skipped, and the raster-device controls
+  eexec-encrypted font programs, and text in the standard faces, in any face whose program is
+  supplied through `FontsFolders`, and in the TrueType (Type 42) and CID-keyed TrueType fonts a job
+  downloads itself. Smooth shading (`shfill`) is skipped, and the raster-device controls
   (halftones, screens, transfer functions) are accepted and ignored.
 - `PdfViewer` prints through an installed printer on Windows only: the page range, copies, paper,
   margins, orientation and scale the `Aspose.Pdf.Printing` settings ask for are honoured, and
@@ -1839,17 +1848,24 @@ security surface through `PdfFileSecurity` and `PdfFileSignature`. The public AP
   `ImagesDifference` bitmaps, and the hOCR `Document.Convert` callbacks — are Windows-only.
 - Signing (PKCS#1, PKCS#7, DocMDP certifying, external `SignHash` signing, RFC 3161 document
   timestamps) and verification work, and `ValidationOptions.CheckCertificateChain` is honoured
-  (chain trust from the machine and per-user stores). OCSP and CRL revocation checks are not
-  implemented: asking for them through `ValidationOptions.ValidationMethod` reports the result as
-  undefined, failing the verification only in `Strict` mode. An LTV signature embeds the signer's
+  (chain trust from the machine and per-user stores). Revocation is checked online as
+  `ValidationOptions.ValidationMethod` asks - the certificate's OCSP responders, its CRL
+  distribution points, OCSP then the list (`Auto`) or both (`All`): a revoked certificate fails the
+  verification, and a check that cannot be made reports the result as undefined with its reason,
+  failing the verification only in `Strict` mode. An LTV signature embeds the signer's
   certificate in the DSS but no revocation data.
 - `PdfFileEditor.MakeNUp` and `MakeBooklet` impose pages as a plain scaled grid or as folded
   two-up sheets, controlled only by the sheet size, the grid and the page order.
 - Dynamic XFA forms are read, laid out from their own content — field heights, per-edge border
-  chrome, captions, rich text, and the presence and values their load-time scripts set — and can
+  chrome, captions, rich text, and the presence and values their load-time scripts set (a script
+  the form reader cannot follow is run on the library's JavaScript interpreter) — and can
   be flattened to real AcroForm pages; XFA datasets
   round-trip through the AcroForm `/XFA` entry, sync with AcroForm fields, and export / import via
   FDF, XFDF, and XML. Fine-grained authoring of individual XFA dataset fields is still limited.
+- Of a document's JavaScript, the form fields' calculate and format scripts (with the
+  document-level scripts they call) and the XFA load-time scripts run, on the library's own
+  interpreter; keystroke, validation and action scripts are kept but not run, and the scripts of an
+  HTML page being converted are never run (`HtmlLoadOptions.DisableUseOfScripts` changes nothing).
 - `PDF3DAnnotation` content (artwork, views, cross-sections, lighting) is read and round-trips,
   but the 3D content stream is not regenerated on save and the page renderer does not display the
   3D model.

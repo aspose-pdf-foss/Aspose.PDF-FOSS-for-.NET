@@ -30,11 +30,13 @@ public partial class Field
                 var color = System.Drawing.Color.Black;
                 var cm = SafeRegex.Match(da,
                     @"([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+rg");
+                // A component rounds to the nearest byte: truncating read 0.349 as 88, and every
+                // rewrite of the /DA from the colour lost another step.
+                static int Byte(string v) => Math.Max(0, Math.Min(255,
+                    (int)Math.Round(double.Parse(v, System.Globalization.CultureInfo.InvariantCulture) * 255)));
                 if (cm.Success)
                     color = System.Drawing.Color.FromArgb(
-                        (int)(double.Parse(cm.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) * 255),
-                        (int)(double.Parse(cm.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) * 255),
-                        (int)(double.Parse(cm.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture) * 255));
+                        Byte(cm.Groups[1].Value), Byte(cm.Groups[2].Value), Byte(cm.Groups[3].Value));
                 // A "0 Tf" size means auto-size; keep the raw 0.
                 return new Aspose.Pdf.Annotations.DefaultAppearance(m.Groups[1].Value, size, color);
             }
@@ -88,6 +90,13 @@ public partial class Field
         Rect = rect;
         _dict.Remove("AP");
         GenerateAppearance();
+        // A widget the flow carried on to a later page leaves the page it was added to: kept
+        // there too, it drew on both pages and reported the first one as its page.
+        if (_reader.ResolveDict(_dict.Get("P")) is { } previous && !ReferenceEquals(previous, page.Dict)
+            && _reader.Resolve(previous.Get("Annots")) is PdfArray previousAnnots)
+            for (var i = previousAnnots.Count - 1; i >= 0; i--)
+                if (ReferenceEquals(_reader.Resolve(previousAnnots[i]), _dict)) previousAnnots.RemoveAt(i);
+        _dict.Set("P", page.Dict);
         var annots = _reader.Resolve(page.Dict.Get("Annots")) as PdfArray;
         if (annots is null) { annots = new PdfArray(); page.Dict.Set("Annots", annots); }
         if (annots.Any(a => ReferenceEquals(_reader.Resolve(a), _dict))) return;

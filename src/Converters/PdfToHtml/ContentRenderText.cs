@@ -26,11 +26,16 @@ public sealed partial class PdfToHtmlConverter
         sr.dev = ct.tm.Times(ct.ctm);
         sr.scale = Math.Sqrt(sr.dev.C * sr.dev.C + sr.dev.D * sr.dev.D);
         if (sr.scale <= 0) sr.scale = 1;
+        // Advances run along the baseline, so they take the matrix's horizontal length: a text matrix that
+        // squeezes or stretches the text sideways (a 0 0 d with a != d) places it at its own width.
+        sr.advScale = Math.Sqrt(sr.dev.A * sr.dev.A + sr.dev.B * sr.dev.B);
+        if (sr.advScale <= 0) sr.advScale = sr.scale;
         sr.effSize = ct.fontSize * sr.scale;
         sr.effRise = ct.rise * sr.scale;
         sr.posX = sr.dev.E;
         sr.posY = sr.dev.F;
         sr.across = AcrossCoordinate(sr.dev, sr.posX, sr.posY);
+        sr.along = AlongCoordinate(sr.dev, sr.posX, sr.posY);
 
         sr.cssAngle = -Math.Atan2(sr.dev.B, sr.dev.A) * (180.0 / Math.PI);
         if (Math.Abs(sr.cssAngle) < 0.05) sr.cssAngle = 0;
@@ -42,7 +47,7 @@ public sealed partial class PdfToHtmlConverter
         if (!TryJoinRunToGroup(sr, ct, sb, pageHeight, pageWidth, emCompensation, textOnly, styleReg, classNamer, linkTargets, rotReg, pageLLX, yTopRef, zCounter, pageTurnedOver, text, advTextSpace)) return;
 
         sr.wsOnlyShow = styleReg is not null && string.IsNullOrWhiteSpace(text);
-        sr.sameLine = ct.groupActive &&
+        sr.sameLine = ct.groupActive && ContinuesAlongTurnedLine(sr, ct) &&
             Math.Abs(sr.effRise - ct.groupRise) <= 0.01 &&
             Math.Abs(sr.cssAngle - ct.groupAngle) <= 0.1 &&
             Math.Abs(sr.across - GroupAcross(ct)) <= sr.lineYTol &&
@@ -72,12 +77,17 @@ public sealed partial class PdfToHtmlConverter
         // before; a right-to-left line, drawn word by word leftward, keeps its own rule.
         if (styleReg is not null && !textOnly && sr.sameLine && ct.groupSegs.Count > 0
             && !double.IsNaN(advTextSpace) && !HasRtlCodepoint(text)
-            && sr.posX + advTextSpace * sr.scale < LineStartX(ct) - sr.divGapPt)
+            && sr.posX + advTextSpace * sr.advScale < LineStartX(ct) - sr.divGapPt)
             sr.sameLine = false;
         if (!sr.sameLine)
         {
             OpenNewLineGroup(sr, ct, fonts, sb, pageHeight, pageWidth, emCompensation, textOnly, styleReg, classNamer, linkTargets, rotReg, pageLLX, yTopRef, zCounter, pageTurnedOver, advTextSpace);
         }
+        // A turned line keeps its pen and its glyphs in its own frame - its start's x plus the distance along its
+        // baseline - so a show that continues it is placed by how far along the line it starts: by its page x, every
+        // show of a line turned a quarter started back at the line's own x.
+        else if (Math.Abs(sr.cssAngle) >= 0.05)
+            sr.posX = ct.groupX + (sr.along - ct.groupAlong);
         ct.groupMcSeq = ct.mcSeq;
         ct.groupPenX = Math.Max(ct.groupPenX, sr.posX);
         if (!sr.wsOnlyShow) ct.groupLastShowText = text;

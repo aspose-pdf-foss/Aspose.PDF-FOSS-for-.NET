@@ -114,4 +114,30 @@ public sealed partial class Document
         var cm = SafeRegex.Match(rest, @"^t[dh]\.([\w-]+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (cm.Success) yield return "." + cm.Groups[1].Value;
     }
+
+    /// <summary>The rowspan attributes of the chunk's cells set on the built table's cells, in document order:
+    /// the calibrated grid builder keeps its own row mapping and leaves them unset, so the rows under a
+    /// spanning cell seated their cells in its columns. With the spans set the table's own grid holds the
+    /// spanned slots. A chunk with a nested table, or one the builder gave other rows or cells, is left alone.</summary>
+    private static void ApplyFragmentRowSpans(Table table, string chunk)
+    {
+        const System.Text.RegularExpressions.RegexOptions tags = System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline;
+        if (SafeRegex.Matches(chunk, @"<table\b", tags).Count != 1) return;
+        var rows = SafeRegex.Matches(chunk, @"<tr\b[^>]*>(.*?)</tr\s*>", tags);
+        if (rows.Count != table.Rows.Count) return;
+        var spans = new List<(int Row, int Cell, int Span)>();
+        for (var r = 0; r < rows.Count; r++)
+        {
+            var cells = SafeRegex.Matches(rows[r].Groups[1].Value, @"<t[dh]\b([^>]*)>", tags);
+            if (cells.Count != table.Rows.At(r).Cells.Count) return;
+            for (var c = 0; c < cells.Count; c++)
+            {
+                var span = SafeRegex.Match(cells[c].Groups[1].Value, @"\browspan\s*=\s*[""']?(\d+)", tags);
+                if (span.Success && int.Parse(span.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) is > 1 and var count)
+                    spans.Add((r, c, count));
+            }
+        }
+        foreach (var (r, c, count) in spans)
+            table.Rows.At(r).Cells.At(c).RowSpan = Math.Min(count, table.Rows.Count - r);
+    }
 }

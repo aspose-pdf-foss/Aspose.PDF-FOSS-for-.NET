@@ -98,6 +98,8 @@ internal static partial class HtmlToPdfConverter
         // face's real advances; an uninstalled family substitutes to SimSun,
         // the same fallback the expected output draws it with.
         ApplyMetricFlowMargins(cv);
+        // (a styled page's one centred wrapper is the box its content lays out in)
+        if (cv.uaNoFontDoc) SeatCentredWrapperBox(cv);
 
         cv.articleFlow = false;
         cv.articleLineFactor = 0.0;
@@ -122,6 +124,9 @@ internal static partial class HtmlToPdfConverter
         // Text an element keeps as written (white-space pre and its kin) reaches the flow with its breaks and spaces spelled out.
         cv.html = PreserveAuthoredWhiteSpace(cv.html, cv.css);
         cv.html = LiftTableCaptions(cv.html);
+        // A processing instruction (an XHTML file's <?xml ...?> prolog, a <?php ...?> left in a template) is no
+        // text: the row blocks are cut from the markup before the block parse strips it, so it goes first.
+        cv.html = SafeRegex.Replace(cv.html, @"<\?[\s\S]*?\?>", "");
         var htmlBeforeRows = cv.html;
         (cv.html, var rowBlocks) = ExtractRowBlocks(cv.html, cv.css);
         // The COLUMN-ROW document (see FloatBoxColumns.cs): a plain-flow page whose sheet seats
@@ -172,6 +177,7 @@ internal static partial class HtmlToPdfConverter
         // The widest painted ink outside the tables grows the sheet last: page margin +
         // body inset + ink + page margin, the flow reflowing to the grown content box.
         WidenPageToInk(cv);
+        ShrinkStyledSheetToPage(cv);
         // The SSRS report opens at the raw 72 pt content top and flows to the
         // raw 72 pt bottom (measured: the first grid baseline seats at 86 =
         // 72 + the 2.05 mm spacer row + cell chrome, and page 1 runs to 753).

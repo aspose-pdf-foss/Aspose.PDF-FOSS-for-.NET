@@ -56,6 +56,21 @@ public sealed partial class Document
             markInfo.Remove(key);
     }
 
+    /// <summary>The language a structure tree built by the auto-tagger is given when the
+    /// document states none.</summary>
+    private const string DefaultTaggingLanguage = "en-US";
+
+    /// <summary>PDF/UA-1 wants the natural language of all text determinable. A tree the
+    /// auto-tagger has just built states none on its elements, so a document whose catalog
+    /// states no language either is given the default one; a language the document already
+    /// states is kept.</summary>
+    private void StateTaggingLanguage()
+    {
+        if (_reader.Resolve(Catalog.Get("Lang")) is PdfString stated && stated.ToText().Trim().Length > 0)
+            return;
+        Catalog.Set("Lang", new PdfString(Compat.Latin1.GetBytes(DefaultTaggingLanguage)));
+    }
+
     /// <summary>Report each distinct structure type used in the tree that is
     /// neither standard nor role-mapped (following /RoleMap chains) to a
     /// standard type — the clause-6.8.3.4 vocabulary, which parts 2 and 3 number
@@ -138,6 +153,17 @@ public sealed partial class Document
             Convertable = false,
             Description = "The PDF string object length is larger that allowed by implementation limits",
         });
+        // PDF/A-1 also caps an array at 8191 elements; a flat page tree of ten thousand pages is
+        // where a document meets it. What counts is the tree the save writes (one flat node unless
+        // PageNodesToBalancedTree asked for nodes), not the one the file was read with.
+        if (part == "1" && PlannedRootKidCount() > MaxPdfA1ArrayLength)
+            log.Add(new PdfAViolation
+            {
+                Rule = "ImplementationLimits",
+                Clause = clause,
+                Convertable = false,
+                Description = "The PDF array exceeds implementation limits",
+            });
         foreach (var page in Pages)
         {
             int maxDepth, depthAtFirstDo;
@@ -159,6 +185,56 @@ public sealed partial class Document
                 if (part == "1" && repairReals)
                     FlagAndFixFormOutOfRangeReals(form, clause, log);
             }
+        }
+    }
+
+    private const int MaxPdfA1ArrayLength = 8191;
+    private const int IccColourSpaceOffset = 16;
+    private const int IccColourSpaceLength = 4;
+
+    /// <summary>The channel count of the colour space an ICC profile's header names (GRAY 1, RGB/Lab/XYZ 3,
+    /// CMYK 4); null for a profile too short to tell or a space not listed.</summary>
+    internal static int? IccChannels(byte[] profile)
+    {
+        if (profile.Length < IccColourSpaceOffset + IccColourSpaceLength) return null;
+        return System.Text.Encoding.ASCII.GetString(profile, IccColourSpaceOffset, IccColourSpaceLength) switch
+        {
+            "GRAY" => 1,
+            "RGB " or "Lab " or "XYZ " => 3,
+            "CMYK" => 4,
+            _ => null,
+        };
+    }
+
+    /// <summary>Each output intent profile whose /N differs from its header's channel count, with that count.</summary>
+    internal IEnumerable<(PdfStream profile, int channels)> MislabelledOutputProfiles()
+    {
+        if (_reader.Resolve(Catalog.Get("OutputIntents")) is not PdfArray intents) yield break;
+        foreach (var item in intents)
+        {
+            var profile = _reader.ResolveStream(_reader.ResolveDict(item)?.Get("DestOutputProfile"));
+            if (profile?.Dict.Get("N") is null) continue;
+            byte[] bytes;
+            try { bytes = _reader.DecodeStream(profile); }
+            catch { continue; }
+            if (IccChannels(bytes) is { } channels && channels != profile.Dict.GetInt("N"))
+                yield return (profile, channels);
+        }
+    }
+
+    private void RepairOutputIntentProfileChannels(PdfFormatConversionOptions options)
+    {
+        foreach (var (profile, channels) in MislabelledOutputProfiles().ToList())
+        {
+            options.ConversionLog.Add(new PdfAViolation
+            {
+                Rule = "OutputIntent",
+                Clause = "6.2.2",
+                Convertable = true,
+                Description = "The number of channels in DestOutputProfile mismatches its colour space.",
+            });
+            profile.Dict.Set("N", new PdfInteger(channels));
+            if (profile.ObjectNumber > 0) MarkDirty(profile.ObjectNumber, profile);
         }
     }
 
@@ -822,8 +898,11 @@ public sealed partial class Document
         // X-4's default condition is CGATS TR001 (probed 2026-08-28: converting
         // with no explicit OutputIntent writes OCI "CGATS TR001"); the older X
         // profiles keep the generic placeholder.
+        // Without a profile of the caller's the inks are the library's own table's, which
+        // follows a registered press condition: the intent names it and needs no profile.
+        var ownProfile = options.IccProfileFileName is not null && File.Exists(options.IccProfileFileName);
         var oci = options.OutputIntent?.OutputConditionIdentifier
-            ?? (options.TargetFormat == PdfFormat.PDF_X_4 ? "CGATS TR001" : "Custom");
+            ?? (options.TargetFormat == PdfFormat.PDF_X_4 ? "CGATS TR001" : ownProfile ? "Custom" : RegisteredPressCondition);
         outputIntentDict.Set("OutputConditionIdentifier",
             new PdfString(Compat.Latin1.GetBytes(oci)));
         outputIntentDict.Set("RegistryName",
@@ -842,6 +921,8 @@ public sealed partial class Document
             var iccObjNum = AllocateObjectNumber();
             AddNewObject(iccObjNum, iccStream);
             outputIntentDict.Set("DestOutputProfile", new PdfIndirectRef(iccObjNum, 0));
+            // A condition no registry names is described in words beside its profile.
+            outputIntentDict.Set("Info", new PdfString(Compat.Latin1.GetBytes(Path.GetFileNameWithoutExtension(options.IccProfileFileName))));
         }
 
         var outputIntents = _reader.Resolve(_reader.Catalog.Get("OutputIntents")) as PdfArray;

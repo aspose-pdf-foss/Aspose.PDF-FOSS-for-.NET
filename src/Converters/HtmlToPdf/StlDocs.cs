@@ -95,6 +95,7 @@ internal static partial class HtmlToPdfConverter
         public string? Family;
         public string? Color;
         public double? LetterSpacingEm;
+        public double? LineHeightEm;
         public double? WidthEm;
         public double? HeightEm;
     }
@@ -120,6 +121,7 @@ internal static partial class HtmlToPdfConverter
 
             p.FontSizeEm ??= Em(body, "font-size");
             p.LetterSpacingEm ??= Em(body, "letter-spacing");
+            p.LineHeightEm ??= Em(body, "line-height");
             p.WidthEm ??= Em(body, "width");
             p.HeightEm ??= Em(body, "height");
             if (p.Color is null)
@@ -151,6 +153,7 @@ internal static partial class HtmlToPdfConverter
         public string Color = "#000000";
         public string Text = "";       // drawn text (trailing sentinel space kept out)
         public double WidthPt;         // measured, spacing included (sentinel included)
+        public double LineBoxPt;       // the span's stated line-height in points; 0 when its classes state none
 #pragma warning restore S3218
         public double Baseline => TopPt + FontSizePt;
     }
@@ -319,6 +322,11 @@ internal static partial class HtmlToPdfConverter
         return w;
     }
 
+    /// <summary>Whether the body states a zero margin, in its style attribute or in a body rule of the sheet.</summary>
+    private static bool StlBodyMarginZero(string html, string css)
+        => SafeRegex.IsMatch(html, @"<body\b[^>]*\bstyle\s*=\s*[""'][^""']*(?<![-\w])margin\s*:\s*0(?![\d.])", RegexOptions.IgnoreCase)
+            || SafeRegex.IsMatch(css, @"(?<![-\w.#])body\s*\{[^}]*(?<![-\w])margin\s*:\s*0(?![\d.])", RegexOptions.IgnoreCase);
+
     private static Document ConvertStlPositioned(string html, HtmlLoadOptions? options)
     {
         var sp = new StlPositionedState();
@@ -336,7 +344,8 @@ internal static partial class HtmlToPdfConverter
         }
         sp.emCompensationGrid = sawNonZeroLs && allOnGrid;
         sp.htmlFaces = ParseStlFontFaces(sp.stlCss, options);
-        sp.stlContentPad = 6.0;
+        // (the inset is the body's own UA margin: a body that zeroes its margin stands at the page margins)
+        sp.stlContentPad = StlBodyMarginZero(html, sp.stlCss) ? 0 : UaBodyMarginPt;
 
         sp.pageInfo = options?.PageInfo;
         sp.pageW0 = sp.pageInfo?.Width is > 0 ? sp.pageInfo.Width : 595.0;

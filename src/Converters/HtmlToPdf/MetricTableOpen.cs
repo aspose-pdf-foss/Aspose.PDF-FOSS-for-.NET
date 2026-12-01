@@ -18,7 +18,14 @@ internal static partial class HtmlToPdfConverter
             mt.mps.bordered = true;
             mt.mps.borderHugs = true;
         }
-        if (!(tok.Attributes is { } ta)) return;
+        if (!(tok.Attributes is { } ta)) { ReadMetricTableSheetBox(mt); return; }
+        // (a tag that carries nothing but the scopes handed down to it is a bare tag still)
+        if (ta.Count == 1 && ta.TryGetValue(HostTableClassesAttr, out var onlyScopes) && onlyScopes is not null)
+        {
+            mt.mps.hostTableClassNames.AddRange(DecodeHostScopes(onlyScopes));
+            ReadMetricTableSheetBox(mt);
+            return;
+        }
         ReadMetricLegacyGrid(mt, ta);
         ReadMetricTableStyleWidth(mt, ta);
         ReadMetricTableChrome(mt, ta);
@@ -46,6 +53,7 @@ internal static partial class HtmlToPdfConverter
             && (!mt.stdSerif || SourceEngineFaces.Contains(tfam)))
             mt.mps.tableClassFace = tfam;
         ReadMetricTableInlineBox(mt, ta);
+        ReadMetricTableSheetBox(mt);
     }
 
     /// <summary>The table's own inline bold and left padding: its cells draw bold, and its

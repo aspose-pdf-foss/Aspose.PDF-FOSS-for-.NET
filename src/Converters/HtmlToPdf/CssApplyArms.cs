@@ -82,10 +82,30 @@ internal static partial class HtmlToPdfConverter
     /// <summary>The MarginLeft declaration applied to the block style.</summary>
     private static void ApplyMarginLeftDecl(string prop, string val, BlockStyle s)
     {
+        // The styled flow reads the cascade: a block's left margin and its left padding are each ONE value - the last
+        // rule's that states it - where every rule that matched added its own (Chrome: Bootstrap's `.form-horizontal
+        // .form-group` and a page's `#form .form-group` both say `margin-left: -15px`, and the group stands 11.25 pt
+        // out, not 22.5; a rule the passes visit twice moves it once).
+        if (s.UaBoxes && SignedSideLengthPt(val, s) is { } side)
+        {
+            if (prop == "margin-left")
+            {
+                s.LeftIndent += side - s.OwnMarginLeftPt;
+                s.OwnMarginLeftPt = side;
+                return;
+            }
+            s.LeftIndent += Math.Max(0, side) - s.OwnPadLeftPt;
+            s.OwnPadLeftPt = Math.Max(0, side);
+            if (side > 0) s.BgPadLeftPt = side;
+            return;
+        }
         // The UA flow resolves an em against the element's own size, as the cascade says (the x-small tree
         // view's `.e { margin-left: 1em }` is 7.5 pt, not the legacy 11); every other flow keeps its calibrated em.
         if (s.UaSerif && UaEmLengthPt(val, s) is { } uaEm && uaEm > 0) s.LeftIndent += uaEm;
         else if (TryParseLength(val) is { } pts) s.LeftIndent += pts;
+        // (the styled flow's box: its left padding stands inside the frame and the fill, the box's edge that much further out)
+        if (prop == "padding-left" && s.UaBoxes && (s.UaSerif && UaEmLengthPt(val, s) is { } padEm && padEm > 0 ? padEm : TryParseLength(val)) is > 0 and var padPt)
+            s.BgPadLeftPt = padPt;
         // The Bootstrap gutter pair: a NEGATIVE margin-left cancels the
         // enclosing column padding (`.row { margin-left:-15px }` inside
         // `.col { padding-left:15px }`). Styled-article dialect only — the
@@ -149,6 +169,7 @@ internal static partial class HtmlToPdfConverter
             s.BgPadTopPt = padT;
             s.BgPadBottomPt = padB;
             s.BgPadLeftPt = padL;
+            s.BgPadRightPt = padR;
             // The UA-serif flow: a block's padding is box space on every side - its content
             // starts padding-left inside its left edge, ends padding-right short of its right
             // edge, and its first line stands padding-top below its top (probed on the reward
@@ -158,10 +179,13 @@ internal static partial class HtmlToPdfConverter
             {
                 s.LeftIndent += padL;
                 s.RightInsetPt += padR;
-                s.PadTop = Math.Max(s.PadTop, padT);
+                // (its own top padding stands under any its container handed down - Chrome: a list's 15px over its first
+                //  item's heading's 15px is 30px - one value the cascade's later rule replaces)
+                s.PadTop += Math.Max(0, padT) - s.OwnBoxPadTopPt;
+                s.OwnBoxPadTopPt = Math.Max(0, padT);
                 // ...and its padding-bottom stands below its last line (the statement body's
                 // `padding: 0 30px 20px 22px` keeps 15 under "Alexander Burgess TEST!")
-                if (padB > s.MarginBottom) { s.MarginBottom = padB; s.MarginBottomAuthored = true; }
+                if (padB > s.MarginBottom) { s.UaPadMarginBeforePt = s.MarginBottom; s.MarginBottom = padB; s.MarginBottomAuthored = true; }
             }
         }
     }
@@ -337,6 +361,15 @@ internal static partial class HtmlToPdfConverter
             s.MarginTop = 0;
             s.MarginTopAuthored = true;
         }
+        // A negative margin-top pulls the block up over what stands above it. The in-page fragment
+        // keeps it as the (negative) margin its block renderer spends (probed: -20px lifts a div's
+        // first line 15 pt onto the bold prefix before it); the document flows read none, as before.
+        else if (s.InPageFragment && val.TrimStart().StartsWith('-')
+                 && TryParseLength(val.TrimStart().Substring(1)) is { } pull)
+        {
+            s.MarginTop = -pull;
+            s.MarginTopAuthored = true;
+        }
     }
 
     /// <summary>The Float declaration applied to the block style.</summary>
@@ -458,6 +491,14 @@ internal static partial class HtmlToPdfConverter
         // Recorded for every document; only the float flow reads it (see
         // StyledDoc.MarginRightPt).
         if (TryParseLength(val) is { } mrPts && mrPts > 0) s.MarginRightPt = mrPts;
+        // (the styled flow: one cascade value, a negative one too - Bootstrap's `.row { margin-right: -15px }` takes back
+        //  the 15 px its container's padding keeps; see ApplyMarginLeftDecl)
+        if (s.UaBoxes && SignedSideLengthPt(val, s) is { } side)
+        {
+            s.RightInsetPt += side - s.OwnMarginRightPt;
+            s.OwnMarginRightPt = side;
+            return;
+        }
         // …and in the UA flow it insets the block's box from the right edge (the tree view's `.e { margin-right:
         // 1em }` ends its lines one em short of the body's right margin).
         if (s.UaSerif && (UaEmLengthPt(val, s) ?? TryParseLength(val)) is { } uaMr && uaMr > 0) s.RightInsetPt += uaMr;
@@ -476,6 +517,14 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>An em length against the element's own size, or a rem against the root's, signed; null for any
     /// other unit.</summary>
+    private static double? SignedSideLengthPt(string val, BlockStyle s)
+    {
+        var v = StripImportant(val).Trim();
+        if (s.UaSerif && UaEmLengthPt(v, s) is { } em) return em;
+        if (v.StartsWith('-')) return TryParseLength(v[1..]) is { } neg ? -neg : null;
+        return SafeRegex.IsMatch(v, @"^0(?:\.0+)?(?:px|pt|em|rem|cm|mm|in)?$", RegexOptions.IgnoreCase) ? 0 : TryParseLength(v);
+    }
+
     private static double? UaEmLengthPt(string val, BlockStyle s)
     {
         var m = SafeRegex.Match(val.Trim(), @"^(-?(?:\d+(?:\.\d+)?|\.\d+))\s*(em|rem)$", RegexOptions.IgnoreCase);

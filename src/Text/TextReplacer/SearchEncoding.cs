@@ -134,10 +134,44 @@ public sealed partial class TextReplacer
             return result.ToArray();
         }
 
+        var drawn = DifferencesCodes(fontDict, reader);
         var bytes = new byte[text.Length];
         for (var i = 0; i < text.Length; i++)
-            bytes[i] = (byte)(SimpleFontCode(text[i], fontDict) ?? '?');
+            bytes[i] = (byte)((drawn is not null && drawn.TryGetValue(text[i], out var own) ? own : (int?)null)
+                ?? SimpleFontCode(text[i], fontDict) ?? '?');
         return bytes;
+    }
+
+    // Per font dictionary: the code each character is drawn with (see DifferencesCodes).
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PdfDictionary, Dictionary<char, int>> _differencesCodes = new();
+
+    /// <summary>For a simple font whose /Encoding carries /Differences, the code each character is drawn with: the
+    /// codes read as the reader reads them, each character taking the code the font gives a width (a subset draws
+    /// "n" at the code its /Differences names /n, not at the Latin-1 110 its program has no glyph for). Null for a
+    /// font without /Differences, whose base encoding serves.</summary>
+    internal static Dictionary<char, int>? DifferencesCodes(PdfDictionary? fontDict, PdfReader? reader)
+    {
+        if (fontDict is null || reader is null || fontDict.GetName("Subtype") == "Type0") return null;
+        var enc = fontDict.Get("Encoding");
+        if (enc is PdfName || reader.ResolveDict(enc) is not { } encDict || reader.Resolve(encDict.Get("Differences")) is not PdfArray)
+            return null;
+        lock (_differencesCodes)
+        {
+            if (_differencesCodes.TryGetValue(fontDict, out var known)) return known;
+            var first = (int)fontDict.GetInt("FirstChar", 0);
+            var widths = reader.Resolve(fontDict.Get("Widths")) as PdfArray;
+            bool Drawn(int code) => widths is null || (code - first >= 0 && code - first < widths.Count
+                && reader.Resolve(widths[code - first]) is PdfObject w && w is PdfInteger { Value: > 0 } or PdfReal { Value: > 0 });
+            var codes = new Dictionary<char, int>();
+            for (var code = 0; code < 256; code++)
+            {
+                var read = DecodeString(new[] { (byte)code }, null, fontDict, reader);
+                if (read.Length != 1 || char.IsControl(read[0])) continue;
+                if (!codes.TryGetValue(read[0], out var held) || (!Drawn(held) && Drawn(code))) codes[read[0]] = code;
+            }
+            _differencesCodes.AddOrUpdate(fontDict, codes);
+            return codes;
+        }
     }
 
     /// <summary>The single-byte code a simple font without a ToUnicode map shows

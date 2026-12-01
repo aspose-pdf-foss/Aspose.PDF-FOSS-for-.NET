@@ -15,15 +15,22 @@ public sealed partial class SoftwarePageRenderer
     /// text clip nested inside a path clip keeps tightening rather than replacing it.
     /// A text object that showed no glyphs still clips - to nothing, which is what the
     /// spec asks for and what keeps a later fill from covering the page.</summary>
+    /// <summary>The glyph coverage (of 255) from which a pixel belongs to a text clip: half.</summary>
+    private const byte TextClipInsideCoverage = 128;
+
     private static void EndTextClip(RenderContext ctx, GraphicsState state)
     {
         var accum = ctx.TextClipAccum;
         if (accum is null) return;
         ctx.TextClipAccum = null;
         ctx.TextClipPaints = false;
-        if (state.ClipMask is { } outer)
-            for (var i = 0; i < accum.Length; i++)
-                accum[i] = (byte)(accum[i] & outer[i]);
+        // The accumulator holds antialiased glyph coverage, and a clip mask is a stencil: a
+        // pixel is inside when the glyph covers at least half of it, as a path clip decides.
+        // Taking any coverage as inside grew every stem by a pixel and the clipped paint
+        // came out bold.
+        var outer = state.ClipMask;
+        for (var i = 0; i < accum.Length; i++)
+            accum[i] = accum[i] >= TextClipInsideCoverage && (outer is null || outer[i] != 0) ? (byte)255 : (byte)0;
         state.ClipMask = accum;
         ctx.ClipMask = accum;
     }

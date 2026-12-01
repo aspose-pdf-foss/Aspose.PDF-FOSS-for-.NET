@@ -25,7 +25,9 @@ public class MarkedContentReadTests
             // and a soft hyphen (\255 in WinAnsi).
             "/P <</MCID 3>> BDC BT /F1 12 Tf 72 600 Td (n) Tj 7 0 Td (o) Tj 7 0 Td (-) Tj -14 -14 Td (toriously) Tj " +
             "0 -14 Td (self-) Tj 0 -14 Td (attention state-of-) Tj 0 -14 Td (the-art fjord\\255) Tj 0 -14 Td (ling) Tj ET EMC\n" +
-            "/P <</MCID 4>> BDC BT /F3 12 Tf 72 500 Td (Bold TeX) Tj /F4 12 Tf 72 486 Td (Italic URW) Tj ET EMC\n";
+            "/P <</MCID 4>> BDC BT /F3 12 Tf 72 500 Td (Bold TeX) Tj /F4 12 Tf 72 486 Td (Italic URW) Tj ET EMC\n" +
+            // A word hyphenated over the line with a rule drawn between its halves, inside the paragraph's content.
+            "/P <</MCID 5>> BDC BT /F1 12 Tf 72 450 Td (A wood-) Tj ET 72 446 60 0.5 re f BT /F1 12 Tf 72 436 Td (land walk.) Tj ET EMC\n";
         var objects = new[]
         {
             "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 4 0 R >>",
@@ -33,11 +35,11 @@ public class MarkedContentReadTests
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /StructParents 0 /Contents 10 0 R " +
                 "/Resources << /Font << /F1 11 0 R /F2 12 0 R /F3 13 0 R /F4 14 0 R >> >> >>",
             "<< /Type /StructTreeRoot /K 5 0 R /ParentTree 9 0 R >>",
-            "<< /Type /StructElem /S /Document /P 4 0 R /K [6 0 R 8 0 R 15 0 R 16 0 R] >>",
+            "<< /Type /StructElem /S /Document /P 4 0 R /K [6 0 R 8 0 R 15 0 R 16 0 R 17 0 R] >>",
             "<< /Type /StructElem /S /P /P 5 0 R /Pg 3 0 R /K [0 7 0 R] >>",
             "<< /Type /StructElem /S /Span /P 6 0 R /Pg 3 0 R /K 1 >>",
             "<< /Type /StructElem /S /P /P 5 0 R /Pg 3 0 R /K 2 >>",
-            "<< /Nums [0 [6 0 R 7 0 R 8 0 R 15 0 R 16 0 R]] >>",
+            "<< /Nums [0 [6 0 R 7 0 R 8 0 R 15 0 R 16 0 R 17 0 R]] >>",
             $"<< /Length {content.Length} >>\nstream\n{content}\nendstream",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
@@ -45,6 +47,7 @@ public class MarkedContentReadTests
             "<< /Type /Font /Subtype /Type1 /BaseFont /NimbusRomNo9L-ReguItal /Encoding /WinAnsiEncoding >>",
             "<< /Type /StructElem /S /P /P 5 0 R /Pg 3 0 R /K 3 >>",
             "<< /Type /StructElem /S /P /P 5 0 R /Pg 3 0 R /K 4 >>",
+            "<< /Type /StructElem /S /P /P 5 0 R /Pg 3 0 R /K 5 >>",
         };
         using var ms = new MemoryStream();
         void Write(string s) => ms.Write(Compat.Latin1.GetBytes(s));
@@ -116,6 +119,18 @@ public class MarkedContentReadTests
         Assert.Equal("notoriously self-attention state-of-the-art fjordling", string.Concat(items.Select(i => i.Text)));
         Assert.All(items, i => Assert.DoesNotContain("  ", i.Text, StringComparison.Ordinal));
         Assert.True(items.Count >= 2, "a run per line: the paragraph's lines are runs of their own");
+    }
+
+    [Fact]
+    public void AWordHyphenatedOverARuleDrawnBetweenItsLinesLosesItsHyphenInTheTextBeforeTheRule()
+    {
+        using var doc = new Document(new MemoryStream(BuildTagged()));
+        var items = Paragraphs(doc)[4].GetMarkedContent();
+        var texts = items.Where(i => i.Kind == MarkedContentKind.Text).ToArray();
+        Assert.Equal("A woodland walk.", string.Concat(texts.Select(i => i.Text)));
+        Assert.Equal("A wood", texts[0].Text);
+        Assert.Equal(new[] { "A wood".Length }, texts[0].HyphenBreaks);
+        Assert.Contains(items, i => i.Kind == MarkedContentKind.Drawing);
     }
 
     [Fact]

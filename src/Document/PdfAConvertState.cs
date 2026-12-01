@@ -32,6 +32,9 @@ private sealed class PdfAConvertState
     // version. No PDF/A conformance work is needed for these.
     public string? plainVersion;
     public bool isPdfX;
+    // The inks that print a colour, for the print standards that admit no RGB: found once
+    // per conversion, from the caller's press profile or the library's own table.
+    public Devices.ProcessInks? inks;
     // Determine PDF/A part and conformance from format
     public (string?, string?) partConformance;
     public string? part;

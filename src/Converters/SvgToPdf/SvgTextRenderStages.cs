@@ -42,6 +42,7 @@ internal static partial class SvgToPdfConverter
             ? MeasureText(text, sx.baseFont, sx.fontSize)
             : Text.Type0FontEmbedder.MeasureText(sx.fontDict, sx.uniTtf, sx.embedName, sx.display, sx.fontSize,
                 stripSpacesInBaseFont: true, resNameHint: NextCompositeResName(sx.fontDict, sx.uniTtf));
+        FitToTextLength(sx, text);
         sx.anchor = Prop(runStyle, "text-anchor");
         sx.x = sx.curX;
         if (sx.anchor == "middle") sx.x -= sx.width / 2;
@@ -53,6 +54,25 @@ internal static partial class SvgToPdfConverter
             DrawSvgTextRun(sx, text, runStyle);
         }
         sx.curX += sx.width;
+    }
+
+    /// <summary>A &lt;text&gt; whose whole content is this one run and that states a textLength draws the run at that
+    /// length: spacingAndGlyphs scales the glyphs (Tz), spacing - the default - spreads the difference over the gaps
+    /// between the characters (Tc). The run's width becomes the stated length, so its anchoring follows it.</summary>
+    private static void FitToTextLength(SvgTextRenderState sx, string text)
+    {
+        sx.lengthAdjust = "";
+        if (!sx.elem.HasAttribute("textLength") || sx.elem.ChildNodes.OfType<XmlElement>().Any() || text.Length == 0
+            || sx.width <= 0)
+            return;
+        var target = GetFirstLen(sx.elem, "textLength", sx.ctx.VpW);
+        if (target <= 0) return;
+        if (sx.elem.GetAttribute("lengthAdjust") == "spacingAndGlyphs")
+            sx.lengthAdjust = $"{F(target / sx.width * 100)} Tz ";
+        else if (text.Length > 1)
+            sx.lengthAdjust = $"{F((target - sx.width) / (text.Length - 1))} Tc ";
+        else return;
+        sx.width = target;
     }
 
     private static void WalkSvgTspans(SvgTextRenderState sx, XmlNode node, Dictionary<string, string> nodeStyle)
@@ -125,7 +145,7 @@ internal static partial class SvgToPdfConverter
             // renders mirrored/upside-down.
             sx.sb.Append($"BT /{useFontRes} {F(sx.fontSize)} Tf 1 0 0 -1 {F(sx.x)} {F(sx.curY)} Tm ");
         }
-        sx.sb.Append($"{glyphOp} Tj ET\n");
+        sx.sb.Append($"{sx.lengthAdjust}{glyphOp} Tj ET\n");
 
         // text-decoration: draw the line as a filled rect in user space.
         var deco = Prop(runStyle, "text-decoration");

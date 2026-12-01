@@ -94,7 +94,9 @@ doc.Pages[1].CropBox = new Rectangle(0, 0, 595.276, 841.890);
 
 ## Copying pages between documents
 
-`Pages.Add(Page)` deep-copies a page (and its resources) from any document:
+`Pages.Add(Page)` deep-copies a page (and its resources) from any document; the
+form fields its widgets belong to come with it, and a field shown on two pages of
+the source stays one field with two widgets when the pages are added one at a time:
 
 ```csharp
 using var src  = new Document("source.pdf");

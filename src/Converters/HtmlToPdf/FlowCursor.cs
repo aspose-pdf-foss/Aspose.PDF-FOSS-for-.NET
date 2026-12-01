@@ -66,6 +66,12 @@ internal static partial class HtmlToPdfConverter
         public bool pendingTableDropFieldGrid;
         public bool pendingTableDropBordered;
         public bool pendingTopDrop;
+        // The sheet-typography flow seats text two ways (by line boxes in a face it has metrics for, else the
+        // baseline on the cursor); what the last inked text block left: the cursor on its box bottom...
+        public bool sheetCursorOnBoxBottom;
+        // ...or one line under its last baseline - that line's ascent side, which is how far the cursor stands
+        // under the box bottom (0 = neither)
+        public double sheetBaselineAbovePt;
         // the block just laid out was a table: the cursor stands on its bottom edge
         public bool lastBlockWasTable;
         public bool prevBlockWasText;

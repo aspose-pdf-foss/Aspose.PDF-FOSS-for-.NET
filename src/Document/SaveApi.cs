@@ -25,6 +25,7 @@ public sealed partial class Document
     /// no associated file path.</exception>
     public void Save()
     {
+        ThrowIfDisposed();
         FireBeforePageGenerateEvents();
 
         // DOM-signed bytes (SignatureField.Sign) persist verbatim: they already
@@ -48,8 +49,7 @@ public sealed partial class Document
 
         if (!string.IsNullOrEmpty(FileName))
         {
-            using var fs = File.Create(FileName);
-            Save(fs);
+            WriteFile(FileName, Save);
             return;
         }
 
@@ -67,21 +67,44 @@ public sealed partial class Document
     /// </summary>
     public void Save(string outputFileName)
     {
+        ThrowIfDisposed();
         // Expose the output file name so save-time appearance generation that needs it
         // (e.g. PageInformationAnnotation, which prints the file name + date) can read it.
         _pendingSaveFileName = System.IO.Path.GetFileName(outputFileName);
         try
         {
-            using (var fs = new FileStream(outputFileName, FileMode.Create, FileAccess.Write))
-            {
-                Save(fs);
-            }
+            WriteFile(outputFileName, Save);
         }
         finally { _pendingSaveFileName = null; }
+        // A document that reads its file where it lies goes on reading that file.
+        if (_dataInFile) return;
         // Update internal state so HasIncrementalUpdate() reflects the saved content
         var fileInfo = new FileInfo(outputFileName);
         if (fileInfo.Length <= int.MaxValue)
             _data = File.ReadAllBytes(outputFileName);
+    }
+
+    /// <summary>
+    /// Writes a save to the file at <paramref name="path"/>. When that is the very file the
+    /// document still reads its objects from, room is made for the new file first - the document
+    /// goes on reading the old bytes - and a save that fails puts the old bytes back.
+    /// </summary>
+    internal void WriteFile(string path, Action<Stream> write)
+    {
+        var source = _reader.OpenSource is { } open && open.Reads(path) ? open : null;
+        source?.MakeRoomForSave();
+        var opened = false;
+        try
+        {
+            using var file = new FileStream(path, FileMode.Create, FileAccess.Write);
+            opened = true;
+            write(file);
+        }
+        catch (Exception ex) when (source is not null)
+        {
+            source.PutBack(opened, ex);
+            throw;
+        }
     }
 
     /// <summary>
@@ -90,6 +113,7 @@ public sealed partial class Document
     /// </summary>
     public void Save(string outputFileName, SaveFormat format)
     {
+        ThrowIfDisposed();
         switch (format)
         {
             case SaveFormat.Pdf:
@@ -121,6 +145,7 @@ public sealed partial class Document
     /// </summary>
     public void Save(Stream outputStream, SaveFormat format)
     {
+        ThrowIfDisposed();
         switch (format)
         {
             case SaveFormat.Pdf:
@@ -155,6 +180,7 @@ public sealed partial class Document
     /// </summary>
     public void Save(Stream output, HtmlSaveOptions options)
     {
+        ThrowIfDisposed();
         options.CheckParametersConsistensyAndThrowExceptionOtherwise(targetIsStream: true);
         LayOutPendingParagraphs();
         WriteHtmlCore(output, options);
@@ -165,6 +191,7 @@ public sealed partial class Document
     /// </summary>
     public void Save(string path, HtmlSaveOptions options)
     {
+        ThrowIfDisposed();
         options.CheckParametersConsistensyAndThrowExceptionOtherwise(targetIsStream: false);
         LayOutPendingParagraphs();
         ValidateExplicitPageList(options.ExplicitListOfSavedPages);
@@ -222,6 +249,7 @@ public sealed partial class Document
     /// </summary>
     public void Save(Stream outputStream, SaveOptions options)
     {
+        ThrowIfDisposed();
         if (options is SvgSaveOptions svgStreamOpts)
         {
             var svg = new Devices.SvgDevice { SaveOptions = svgStreamOpts }.Process(Pages[1]);
@@ -252,6 +280,7 @@ public sealed partial class Document
     /// </summary>
     public void Save(string outputFileName, SaveOptions options)
     {
+        ThrowIfDisposed();
         if (options is SvgSaveOptions svgOpts)
         {
             // Render real SVG markup instead of writing a PDF to the .svg path (the
@@ -308,6 +337,7 @@ public sealed partial class Document
     /// <summary>Save the document using the configured <see cref="SaveOptions"/>.</summary>
     public void Save(SaveOptions options)
     {
+        ThrowIfDisposed();
         _ = options;
         if (string.IsNullOrEmpty(FileName))
             return; // No bound file; caller should use Save(Stream) or Save(string).
@@ -319,6 +349,7 @@ public sealed partial class Document
     /// </summary>
     public void Save(Stream output)
     {
+        ThrowIfDisposed();
         // When the caller opts into strict signature handling, refuse to re-save a
         // signed document — rewriting it would invalidate the existing signature.
         RefuseSignatureChange();

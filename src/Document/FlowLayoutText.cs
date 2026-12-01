@@ -28,10 +28,24 @@ public sealed partial class Document
         private static double MeasureStyled(string text, StyledRun r, double size)
         {
             var st = r.State;
-            var fd = st.FontData ?? st.Font?.SourceFontData;
             var baseFont = Text.TextBuilder.MapToStandard14Public(st);
-            return Text.TextPaginator.CreateMeasurer(baseFont, size, fd)(text);
+            return Text.TextPaginator.CreateMeasurer(baseFont, size, MeasureFaceOf(st))(text);
         }
+
+        /// <summary>The program a state's text measures with: the bold or italic member of its face
+        /// that it is drawn in, else the face itself. A bold Arial segment advanced by the regular
+        /// Arial's widths, so the run after it started inside it. Cached per state: the lookup
+        /// walks the font repository.</summary>
+        private static Text.FontData? MeasureFaceOf(Text.TextState st)
+        {
+            var fd = st.FontData ?? st.Font?.SourceFontData;
+            if (fd is null || (!st.IsBold && !st.IsItalic)) return fd;
+            return StyledMeasureFaces.GetValue(st,
+                s => new System.Runtime.CompilerServices.StrongBox<Text.FontData?>(Text.TextBuilder.ResolveStyledFace(s, fd) ?? fd)).Value;
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Text.TextState,
+            System.Runtime.CompilerServices.StrongBox<Text.FontData?>> StyledMeasureFaces = new();
 
         /// <summary>Write a styled paragraph (heading with label / decorated
         /// segments, an inline-joined fragment chain, footnote reference
@@ -280,10 +294,7 @@ public sealed partial class Document
 
         /// <summary>Advance of <paramref name="text"/> drawn in <paramref name="st"/> at <paramref name="size"/>.</summary>
         private static double MeasureStyledText(string text, Text.TextState st, double size)
-        {
-            var fd = st.FontData ?? st.Font?.SourceFontData;
-            return Text.TextPaginator.CreateMeasurer(Text.TextBuilder.MapToStandard14Public(st), size, fd)(text);
-        }
+            => Text.TextPaginator.CreateMeasurer(Text.TextBuilder.MapToStandard14Public(st), size, MeasureFaceOf(st))(text);
 
 
 
@@ -679,6 +690,9 @@ public sealed partial class Document
                 if (_overflowBuffer is not null)
                     _overflowBuffer.Add(Array.Empty<byte>());
                 _curY = lineTop - m.Advance;
+                // The line's text waits for the deferred writer, so what follows it waits too:
+                // written at once, the next paragraph stood before it in the page's stream.
+                if (m.HasText) _forceDeferredWrites = true;
             }
             _lastBodyBaseline = null;
             _colDeepestY = Math.Min(_colDeepestY, _curY);
@@ -764,11 +778,14 @@ public sealed partial class Document
                 }
                 var boxBottom = lineTop - groupPitch[r.Group];
                 var descent = RunDescentEm(r.State) * r.Size;
-                var baseline = boxBottom + descent;
+                // A script run keeps the seat of its unreduced size and stands off it.
+                var scriptShift = r.ScriptOf == 0 ? 0
+                    : RunDescentEm(r.State) * (Math.Abs(r.ScriptOf) - r.Size) + ScriptShiftEm * r.ScriptOf;
+                var baseline = boxBottom + descent + scriptShift;
                 // The deferred writer lifts an embedded face by its own descent;
                 // a Standard-14 run is seated on the baseline directly.
                 _pendingEmbeddedRenders.Add((_currentSlot, x0, lineTop, text, r.State, r.Size,
-                    RunIsEmbedded(r.State) ? boxBottom : baseline));
+                    RunIsEmbedded(r.State) ? boxBottom + scriptShift : baseline));
                 var w = InlineMeasure(text, r);
                 AppendInlineRunDecorations(deco, r, x0, w, lineTop, baseline, descent);
                 if (r.Link is null) { FlushInlineLink(link); continue; }

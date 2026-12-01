@@ -29,7 +29,7 @@ internal static partial class HtmlToPdfConverter
         // stand-in floors this document class no longer probes with.
         var inkWiden = !cv.marginsExplicit && !cv.profile.printGrid && !cv.profile.floatBandDoc
             && (!cv.uaFlow || cv.profile.deadExternalCss || cv.profile.cellAuthoredTypography
-                || (cv.profile.uaStdSerif && !cv.profile.deadExternalCss && cv.widestIsPctMin))
+                || (cv.profile.uaStdSerif && !cv.profile.deadExternalCss && (cv.widestIsPctMin || (cv.declaredTableW <= 0 && cv.bodyRuleOwnSize))))
             && !cv.profile.bodyZeroMargin && !cv.profile.escapedAttrDoc;
         // (a UA grid's natural width is its CONTENT: the ink the sheet ends one page margin past
         // starts one border-spacing and one cell padding inside the grid's box - probed: a 2.50 cm

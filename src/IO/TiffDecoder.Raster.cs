@@ -68,7 +68,6 @@ internal static partial class TiffDecoder
         ResetTiffIfd(tf);
         ReadTiffTags(tf, d, le, ifd, entryCount);
         tf.blankUnreadable = blankUnreadable;
-        tf.strictGroup4 = true;
         if (tf.width <= 0 || tf.height <= 0 || tf.width > MaxRasterDimension || tf.height > MaxRasterDimension) return null;
         tf.spp = (int)Math.Max(1, tf.samplesPerPixel);
         if (tf.spp > 5) return null;

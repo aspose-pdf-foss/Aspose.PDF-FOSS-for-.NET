@@ -370,16 +370,27 @@ internal static partial class HtmlToPdfConverter
 
     private static string[] PreferredFallbackFaces(string text)
     {
+        // (a character beyond the first plane draws from the emoji face where that face has it - probed: an
+        //  emoji is SegoeUIEmoji's, a mathematical letter the symbol face's, an Extension B ideograph SimSun-ExtB's)
+        if (text.Length == 2 && char.IsSurrogatePair(text, 0)) return SupplementaryPlaneFaces;
         if (text.Length != 1 || !_cssPunctuationFallback) return Array.Empty<string>();
         if (ProportionalPunctuationChars.IndexOf(text[0]) >= 0) return ProportionalPunctuationFaces;
         if (CornerBracketChars.IndexOf(text[0]) >= 0) return CornerBracketFaces;
         return text[0] == '、' ? IdeographicCommaFaces : Array.Empty<string>();
     }
 
+    private static readonly string[] SupplementaryPlaneFaces = { "Segoe UI Emoji" };
+
     // Broad-Unicode faces (installed on most Windows systems) tried in order; the first
     // whose embedded program covers every non-WinAnsi char in the run is used.
     private static readonly string[] UnicodeFallbackFonts =
-        { "Arial", "SimSun", "Malgun Gothic", "Microsoft YaHei", "MS Gothic", "Arial Unicode MS",
+        { "Arial",
+          // the symbol face before the CJK set: a star or a ballot box draws from it, as a browser's
+          // fallback does, not from a CJK face's symbol block
+          "Segoe UI Symbol",
+          "SimSun", "Malgun Gothic", "Microsoft YaHei", "MS Gothic", "Arial Unicode MS",
+          // the face of the Extension B ideographs, beyond the first plane
+          "SimSun-ExtB",
           // Script-specific faces shipped with Windows 10/11, tried after the broad CJK
           // set: Indic, Myanmar, Ethiopic/NKo, Canadian Syllabics, Thaana, Syriac,
           // Thai/Lao/Khmer, and historic scripts (Gothic, Old Italic, …).
@@ -437,7 +448,7 @@ internal static partial class HtmlToPdfConverter
         }
         foreach (var name in PreferredFallbackFaces(text).Concat(UnicodeFallbackFonts))
         {
-            if (!_uniFontCache.TryGetValue(name, out var entry))
+            if (!Text.FontRepository.FaceCache(_uniFontCache, name).TryGetValue(name, out var entry))
             {
                 Text.Font? f = null; Dictionary<int, int>? cmap = null;
                 try
@@ -447,12 +458,20 @@ internal static partial class HtmlToPdfConverter
                 }
                 catch { f = null; cmap = null; }
                 entry = (f, cmap);
-                _uniFontCache[name] = entry;
+                Text.FontRepository.FaceCache(_uniFontCache, name)[name] = entry;
             }
             if (entry.font?.SourceFontData is null || entry.cmap is null) continue;
             var covers = true;
-            foreach (var ch in text)
+            for (var ti = 0; ti < text.Length; ti++)
             {
+                var ch = text[ti];
+                // (a character beyond the first plane is its pair's one code point: an emoji, a
+                //  mathematical letter, an Extension B ideograph)
+                if (char.IsSurrogatePair(text, ti))
+                {
+                    if (entry.cmap.TryGetValue(char.ConvertToUtf32(text, ti++), out var pairGid) && pairGid != 0) continue;
+                    covers = false; break;
+                }
                 if (ch <= 0x7F || Text.Cp1252.TryGetByte(ch) is not null) continue;
                 if (entry.cmap.TryGetValue(ch, out var gid) && gid != 0) continue;
                 // A CJK radical counts as covered when the face carries its unified

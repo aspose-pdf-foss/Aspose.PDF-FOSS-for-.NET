@@ -6,6 +6,13 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>Whether the serif document classes draw the block's line in its family's italic face: the certificate and
+    /// sheet-typography dialects for an italic block, and any block whose family the sheet resolved for a block both bold
+    /// and italic (Chrome: `h5 { font-style: italic }` under its UA bold draws Arial Bold Italic).</summary>
+    private static bool DrawsItalicVariant(BlockTextState bt)
+        => ((bt.profile.floatBothSidesDoc || bt.profile.sheetTypographyDoc) && (bt.block.FontRes == "F3" || bt.block.EmItalic))
+           || (bt.block.FontFamily is not null && bt.block.FontRes == "F2" && bt.block.EmItalic);
+
     /// <summary>The serif document classes write the line with per-run faces, sizes and colours; false when the block must stop.</summary>
     private static bool WriteSerifClassRuns(BlockTextState bt, string line, string uafFam, byte[] uafTtf, Core.PdfDictionary uafDict)
     {
@@ -27,10 +34,9 @@ internal static partial class HtmlToPdfConverter
                 // The face the certificate dialect resolved may be an
                 // ITALIC one; its label has to say so or two different
                 // programs share a name in the resource dictionary.
-                + ((bt.profile.floatBothSidesDoc || bt.profile.sheetTypographyDoc) && (bt.block.FontRes == "F3" || bt.block.EmItalic)
-                    ? "Italic" : ""),
+                + (DrawsItalicVariant(bt) ? "Italic" : ""),
                 line, stripSpacesInBaseFont: true);
-            bt.sb.Append($"/{uafRn} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+            bt.sb.Append($"/{uafRn} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
             if (bt.profile.redlineDiffDoc && bt.block.LetterSpacingPt != 0)
                 bt.sb.Append(Compat.Format(bt.invc, $"{bt.block.LetterSpacingPt:0.##} Tc "));
             bt.sb.Append($"1 0 0 1 {bt.lnX} {bt.lnY} Tm ");
@@ -41,6 +47,30 @@ internal static partial class HtmlToPdfConverter
         bt.sb.AppendLine("ET");
         bt.flow.page.AddContentStream(Encoding.ASCII.GetBytes(bt.sb.ToString()));
         return true;
+    }
+
+    /// <summary>A line of a block the emphasis only partly covers: consecutive Tf/Tj segments,
+    /// each in the face its run calls for (bold wins on overlap), the text position advancing
+    /// between them.</summary>
+    private static void WriteEmphasisSegments(BlockTextState bt, string line)
+    {
+        bt.sb.Clear();
+        bt.sb.AppendLine("BT");
+        bt.sb.Append($"1 0 0 1 {bt.lnX} {bt.lnY} Tm ");
+        int lineStart = bt.metrics.cumChar, lineEnd = lineStart + line.Length;
+        bt.fPos = lineStart;
+        while (bt.fPos < lineEnd)
+        {
+            bt.fSegEnd = lineEnd;
+            var bold = InFaceRuns(bt, bt.block.BoldRuns, bt.fPos);
+            var italic = InFaceRuns(bt, bt.block.ItalicRuns, bt.fPos);
+            var segment = line.Substring(bt.fPos - lineStart, bt.fSegEnd - bt.fPos);
+            bt.sb.Append($"/{RunFontRes(bt, bold, italic)} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
+            bt.sb.Append($"({EscapePdfString(segment)}) Tj ");
+            bt.fPos = bt.fSegEnd;
+        }
+        bt.sb.AppendLine("ET");
+        bt.flow.page.AddContentStream(Encoding.ASCII.GetBytes(bt.sb.ToString()));
     }
 
     /// <summary>A max-width block's line is written scaled into its width.</summary>
@@ -60,7 +90,7 @@ internal static partial class HtmlToPdfConverter
         }
         else
         {
-            bt.sb.Append($"/{bt.fontRes} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+            bt.sb.Append($"/{bt.fontRes} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
             var rwx = bt.lineXPos;
             foreach (var rword in line.Split(' '))
             {
@@ -93,7 +123,7 @@ internal static partial class HtmlToPdfConverter
             line, stripSpacesInBaseFont: true);
         bt.sb.Clear();
         bt.sb.AppendLine("BT");
-        bt.sb.Append($"/{uaRn} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+        bt.sb.Append($"/{uaRn} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
         bt.sb.Append($"1 0 0 1 {bt.lnX} {bt.lnY} Tm ");
         bt.sb.Append(KernedTj(uaTtf, uaHex));
         bt.sb.AppendLine("ET");
@@ -126,7 +156,7 @@ internal static partial class HtmlToPdfConverter
                 var segTtf = segBold ? rtlBoldTtf : bt.cjkTtf!;
                 var (srn, shex) = Text.Type0FontEmbedder.Embed(
                     cjkFontDict, segTtf, RtlLineFamily(bt) + (segBold ? " Bold" : ""), segText, stripSpacesInBaseFont: true);
-                bt.sb.Append($"/{srn} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+                bt.sb.Append($"/{srn} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
                 bt.sb.Append(KernedTj(segTtf, shex));
             }
         }
@@ -142,7 +172,7 @@ internal static partial class HtmlToPdfConverter
                 if (raised)
                     cy = (bt.profile.metricFlow && bt.metrics.metricDrop > 0 ? bt.flow.y - bt.metrics.metricDrop : bt.flow.y) + ThaiToneRaiseEm * bt.metrics.blockFontSize;
                 else cy = bt.profile.metricFlow && bt.metrics.metricDrop > 0 ? bt.flow.y - bt.metrics.metricDrop : bt.flow.y;
-                bt.sb.Append($"/{crn} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+                bt.sb.Append($"/{crn} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
                 bt.sb.Append($"1 0 0 1 {cx.ToString("F2", bt.invc)} {cy.ToString("F2", bt.invc)} Tm ");
                 bt.sb.Append(KernedTj(bt.cjkTtf!, chex));
                 if (!raised)
@@ -153,7 +183,7 @@ internal static partial class HtmlToPdfConverter
         {
             var (rn, hex) = Text.Type0FontEmbedder.Embed(
                 cjkFontDict, bt.cjkTtf!, bt.cjkName, bt.uniSource, stripSpacesInBaseFont: true);
-            bt.sb.Append($"/{rn} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+            bt.sb.Append($"/{rn} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
             bt.sb.Append($"1 0 0 1 {bt.lnX} {bt.lnY} Tm ");
             bt.sb.Append(KernedTj(bt.cjkTtf!, hex));
         }
@@ -175,7 +205,7 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>Whether a family has a bold program of its own: the bold lookup falls back to the regular
     /// file for a family without one (SimSun, MS PGothic), so the two programs are compared.</summary>
-    private static bool HasOwnBoldFace(string family) => _ownBoldFace.GetOrAdd(family, f =>
+    private static bool HasOwnBoldFace(string family) => Text.FontRepository.FaceCache(_ownBoldFace, family).GetOrAdd(family, f =>
         PosFace(f + " Bold").ttf is { } bold && !(PosFace(f).ttf is { } regular && bold.AsSpan().SequenceEqual(regular)));
 
     /// <summary>A fake-bold run: fill-and-stroke in the fill colour, every glyph set 20/1000 em further
@@ -202,7 +232,10 @@ internal static partial class HtmlToPdfConverter
         bt.sb.Clear();
         bt.sb.AppendLine("BT");
         bt.sb.Append($"1 0 0 1 {bt.lnX} {bt.lnY} Tm ");
-        foreach (var (segText, segFont) in SegmentByFont(bt.uniSource))
+        var ownFace = OwnFaceFamily(bt) is { } ownFamily
+            ? CachedFace(bt.block.FontRes == "F2" || bt.block.EmBold ? ownFamily + " Bold" : ownFamily)
+            : default;
+        foreach (var (segText, segFont) in SegmentByFont(bt.uniSource, ownFace))
         {
             var segTtf = segFont?.SourceFontData?.TtfData;
             if (segTtf is not null)
@@ -211,13 +244,13 @@ internal static partial class HtmlToPdfConverter
 #pragma warning disable S8969 // the compiler reports a possible null without it (CS8602/CS8603)
                     segFontDict, segTtf, segFont!.FontName ?? "Unicode", segText, stripSpacesInBaseFont: true);
 #pragma warning restore S8969
-                bt.sb.Append($"/{rn} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+                bt.sb.Append($"/{rn} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
                 if (FakeBoldSegment(bt, segFont)) bt.sb.Append(FakeBoldTj(bt, hex));
                 else bt.sb.Append(KernedTj(segTtf, hex));
             }
             else
             {
-                bt.sb.Append($"/{bt.fontRes} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+                bt.sb.Append($"/{bt.fontRes} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
                 bt.sb.Append($"({EscapePdfString(segText)}) Tj ");
             }
         }
@@ -274,6 +307,10 @@ internal static partial class HtmlToPdfConverter
         {
             WriteMaxWidthRuns(bt, line);
         }
+        else if (bt.block.BoldRuns is { Count: > 0 } || bt.block.ItalicRuns is { Count: > 0 })
+        {
+            WriteEmphasisSegments(bt, line);
+        }
         else
         {
             // Justified block: stretch word gaps so every line but the
@@ -297,7 +334,7 @@ internal static partial class HtmlToPdfConverter
             }
             bt.sb.Clear();
             bt.sb.AppendLine("BT");
-            bt.sb.Append($"/{bt.fontRes} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+            bt.sb.Append($"/{bt.fontRes} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
             if (justTw > 0) bt.sb.Append($"{justTw.ToString("F3", bt.invc)} Tw ");
             bt.sb.Append($"1 0 0 1 {bt.lnX} {bt.lnY} Tm ");
             bt.sb.Append($"({EscapePdfString(line)}) Tj ");
@@ -411,7 +448,7 @@ internal static partial class HtmlToPdfConverter
                 {
                     var (pRn, pHex) = Text.Type0FontEmbedder.Embed(uafDict, puaTtf,
                         "Wingdings", puaText, stripSpacesInBaseFont: true);
-                    bt.sb.Append($"/{pRn} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+                    bt.sb.Append($"/{pRn} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
                     bt.sb.Append(KernedTj(puaTtf, pHex));
                 }
                 else
@@ -478,23 +515,28 @@ internal static partial class HtmlToPdfConverter
         return true;
     }
 
+    /// <summary>An installed face and its cmap by name, looked up once per conversion (a face that cannot
+    /// be found or read is a null entry).</summary>
+    private static (Text.Font? font, Dictionary<int, int>? cmap) CachedFace(string name)
+    {
+        if (Text.FontRepository.FaceCache(_uniFontCache, name).TryGetValue(name, out var entry)) return entry;
+        Text.Font? f = null; Dictionary<int, int>? cmap = null;
+        try
+        {
+            f = Text.FontRepository.TryFindFont(name);
+            if (f?.SourceFontData?.TtfData is { } ttf) cmap = new Text.GlyphOutlineParser(ttf).CMap;
+        }
+        catch { f = null; cmap = null; }
+        entry = (f, cmap);
+        Text.FontRepository.FaceCache(_uniFontCache, name)[name] = entry;
+        return entry;
+    }
+
     /// <summary>The UA serif face (Times New Roman, its bold for a bold block) when its cmap covers every
     /// character of the text; null when it does not or cannot be found.</summary>
     private static Text.Font? UaSerifFaceCovering(string text, bool bold, string family = "Times New Roman")
     {
-        var name = bold ? family + " Bold" : family;
-        if (!_uniFontCache.TryGetValue(name, out var entry))
-        {
-            Text.Font? f = null; Dictionary<int, int>? cmap = null;
-            try
-            {
-                f = Text.FontRepository.TryFindFont(name);
-                if (f?.SourceFontData?.TtfData is { } ttf) cmap = new Text.GlyphOutlineParser(ttf).CMap;
-            }
-            catch { f = null; cmap = null; }
-            entry = (f, cmap);
-            _uniFontCache[name] = entry;
-        }
+        var entry = CachedFace(bold ? family + " Bold" : family);
         if (entry.font?.SourceFontData is null || entry.cmap is not { } map) return null;
         foreach (var ch in text)
             if (!char.IsWhiteSpace(ch) && (!map.TryGetValue(ch, out var gid) || gid == 0)) return null;

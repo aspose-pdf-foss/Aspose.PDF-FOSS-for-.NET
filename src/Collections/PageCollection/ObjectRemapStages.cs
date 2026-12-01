@@ -19,8 +19,9 @@ public sealed partial class PageCollection
 
             case PdfDictionary dict:
             {
-                if (!ro.visitedIdentity.Add(dict)) { setter(dict); return; }
+                if (ro.visitedIdentity.TryGetValue(dict, out var dictCopy)) { setter(dictCopy); return; }
                 var clone = new PdfDictionary();
+                ro.visitedIdentity[dict] = clone;
                 setter(clone);
                 foreach (var key in dict.Keys)
                 {
@@ -40,8 +41,9 @@ public sealed partial class PageCollection
 
             case PdfArray arr:
             {
-                if (!ro.visitedIdentity.Add(arr)) { setter(arr); return; }
+                if (ro.visitedIdentity.TryGetValue(arr, out var arrayCopy)) { setter(arrayCopy); return; }
                 var clone = new PdfArray();
+                ro.visitedIdentity[arr] = clone;
                 setter(clone);
                 for (int i = arr.Count - 1; i >= 0; i--)
                     ro.stack.Push((arr[i], v => clone.Add(v)));
@@ -63,7 +65,7 @@ public sealed partial class PageCollection
     /// <summary></summary>
     private static void RemapStream(ObjectRemapState ro, PdfStream stream, Action<PdfObject> setter)
     {
-        if (!ro.visitedIdentity.Add(stream)) { setter(stream); return; }
+        if (ro.visitedIdentity.TryGetValue(stream, out var streamCopy)) { setter(streamCopy); return; }
         // A font program this session embedded is cut down to the glyphs drawn only when its own
         // document saves: a page copied before then would carry the whole face.
         Text.Type0FontEmbedder.CutBeforeCopy(stream);
@@ -71,6 +73,7 @@ public sealed partial class PageCollection
         var dataCopy = new byte[stream.RawData.Length];
         Array.Copy(stream.RawData, dataCopy, stream.RawData.Length);
         var streamClone = new PdfStream(dictClone, dataCopy);
+        ro.visitedIdentity[stream] = streamClone;
         setter(streamClone);
         foreach (var key in stream.Dict.Keys)
         {

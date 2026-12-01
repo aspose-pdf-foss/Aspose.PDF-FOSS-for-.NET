@@ -40,6 +40,20 @@ public sealed partial class Document : IDisposable
         if (lc.pl.pageMargin?.RightTouched  == true) lc.pl.marginRight = lc.pl.pageMargin.Right;
         else if (lc.pl.docMargin?.RightTouched  == true) lc.pl.marginRight = lc.pl.docMargin.Right;
         else lc.pl.marginRight = 90;
+        // A page that states a crop box is laid out in what it shows: the strips the crop
+        // box cuts off the media box add to the margins, on this page and on the pages the
+        // flow continues it with (which take the same crop box).
+        if (lc.page.RotateDegrees % 360 == 0 && lc.page.StatedCropBox is { } crop)
+        {
+            var media = lc.page.MediaBox;
+            lc.pl.marginLeft += Math.Max(0, crop.LLX - media.LLX);
+            lc.pl.marginRight += Math.Max(0, media.URX - crop.URX);
+            lc.pl.marginTop += Math.Max(0, media.URY - crop.URY);
+            lc.pl.marginBottom += Math.Max(0, crop.LLY - media.LLY);
+        }
+        // A header drawn over where the body's lines begin: the body starts under it.
+        if (lc.page.Header is { } header && lc.page.Paragraphs.Count > 0)
+            lc.pl.marginTop = header.BodyTopUnder(lc.page, this, lc.pl.marginTop, lc.pl.marginLeft);
         lc.pl.layoutTopY = lc.page.LayoutFrameHeight;
         PrepareLayout(lc);
         lc.pl.tocTopY = null;

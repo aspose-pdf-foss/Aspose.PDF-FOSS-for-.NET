@@ -31,6 +31,10 @@ internal sealed record BannerLabels(bool Reason, bool Location, bool Contact)
     public string DateFormat { get; init; } = "yyyy.MM.dd HH:mm:ss";
     public string LocalDateFormat { get; init; } = "yyyy.MM.dd HH:mm:ss zzz";
     public CultureInfo Culture { get; init; } = CultureInfo.InvariantCulture;
+
+    /// <summary>The signer is not named: the first line is its label alone (an appearance that
+    /// spells the signer as subject attributes and lists none).</summary>
+    public bool NoSigner { get; init; }
 }
 
 internal static class SignatureBanner
@@ -48,7 +52,9 @@ internal static class SignatureBanner
         string? reason, string? location, string? contact, BannerLabels? labels = null)
     {
         var lines = new List<string>();
-        if (!string.IsNullOrEmpty(signerName))
+        if (labels is { NoSigner: true })
+            lines.Add(labels.SignedLabel);
+        else if (!string.IsNullOrEmpty(signerName))
             lines.Add($"{labels?.SignedLabel ?? PlainSignedLabel} '{signerName}'");
         if (signDate.Kind == DateTimeKind.Utc) signDate = signDate.ToLocalTime();
         if (labels is null)
@@ -101,10 +107,15 @@ internal static class SignatureBanner
             // MS Gothic first: every CJK banner is drawn in it (measured on
             // japanese and on mixed latin/japanese metadata), and the generic CJK chain
             // would answer a Han character with whichever script face it reaches first.
+            // ...but only a text it covers: Hebrew or Arabic in MS Gothic drew as .notdef boxes,
+            // where Arial, which holds both, draws them.
             var gothic = Aspose.Pdf.Text.SystemFontResolver.Resolve("MS Gothic");
-            if (gothic is { Length: > 12 }) return (gothic, "MSGothic");
+            if (gothic is { Length: > 12 } && CoversAll(gothic, all)) return (gothic, "MSGothic");
+            var coveringArial = Aspose.Pdf.Text.SystemFontResolver.Resolve("Arial");
+            if (coveringArial is { Length: > 12 } && CoversAll(coveringArial, all)) return (coveringArial, "Arial");
             if (TextStamp.TryResolveCjkTtf(all) is { } cjk)
                 return (cjk.ttf, cjk.name.Replace(" ", ""));
+            if (gothic is { Length: > 12 }) return (gothic, "MSGothic");
         }
         var arial = Aspose.Pdf.Text.SystemFontResolver.Resolve("Arial");
         return arial is { Length: > 12 } ? (arial, "Arial") : null;
@@ -171,8 +182,16 @@ internal static class SignatureBanner
     /// <summary>The /n2 content stream: the box filled with the background colour when the
     /// appearance names one (opaque: its alpha only says whether there is one), then the
     /// foreground picture when there is one, then the banner text in its text colour (the
-    /// banner blue by default), one line per Tj, stepped by the leading and seated one font
-    /// size below the box top — the expected shape, colours and matrix.</summary>
+    /// banner blue by default), one line per Tj. The first line stands
+    /// <see cref="FirstBaselineDrop"/> below the box top and the lines step by
+    /// <see cref="Leading"/>, whatever size the text is drawn at.</summary>
+    /// <summary>How far under the box top the banner's first baseline stands, in points
+    /// (probed at 5 to 20 pt text in a field's box and in a caller's rectangle: always 10).</summary>
+    private const double FirstBaselineDrop = 10;
+
+    /// <summary>The step from one banner line to the next, in points (probed with the drop: always 12).</summary>
+    private const double Leading = 12;
+
     internal static byte[] Content(List<string> hexLines, string fontRes,
         double fontSize, double width, double height, SignatureAppearance? appearance,
         string? pictureRes = null)
@@ -184,8 +203,8 @@ internal static class SignatureBanner
         sb.Append(TextRgb(appearance)).Append(" rg\n");
         if (pictureRes is not null) sb.Append("q\n1 0 0 1 0 0 cm\n/").Append(pictureRes).Append(" Do\nQ\n");
         sb.Append("q\n1 0 0 1 0 0 cm\nBT\n");
-        sb.AppendFormat(inv, "1 0 0 1 0 {0:0.##} Tm\n", height - fontSize);
-        sb.AppendFormat(inv, "{0:0.##} TL\n", fontSize * 1.2);
+        sb.AppendFormat(inv, "1 0 0 1 0 {0:0.####} Tm\n", height - FirstBaselineDrop);
+        sb.AppendFormat(inv, "{0:0.##} TL\n", Leading);
         sb.Append(BannerStrokeRgb).Append(" RG\n");
         sb.AppendFormat(inv, "/{0} {1:0.##} Tf\n", fontRes, fontSize);
         foreach (var hex in hexLines)

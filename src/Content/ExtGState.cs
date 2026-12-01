@@ -33,6 +33,10 @@ public sealed class ExtGState
     /// <summary>Line join override (LJ), or null if not set.</summary>
     public int? LineJoin { get; init; }
 
+    /// <summary>What the state says of the soft mask (SMask): true when it sets one - what is drawn under the state
+    /// shows through the mask's shape alone - false when it clears the mask (/None), null when it states neither.</summary>
+    public bool? SetsSoftMask { get; init; }
+
     /// <summary>Whether ca is written even at 1, so the state can set fill drawing opaque again.</summary>
     private bool WritesFillAlpha { get; init; }
 
@@ -71,6 +75,7 @@ public sealed class ExtGState
             LineWidth = GetNullableDouble(dict, "LW"),
             LineCap = GetNullableInt(dict, "LC"),
             LineJoin = GetNullableInt(dict, "LJ"),
+            SetsSoftMask = !dict.ContainsKey("SMask") ? null : dict.GetName("SMask") is null,
         };
     }
 

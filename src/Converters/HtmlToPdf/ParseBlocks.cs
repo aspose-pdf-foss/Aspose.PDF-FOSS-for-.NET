@@ -200,12 +200,13 @@ internal static partial class HtmlToPdfConverter
 
     private const double ButtonCaptionDropPt = 12.84;
 
-    /// <summary>In-page fragment flow: remember the enclosing style's face before a
-    /// whole-block emphasis promotion, once per emphasis stretch.</summary>
+    /// <summary>The promoting flows remember the enclosing style's face before a
+    /// whole-block emphasis promotion, once per emphasis stretch: the flush gives it back
+    /// to a block the emphasis only partly covers.</summary>
     private static void SaveEmphasisBeforePromotion(ParseBlocksState pb)
     {
         // The sheet-typography flow, like the UA flow, draws emphasis as runs: no promotion, nothing to save.
-        if (!pb.trackBoldRuns || pb.browserUa || pb.sheetElementTypography || pb.emphasisSave is not null) return;
+        if (pb.browserUa || pb.sheetElementTypography || pb.emphasisSave is not null) return;
         var top = pb.styleStack.Peek();
         pb.emphasisSave = (top.FontRes, top.EmBold, top.EmItalic);
     }
@@ -350,6 +351,8 @@ internal static partial class HtmlToPdfConverter
     private static void ParseBlockToken(ParseBlocksState pb, Token tok)
     {
         if (!HandleHiddenTextAndRowTokens(pb, tok)) return;
+        if (SectioningTags.Contains(pb.tag) && !tok.IsSelfClosing)
+            pb.sectionStack.Add((pb.divClassStack.Count, CssElemOf(pb.tag.ToLowerInvariant(), tok.Attributes)));
         if (pb.ctlLineId != 0 && ControlLineEdgeTags.Contains(pb.tag)) EndControlLine(pb);
 
         // fieldsetBoxes mode: a <fieldset> opens a bordered box — marker
@@ -378,17 +381,17 @@ internal static partial class HtmlToPdfConverter
         if (pb.browserUa && pb.tagCmp is "html" or "body") pb.pOpenDepth = 0;
         if (pb.tagCmp is "b" or "strong")
         {
-            // Browser-UA flow: bold is an inline RUN (tracked start..end over the
-            // raw text), not a whole-block face promotion. The in-page fragment
-            // flow records the run AND keeps the promotion — the writer prefers
-            // the runs and falls back to the promoted face when they cover the
-            // whole block anyway.
-            if (pb.trackBoldRuns && pb.inlineBoldDepth++ == 0) pb.inlineBoldStart = pb.currentText.Length;
+            // Bold is an inline RUN (tracked start..end over the raw text). The browser-UA,
+            // sheet-typography and Word-mail flows draw it purely as a run; the other flows
+            // ALSO promote the whole block's face, and the flush keeps the promotion only
+            // for a run covering the whole block (a partial one draws as a run in the
+            // block's plain face).
+            if (pb.inlineBoldDepth++ == 0) pb.inlineBoldStart = pb.currentText.Length;
             SaveEmphasisBeforePromotion(pb);
             if (!pb.browserUa && !pb.sheetElementTypography && !pb.wordMail) MarkInline(pb.styleStack, "F2");
         }
-        else if ((pb.inlineEmphasisRuns || pb.browserUa)
-            && pb.tag.Equals("u", StringComparison.OrdinalIgnoreCase))
+        // (<ins> underlines in the browser's own sheet, as <u> does)
+        else if (((pb.inlineEmphasisRuns || pb.browserUa) && pb.tagCmp == "u") || (pb.browserUa && pb.tagCmp == "ins"))
         {
             if (pb.inlineUnderDepth++ == 0) pb.inlineUnderStart = pb.currentText.Length;
         }
@@ -400,10 +403,9 @@ internal static partial class HtmlToPdfConverter
         else if (pb.tagCmp is "i" or "em")
         {
             if (pb.controlBoxes) pb.italicOpenTextLen = pb.currentText.Length;
-            // Browser-UA flow: italic is an inline RUN like bold — no
-            // whole-block promotion (which would stick to the enclosing
-            // element's style and bleed past the close tag).
-            if (pb.trackBoldRuns && pb.inlineItalicDepth++ == 0)
+            // Italic is an inline RUN like bold; the promoting flows restore the
+            // enclosing element's style after the block (ArmEmphasisRestore).
+            if (pb.inlineItalicDepth++ == 0)
                 pb.inlineItalicStart = pb.currentText.Length;
             SaveEmphasisBeforePromotion(pb);
             if (!pb.browserUa && !pb.sheetElementTypography && !pb.wordMail) MarkInline(pb.styleStack, "F3");

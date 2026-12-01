@@ -64,7 +64,7 @@ public sealed partial class TextAbsorber
             xs.lastRunEndX = xs.tx + width * (xs.tmRotated ? xs.tmA : 1.0); // rotated: advance projects through the axis norm
             xs.lastHadMetrics = measuredWidth.HasValue;
             xs.tx += width;
-            xs.lastRenderedY = newY; xs.lastRenderedCmTy = xs.localCmTy;
+            MarkRendered(xs, newY);
         }
     }
 }

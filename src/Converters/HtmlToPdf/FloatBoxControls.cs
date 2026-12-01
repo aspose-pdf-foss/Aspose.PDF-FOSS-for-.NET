@@ -14,6 +14,12 @@ internal static partial class HtmlToPdfConverter
     private const double FbUaTextAreaBorderPx = 1.0;          // a textarea's UA border
     private const int FbUaTextAreaRows = 2;                   // a textarea's UA rows
     private const int FbUaTextColumns = 20;                   // a text control's UA size
+    private const double FbUaButtonFontPx = 13.333;           // a push button's UA font size (Arial)
+    private const double FbUaButtonPadVPx = 1.0;              // …its UA padding, top and bottom
+    private const double FbUaButtonPadHPx = 6.0;              // …left and right
+    private const double FbUaButtonRadiusPx = 2.0;            // …the rounding of its 1px frame
+    private const string FbUaButtonBorderRgb = "0.463 0.463 0.463";   // …its frame (#767676)
+    private const string FbUaButtonGroundRgb = "0.937 0.937 0.937";   // …its ground (#efefef)
     private const double FbUaTextColumnEm = 0.5;              // …one column of it
     private const double FbUaCheckBoxPx = 13.0;               // a radio / checkbox box
     private const double FbUaRadioMarginTopPx = 3.0;          // the UA radio margins (top right bottom left)
@@ -95,6 +101,45 @@ internal static partial class HtmlToPdfConverter
     }
 
     private static string? FbAttr(HtmlNode el, string name) => el.Attrs is not null && el.Attrs.TryGetValue(name, out var v) ? v : null;
+
+    /// <summary>A push button of the column claim (`input` of type button, submit or reset, or a
+    /// `button`): the node its label lays out from - the button itself, or for an input a box holding
+    /// its value - with the UA button's look on what the sheet leaves unsaid (Arial 13.333px, the
+    /// label centred, 1px 6px padding, a 1px #767676 frame rounded 2px, an #efefef ground); null for
+    /// any other element, or outside the column claim.</summary>
+    private static HtmlNode? FbPushButton(FbState fb, HtmlNode el, FbStyle st, FbBoxProps p)
+    {
+        if (!fb.columns) return null;
+        var type = (FbAttr(el, "type") ?? (el.Tag == "button" ? "submit" : "text")).Trim().ToLowerInvariant();
+        if (!(el.Tag == "button" || (el.Tag == "input" && type is "button" or "submit" or "reset"))) return null;
+        if (string.IsNullOrEmpty(FbDecl(fb, el, "font-family"))) { st.Own = null; st.SystemFamily = null; st.Sans = true; }
+        if (string.IsNullOrEmpty(FbDecl(fb, el, "font-size"))) st.Px = FbUaButtonFontPx;
+        if (string.IsNullOrEmpty(FbDecl(fb, el, "font-weight"))) st.Bold = false;
+        if (string.IsNullOrEmpty(FbDecl(fb, el, "color"))) st.Rgb = "0 0 0";
+        if (string.IsNullOrEmpty(FbDecl(fb, el, "text-align"))) st.Align = "center";
+        if (!p.PadDeclared)
+        {
+            p.Pad.T = p.Pad.B = FbUaButtonPadVPx * FbPxPt;
+            p.Pad.L = p.Pad.R = FbUaButtonPadHPx * FbPxPt;
+        }
+        if (!p.HasVisibleBorder && string.IsNullOrEmpty(FbDecl(fb, el, "border")) && string.IsNullOrEmpty(FbDecl(fb, el, "border-style")))
+        {
+            p.Border.T = p.Border.R = p.Border.B = p.Border.L = FbPxPt;
+            p.BorderRgb = FbUaButtonBorderRgb;
+            p.BorderStyles = new[] { "solid", "solid", "solid", "solid" };
+            if (p.Radii is null)
+            {
+                p.Radii = new FbRadii();
+                for (var i = 0; i < 4; i++) p.Radii.Value[i] = FbUaButtonRadiusPx * FbPxPt;
+            }
+        }
+        if (string.IsNullOrEmpty(FbDecl(fb, el, "background-color")) && string.IsNullOrEmpty(FbDecl(fb, el, "background"))) p.BgRgb = FbUaButtonGroundRgb;
+        if (el.Tag == "button") return el;
+        var value = FbAttr(el, "value") ?? type switch { "submit" => "Submit", "reset" => "Reset", _ => "" };
+        var label = new HtmlNode { Tag = "::item", Parent = el.Parent };
+        label.Children.Add(new HtmlNode { Text = value, Parent = label });
+        return label;
+    }
 
     private static void FbUaCheckMargins(FbBoxProps p, bool radio)
     {

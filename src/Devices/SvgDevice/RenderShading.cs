@@ -155,6 +155,53 @@ public sealed partial class SvgDevice
     }
 
     /// <summary>
+    /// The fill paint a tiling pattern sets (PDF 32000-1 §8.7.3.2): its cell - the pattern's own content, drawn in
+    /// pattern space and clipped to its bounding box - defined once as an SVG pattern repeated at the pattern's
+    /// steps, and placed by the pattern matrix in the space the pattern belongs to, as a shading pattern is. An
+    /// uncoloured pattern (paint type 2) draws its cell in the colour the operands before the pattern name give.
+    /// Null when the pattern is no tiling pattern with content, or its steps are empty.
+    /// </summary>
+    private string? TilingPatternPaint(string name, PdfDictionary? resources, PdfReader reader, GState gs,
+        List<PdfObject> operands, int depth, ISet<string> usedBlendModes)
+    {
+        if (depth >= MaxXObjectDepth) return null;
+        var patterns = reader.ResolveDict(resources?.Get("Pattern"));
+        var stream = patterns is null ? null : reader.ResolveStream(patterns.Get(name));
+        if (stream is null || Aspose.Pdf.Shading.Pattern.Parse(patterns!.Get(name), reader) is not Aspose.Pdf.Shading.TilingPattern tiling)
+            return null;
+        double xStep = Math.Abs(tiling.XStep), yStep = Math.Abs(tiling.YStep);
+        if (xStep <= 0 || yStep <= 0 || tiling.BBox.Length < 4) return null;
+        byte[] cellBytes;
+        try { cellBytes = reader.DecodeStream(stream); }
+        catch { return null; }
+
+        var cellGs = new GState();
+        if (tiling.PaintType == 2)
+        {
+            var components = operands.Where(o => o is PdfInteger or PdfReal).ToList();
+            (cellGs.FillR, cellGs.FillG, cellGs.FillB) = SetColorFromComponents(components, gs.FillR, gs.FillG, gs.FillB);
+            (cellGs.StrokeR, cellGs.StrokeG, cellGs.StrokeB) = (cellGs.FillR, cellGs.FillG, cellGs.FillB);
+        }
+        var cell = new StringBuilder();
+        var cellResources = reader.ResolveDict(stream.Dict.Get("Resources")) ?? resources;
+        RenderToSvg(cellBytes, cellResources, reader, cell, depth + 1, cellGs, usedBlendModes, null);
+
+        var toPage = tiling.Matrix is { Length: >= 6 } ? MulAffine(tiling.Matrix, gs.PatternBase) : gs.PatternBase;
+        var id = $"tp{++_gradientCounter}";
+        var b = tiling.BBox;
+        _gradientDefs.AppendLine($"<clipPath id=\"{id}c\"><path d=\"M{F(b[0])} {F(b[1])} L{F(b[2])} {F(b[1])} L{F(b[2])} {F(b[3])} L{F(b[0])} {F(b[3])} Z\" /></clipPath>");
+        // The tile's window starts at the cell's lower-left corner: a cell drawn below or left of the pattern
+        // origin (a bounding box from -262 to 2.6) fell outside a window at 0 and the pattern painted nothing.
+        // The window only picks what one tile holds; the repeats stay at the steps from the origin.
+        var tileX = Math.Min(b[0], b[2]);
+        var tileY = Math.Min(b[1], b[3]);
+        _gradientDefs.Append($"<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" x=\"{F(tileX)}\" y=\"{F(tileY)}\" width=\"{F(xStep)}\" height=\"{F(yStep)}\" " +
+            $"patternTransform=\"matrix({F(toPage[0])} {F(toPage[1])} {F(toPage[2])} {F(toPage[3])} {F(toPage[4])} {F(toPage[5])})\">");
+        _gradientDefs.Append($"<g clip-path=\"url(#{id}c)\">").Append(cell).AppendLine("</g></pattern>");
+        return $"url(#{id})";
+    }
+
+    /// <summary>
     /// Define an axial or radial shading as a gradient in its own coordinates, carried into page space by
     /// <paramref name="toPage"/> as its gradientTransform - exact under any affine map, where transformed
     /// endpoints alone would skew the ramp - and return the paint referring to it. Null when the shading is

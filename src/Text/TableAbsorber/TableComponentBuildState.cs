@@ -45,5 +45,7 @@ private sealed class TableComponentBuildState
     public bool rowRuled;
     public List<(int cFrom, int cTo)> cellSpans = null!;
     public List<Aspose.Pdf.Text.AbsorbedCell> cells = null!;
+    // The boxes of the grids nested in this grid: the row holding one is one cell round it.
+    public List<RuleBox> nestedBoxes = new();
 }
 }

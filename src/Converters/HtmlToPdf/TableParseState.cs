@@ -80,6 +80,9 @@ private sealed class TableParseState
     /// <summary>The sheet declares its cells' own box through a descendant cell rule
     /// (see <see cref="SheetDeclaresCellBox"/>): the grids measure on that box.</summary>
     public bool sheetTdBoxRule = false;
+    /// <summary>The grid stands on the sheet-typography flow (the body-face grid): its cells read their class rules
+    /// under the tag-qualified selector too (`td.heading { font-weight: bold }`), as the flow's prose does.</summary>
+    public bool sheetTypographyGrid;
     /// <summary>The first installed face the SHEET names for the document body, on the declared-cell-box
     /// dialect only; null otherwise. A quirks grid draws and pitches in it.</summary>
     public string? sheetFace = null;

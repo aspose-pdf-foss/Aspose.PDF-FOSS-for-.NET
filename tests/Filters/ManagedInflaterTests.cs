@@ -106,10 +106,11 @@ public class ManagedInflaterTests
     {
         // Compress less-compressible bytes so the deflate stream has substantial
         // body. Truncate just enough that the closing block is missing — the
-        // inflater should still emit the valid prefix it managed to decode,
-        // rounded down to whole 4096-byte chunks (the bytes past that boundary
-        // are what chunked-read consumers lose in flight, so keeping them would
-        // surface garbled spans other readers never see).
+        // inflater emits every byte it decoded: a stream that merely ends raises
+        // no error in a reader that inflates to the end of its input, and all it
+        // decoded is the original's own prefix. (A CORRUPT stream still keeps only
+        // whole 4096-byte chunks: the bytes after a bad code are what chunked
+        // readers lose in flight.)
         var rnd = new Random(7);
         var input = new byte[16384];
         rnd.NextBytes(input);
@@ -121,9 +122,9 @@ public class ManagedInflaterTests
         try
         {
             var result = ManagedInflater.InflateZlib(truncated);
-            // Whole chunks only, and a substantial prefix of the original.
-            Assert.True(result.Length % 4096 == 0,
-                $"expected whole 4096-byte chunks, got {result.Length}");
+            // Everything decoded before the input ran out: more than the whole chunks.
+            Assert.True(result.Length > 12288,
+                $"expected the decoded bytes past the last whole chunk to be kept, got {result.Length}");
             Assert.True(result.Length >= 8192,
                 $"expected substantial partial output, got {result.Length}");
             // Every kept byte decoded before the fault, so the prefix matches.

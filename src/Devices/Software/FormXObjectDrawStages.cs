@@ -20,6 +20,7 @@ public sealed partial class SoftwarePageRenderer
             ConvertFontsToUnicodeTtf = fo.ctx.ConvertFontsToUnicodeTtf,
         PdfXOverprintSim = fo.ctx.PdfXOverprintSim,
         PageCtm = fo.ctx.PageCtm,
+            PatternCtm = fo.effectiveCtm,
             // Pattern resources and the active clip mask inherit so that a pattern fill
             // inside a Form XObject or an image Do inside a pattern tile stays bounded.
             Patterns = fo.ctx.Reader.ResolveDict(fo.formResources?.Get("Pattern")) ?? fo.ctx.Patterns,
@@ -78,6 +79,7 @@ public sealed partial class SoftwarePageRenderer
             ConvertFontsToUnicodeTtf = fo.ctx.ConvertFontsToUnicodeTtf,
         PdfXOverprintSim = fo.ctx.PdfXOverprintSim,
         PageCtm = fo.ctx.PageCtm,
+            PatternCtm = fo.effectiveCtm,
             Patterns = fo.ctx.Reader.ResolveDict(fo.formResources?.Get("Pattern")) ?? fo.ctx.Patterns,
             Shadings = fo.ctx.Reader.ResolveDict(fo.formResources?.Get("Shading")) ?? fo.ctx.Shadings,
             ColorSpaces = fo.ctx.Reader.ResolveDict(fo.formResources?.Get("ColorSpace")) ?? fo.ctx.ColorSpaces,

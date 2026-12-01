@@ -55,4 +55,88 @@ internal static partial class HtmlToPdfConverter
             if (bgm.Success && ParseCssColor(bgm.Groups[1].Value.Trim()) is { } trBg) mt.mps.rowBg = trBg;
         }
     }
+
+    /// <summary>A sheet rule that addresses the open row by its position (`tr:nth-child(odd) { background-color }`)
+    /// tints it and aligns its cells, as the row's own class would.</summary>
+    private static void ApplyMetricRowPositionRules(MetricTableState mt)
+    {
+        if (!mt.stdSerif) return;
+        foreach (var rule in PositionRules(mt, "tr", mt.mps.rowOrdinal))
+        {
+            var probe = new MetricCell();
+            ApplyCellClassBag(mt.mps, mt.stdSerif, probe, rule);
+            if (probe.Bg is { } bg) mt.mps.rowBg = bg;
+            if (rule.ContainsKey("text-align")) mt.mps.rowAlign = probe.Align;
+        }
+    }
+
+    /// <summary>The sheet's bare `table` rule sizes and places a grid that states no width of its own: a percent
+    /// width is its share of the body's width, and `auto` side margins centre the box.</summary>
+    private static void ReadMetricTableSheetBox(MetricTableState mt)
+    {
+        // (the sheet's cell rule pads a bare grid's cells as it pads a grid with attributes: Chrome, `td { padding: 4px }`)
+        if (mt.stdSerif && SheetCellPaddingPt(mt.css) is > 0 and var sheetPad 
+            && !(SheetTdPaddingAlone(mt.css) && SafeRegex.IsMatch(mt.tableHtml, @"<th\b", RegexOptions.IgnoreCase)))
+        {
+            mt.p = sheetPad;
+            mt.mps.cellPadFromSheet = !CellsStateInlineHeights(mt.tableHtml);
+        }
+        if (!mt.stdSerif || !mt.css.TryGetValue("table", out var rule)) return;
+        if (mt.tableWpt <= 0 && mt.tablePct <= 0 && rule.TryGetValue("width", out var width)
+            && SafeRegex.Match(width, @"^\s*(\d+(?:\.\d+)?)\s*%\s*$") is { Success: true } pct
+            && DtpNum(pct.Groups[1].Value) is > 0 and <= 100)
+            mt.tablePct = DtpNum(pct.Groups[1].Value);
+        var left = rule.TryGetValue("margin-left", out var ml) ? ml.Trim() : null;
+        var right = rule.TryGetValue("margin-right", out var mr) ? mr.Trim() : null;
+        if (rule.TryGetValue("margin", out var margin) && CssSideValues(margin.Trim()) is { } sides)
+        {
+            left ??= sides[3];
+            right ??= sides[1];
+        }
+        mt.sheetCentred = string.Equals(left, "auto", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(right, "auto", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>A collapsed sheet grid's row rule (`table tr { height: 20pt }`, `table tbody tr { border-bottom-width:
+    /// 1pt; border-bottom-style: solid }`): the height floors the row's band, and the bottom border - a row's own
+    /// border is drawn only where the borders collapse - rules every cell of the row.</summary>
+    private static void ApplyMetricRowSheetRule(MetricTableState mt)
+    {
+        mt.mps.rowRuleBottomW = 0;
+        mt.mps.rowRuleBottomCol = null;
+        if (!mt.stdSerif || !mt.mps.sheetSpacingZero) return;
+        var (heightPt, bottomW, bottomCol) = mt.mps.sheetRowRule ??= ReadSheetRowRule(mt.css);
+        if (heightPt > mt.mps.pendingRowH)
+        {
+            mt.mps.pendingRowH = heightPt;
+            mt.mps.sheetRowHeightBand = true;
+        }
+        mt.mps.rowRuleBottomW = bottomW;
+        mt.mps.rowRuleBottomCol = bottomCol;
+    }
+
+    /// <summary>The height and the bottom border the sheet's row rule states (`tr`, then `table tr` over it); zeros where it states none.</summary>
+    private static (double HeightPt, double BottomW, Color? BottomCol) ReadSheetRowRule(IReadOnlyDictionary<string, Dictionary<string, string>> css)
+    {
+        var rule = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in new[] { "tr", "table tr" })
+            if (css.TryGetValue(key, out var found))
+                foreach (var kv in found) rule[kv.Key] = kv.Value;
+        var heightPt = rule.TryGetValue("height", out var height) && TryParseLength(height.Trim()) is { } h && h > 0 ? h : 0;
+        var borders = new StringBuilder();
+        foreach (var kv in rule.Where(kv => kv.Key.StartsWith("border-bottom", StringComparison.OrdinalIgnoreCase) || kv.Key.Equals("border", StringComparison.OrdinalIgnoreCase)))
+            borders.Append(kv.Key).Append(':').Append(kv.Value).Append(';');
+        if (borders.Length == 0) return (heightPt, 0, null);
+        var bottom = CssBorderSides(borders.ToString())[2];
+        return bottom.W > 0 ? (heightPt, bottom.W, bottom.Col) : (heightPt, 0, null);
+    }
+
+    /// <summary>The sheet takes the last row's bottom rule away (`tr:last-child { border-bottom: none }`).</summary>
+    private static void DropLastRowRule(MetricTableState mt)
+    {
+        if (!mt.stdSerif || mt.rows.Count == 0 || !mt.css.TryGetValue("tr:last-child", out var rule)) return;
+        if (!(rule.TryGetValue("border-bottom", out var v) || rule.TryGetValue("border-bottom-style", out v) || rule.TryGetValue("border", out v))) return;
+        if (!SafeRegex.IsMatch(v, @"^\s*(none|hidden|0\w*)\b", RegexOptions.IgnoreCase)) return;
+        foreach (var cell in mt.rows[^1]) cell.BorderBottomW = 0;
+    }
 }

@@ -84,6 +84,18 @@ public sealed partial class TextFragmentAbsorber
         tj.xr.ty += tj.xr.tmB * (tj.consumedW + tj.tjWidth);
     }
 
+    /// <summary>Whether a kern stands next to a CJK character - the last one the array drew before it or the first
+    /// the next string draws. Such text sets no spaces between its words, and no word gap opens at a
+    /// kern beside one however wide: a letter-spaced heading of ideographs reads as one word, as it does beside a
+    /// Latin letter.</summary>
+    private static bool KernBordersCjk(ShowTextArrayState tj, int tjIdx)
+    {
+        if (tj.sb.Length > 0 && IsCjk(tj.sb[^1])) return true;
+        if (tjIdx + 1 >= tj.arr.Count || tj.arr[tjIdx + 1] is not PdfString next) return false;
+        var decoded = DecodeBytes(next.Value, tj.xr.toUnicode, tj.xr.fontDict, tj.xr.reader);
+        return decoded.Length > 0 && IsCjk(decoded[0]);
+    }
+
     /// <summary>One TJ array element: a string piece decoded and measured character by character onto the cumulative widths, or a kerning adjustment that may synthesise a word space.</summary>
     private static void ShowTextArrayItem(ShowTextArrayState tj, int tjIdx)
     {
@@ -166,10 +178,9 @@ public sealed partial class TextFragmentAbsorber
                     var d = tj.tjWidthUnscaled - cs;
                     if (d > 0 && d <= 1.0 * tj.xr.fontSize) { backJumpBreaks = false; break; }
                 }
-            if (((tj.tjSynthSpaces && adj <= -130)
-                 || (!double.IsNaN(tj.tjLtrackMedian) && adj - tj.tjLtrackMedian <= -130
-                     && (tj.tjLtrackMedian >= 0 || adj <= -250))
-                 || backJumpBreaks)
+            var forwardBreaks = (tj.tjSynthSpaces && adj <= -130)
+                || (!double.IsNaN(tj.tjLtrackMedian) && TextAbsorber.TrackedKernIsWordGap(adj, tj.tjLtrackMedian));
+            if (((forwardBreaks && !KernBordersCjk(tj, tjIdx)) || backJumpBreaks)
                 && tj.sb.Length > 0 && tj.sb[^1] != ' ')
             {
                 tj.sb.Append(' ');

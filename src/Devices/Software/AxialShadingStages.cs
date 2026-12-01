@@ -51,32 +51,32 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
                     t = 1;
                 }
 
-                if (ColorAt(ash, t, px) is not { } rgb) continue;
+                if (ColorAt(ash, t) is not { } rgb) continue;
                 SetPixel(ash.ctx, px, py, rgb.r, rgb.g, rgb.b, ash.alpha);
             }
         }
     }
 
-    /// <summary>The shading's colour at <paramref name="t"/>, from the function and tint
-    /// transform once per distinct t: the last t, then the one this column had on the row
-    /// before (see the state's note). Null where the function gives no colour.</summary>
-    private static (byte r, byte g, byte b)? ColorAt(AxialShadingState ash, double t, int px)
+    /// <summary>The steps the axis is cut into for its colours: sixteen to each of the 256
+    /// levels a channel has, so two neighbouring steps differ by less than a level can show.</summary>
+    private const int AxialColourSteps = 4096;
+
+    /// <summary>The shading's colour at <paramref name="t"/>: that of the nearest step of the
+    /// axis (see the state's note), the ends of the axis being steps themselves. Null where
+    /// the function gives no colour.</summary>
+    private static (byte r, byte g, byte b)? ColorAt(AxialShadingState ash, double t)
     {
-#pragma warning disable S1244 // the same t gives the same colour: an exact repeat is what is looked for
-        if (t == ash.lastT) return ash.lastRgb;
-        ash.colT ??= Enumerable.Repeat(double.NaN, ash.ctx.PixelW).ToArray();
-        if (ash.colRgb.Length == 0) ash.colRgb = new (byte r, byte g, byte b)?[ash.ctx.PixelW];
-        if (t != ash.colT[px])
-#pragma warning restore S1244
+        ash.stepRgb ??= new (byte r, byte g, byte b)?[AxialColourSteps + 1];
+        ash.stepKnown ??= new bool[AxialColourSteps + 1];
+        var step = (int)Math.Round(t * AxialColourSteps);
+        if (!ash.stepKnown[step])
         {
-            ash.input[0] = ash.domLo + t * ash.domLen;
+            ash.input[0] = ash.domLo + (double)step / AxialColourSteps * ash.domLen;
             var col = EvaluateInPlace(ash.axial.Function!, ash.input, ref ash.output);
-            ash.colRgb[px] = col is null ? null : ComponentsToRgb(col, ash.csName, ash.axial.TintTransform, ash.axial.AltSpaceName);
-            ash.colT[px] = t;
+            ash.stepRgb[step] = col is null ? null : ComponentsToRgb(col, ash.csName, ash.axial.TintTransform, ash.axial.AltSpaceName);
+            ash.stepKnown[step] = true;
         }
-        ash.lastT = t;
-        ash.lastRgb = ash.colRgb[px];
-        return ash.lastRgb;
+        return ash.stepRgb[step];
     }
 
     /// <summary>The function's outputs at <paramref name="input"/>[0], in <paramref name="output"/> once

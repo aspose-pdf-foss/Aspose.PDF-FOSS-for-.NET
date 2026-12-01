@@ -16,11 +16,16 @@ internal static partial class HtmlToPdfConverter
     {
         // A file-loaded document resolves relative resource refs (<img src>, <link href>)
         // against its own directory, the way a browser resolves them against the page URL.
-        if (options is not null && string.IsNullOrEmpty(options.BasePath))
+        if (options is not null)
             try
             {
-                options.BasePath = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(htmlPath));
-                options.BasePathAutoDerived = true;
+                var pageDirectory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(htmlPath));
+                options.PageDirectory = pageDirectory;
+                if (string.IsNullOrEmpty(options.BasePath))
+                {
+                    options.BasePath = pageDirectory;
+                    options.BasePathAutoDerived = true;
+                }
             }
             catch { /* a path with no resolvable directory keeps the empty base path */ }
         var html = DecodeHtmlBytes(File.ReadAllBytes(htmlPath), options);
@@ -163,6 +168,9 @@ internal static partial class HtmlToPdfConverter
         // CSS box decoration drawn behind/around the block's content area:
         // background-color fill and a border stroke. Null = none (draw nothing).
         public Color? BackgroundColor;
+        // The background of the block container a table stands in (the div the table segment was split
+        // from): the table paints it under its own box, as the container's text lines paint theirs.
+        public Color? WrapperFill;
         // Pinned-body report band: the wrapper + inline-block child's div
         // paddings above and below the band's line — the fill extends by it and
         // the flow reserves it around the line (the branded black bands).
@@ -174,6 +182,23 @@ internal static partial class HtmlToPdfConverter
         public double BgPadTopPt;
         public double BgPadBottomPt;
         public double BgPadLeftPt;
+        public double BgPadRightPt;
+        /// <summary>A filled block of the styled flow: each line paints its share of the padding box - the content
+        /// width (UaPadBoxContentWPt, set where the block's wrap box is known) plus the side paddings, the top
+        /// padding above the first line and UaPadBoxBottomPt under the last.</summary>
+        public bool UaPadBox;
+        public double UaPadBoxContentWPt;
+        public double UaPadBoxBottomPt;
+        /// <summary>The block closes its box: the fill and the frame end under its last line.</summary>
+        public bool UaPadBoxCloses;
+        /// <summary>The block's element states its own width (see BlockStyle.WidthOwn).</summary>
+        public bool WidthOwn;
+        /// <summary>A filled container's top padding stands between this block's top margin and the body's: at the
+        /// document top the margin does not collapse with the body's inset.</summary>
+        public bool TopMarginInsidePad;
+        /// <summary>The style a padded filled block was flushed under (its element's close tells its own closing
+        /// block from a child's).</summary>
+        public object? PadBoxStyle;
         public Color? BorderColor;
         public double BorderWidth;
         // The element declared ONLY border-top (border:none;border-top:solid …):
@@ -212,6 +237,7 @@ internal static partial class HtmlToPdfConverter
         // resolved when the block renders, the natural size read from them.
         public string? BgImageSrc;
         public string BgImageSize = "";
+        public string BgImageRepeat = "";
         public byte[]? BgImageBytes;
         public double BgImageNatWPt, BgImageNatHPt;
         // The indent of the element that declared the box (a zero width = the content width).
@@ -262,10 +288,22 @@ internal static partial class HtmlToPdfConverter
         public Color? FrameCol;
         public double FrameBoxW;
         public bool FrameCentred;
+        // The styled flow's framed wrapper (see ReadStyledFrameBox): its box is the frame's content box for all it holds.
+        public bool FrameStyled;
+        public double[]? FramePads;
+        public double FrameMinH;
+        public bool FrameBorderBox;
         // Container BACKGROUND box marker: +1 opens, −1 closes (fills) it. Emitted only for
         // a container that paints a background and flushes no line of its own, whose colour
         // would otherwise be carried by nothing; the open marker holds the fill and its width.
         public int BgSpan;
+        // Container FRAME marker of the styled flow: +1 opens the box (its colour, width and edges on this block),
+        // -1 closes and strokes it. FrameSpanId: the framed element whose own block this is (see BlockStyle).
+        public int FrameSpan;
+        public int FrameSpanId;
+        // The frame marker's sides: top, right, bottom, left widths and colours.
+        public double[]? FrameSides;
+        public Color?[]? FrameSideColors;
         // A percentage width the container declared, as a fraction; resolved at render.
         public double BgSpanWidthFrac;
         // This block is a <legend> — it rides the fieldset frame's top edge.
@@ -314,6 +352,9 @@ internal static partial class HtmlToPdfConverter
         // underlined RUN inside an otherwise undecorated line. Populated only for
         // callers that asked for inline emphasis runs.
         public System.Collections.Generic.List<(int Start, int Length)>? UnderlineRuns;
+        // The underline runs that carry a colour of their own (text-decoration-color);
+        // an underline outside these takes the text's colour.
+        public System.Collections.Generic.List<(int Start, int Length, Color C)>? UnderlineColorRuns;
         // <strike>/<s>/<del> runs of the UA flow: a line through the run's text
         public System.Collections.Generic.List<(int Start, int Length)>? StrikeRuns;
 
@@ -394,6 +435,10 @@ internal static partial class HtmlToPdfConverter
         // (the height follows the declared one or the picture's aspect). Zero = none.
         public double ImageWidthFrac;
         public double ImageHeight;
+        // The picture's own CSS border (its style's border shorthand naming a visible style): its
+        // width in points and its colour. The box the picture occupies grows by it on every side.
+        public double ImageBorderPt;
+        public Color? ImageBorderColor;
         // position:absolute image: it leaves the flow entirely (the cursor never advances
         // for it) and seats at these offsets, in points, from the page's content origin -
         // see AbsoluteImageSeat.cs for how the containing block puts them there.
@@ -506,6 +551,9 @@ internal static partial class HtmlToPdfConverter
         public double BoxPadSidePt;
         public double BoxMarginBottomPt;
         public double BoxBorderGray;
+        // The border's own colour: a chromatic one (a red frame) strokes in it, a grey
+        // keeps the level above.
+        public Color? BoxBorderColor;
         // A box that DECLARES its own size: the border box is drawn at exactly this
         // content width and height (borders outside it), the inner flow wraps to the
         // width, and the flow leaves the box at its declared bottom whatever the
@@ -910,8 +958,8 @@ internal static partial class HtmlToPdfConverter
         else page.AddContentStream(ops);
     }
 
-    // One fetch per URL per process: conversions repeat a logo/letterhead across
-    // pages, and a dead host must not stall every occurrence.
+    // One fetch per URL per process for a fetch made OUTSIDE a conversion; a conversion keeps its own
+    // answers and drops them with itself (see FetchSession).
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]?>
         RemoteImageCache = new(StringComparer.Ordinal);
 

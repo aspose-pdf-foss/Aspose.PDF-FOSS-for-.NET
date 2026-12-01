@@ -25,10 +25,10 @@ namespace Aspose.Pdf.Printing
             if (innerException is null) throw new ArgumentNullException(nameof(innerException));
             return new MissingOptionalDependencyException(
                 "Printing requires the optional " + DependencyAssemblyName + " package. " +
-                "This Aspose.PDF build was validated with " + DependencyAssemblyName + " " +
+                "This Aspose.PDF FOSS build was validated with " + DependencyAssemblyName + " " +
                 AssemblyConstants.SystemDrawingCommonVersion + ". " +
                 "Install " + DependencyAssemblyName + " " + AssemblyConstants.SystemDrawingCommonVersion +
-                ". A newer version may also work, but compatibility with this Aspose.PDF build " +
+                ". A newer version may also work, but compatibility with this Aspose.PDF FOSS build " +
                 "should be verified. " + DependencyAssemblyName + " requires a Windows-compatible " +
                 "runtime (or libgdiplus on non-Windows platforms) to function correctly.",
                 innerException);

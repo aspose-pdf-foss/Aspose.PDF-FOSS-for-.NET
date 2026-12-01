@@ -8,7 +8,7 @@ namespace Aspose.Pdf.Forms;
 public partial class TextBoxField
 {
     /// <summary>Sum of per-glyph advances of <paramref name="run"/> as a fraction of the em.</summary>
-    private double MeasureRunEm(string run, string fontName)
+    private protected double MeasureRunEm(string run, string fontName)
     {
         double em = 0;
         foreach (char c in run) em += GetGlyphWidthEm(c, fontName);
@@ -78,13 +78,15 @@ public partial class TextBoxField
         return lines;
     }
 
-    /// <summary>Auto-size font for a multiline text field:
-    /// <c>Tf = min(cap, (h - inset) / (N · 1.14 · L))</c> where <c>N</c> is the number of
-    /// display lines after word-wrap, <c>L</c> is the font's line-height factor (the
+    /// <summary>Auto-size font for a multiline text field. A value of one paragraph takes
+    /// the largest size, found by halving to a tenth of a point, whose word-wrapped lines
+    /// stacked at 1.32 em fit the box less its borders and text gap; it never exceeds 12 nor 0.77
+    /// of that height less the gap. A value of several hard lines takes
+    /// <c>Tf = min(12, (h - inset) / (N · 1.14 · L))</c> where <c>N</c> is the number of
+    /// display lines after word-wrap and <c>L</c> is the font's line-height factor (the
     /// FontBBox height ÷ 1000 read from the embedded AcroForm /DR descriptor when the font
-    /// is embedded, else a 1.20 default), and <c>cap</c> is 12 for a value with ≥ 2 hard
-    /// lines or the single-line ceiling 1525/128 (≈ 11.914) for a single hard line. Width
-    /// never caps the size directly — it only matters by forcing wraps that raise N.</summary>
+    /// is embedded, else a 1.20 default). Width never caps the size directly — it only
+    /// matters by forcing wraps that raise N.</summary>
     private double AutoFitMultilineSize(string text, double w, double h, string fontName)
     {
         double availW = w - 4;
@@ -92,12 +94,11 @@ public partial class TextBoxField
         double L = GetFontLineHeightEm(fontName);
         double perLine = 1.14 * L;
 
-        // Hard-line count picks the cap; a single hard line uses the 1525/128 ceiling even
-        // when it soft-wraps onto several display lines.
         int hardLines = 1;
         var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
         foreach (var ch in normalized.Where(ch => ch == '\n')) hardLines++;
-        double cap = hardLines >= 2 ? 12.0 : 1525.0 / 128.0;
+        if (hardLines == 1) return FitParagraphSize(text, fontName, availW, h - 2 * FitBorderWidth() - ParagraphTextGap);
+        const double cap = 12.0;
 
         // The display-line count N(s) grows as s grows (more soft-wraps), so N(s)·perLine·s
         // is monotonic in s: search downward from the cap for the largest size whose wrapped
@@ -113,6 +114,37 @@ public partial class TextBoxField
                 return s;
         }
         return 4;
+    }
+
+    /// <summary>Gap the paragraph fit keeps between the text and the inner edge of the border.</summary>
+    private const double ParagraphTextGap = 2;
+    /// <summary>Largest paragraph size as a fraction of the box height less the text gap.</summary>
+    private const double ParagraphMaxSizeRatio = 0.77;
+    /// <summary>Line pitch, in em, the paragraph fit stacks its wrapped lines at.</summary>
+    private const double ParagraphLinePitchEm = 1.32;
+    /// <summary>Precision, in points, the paragraph fit halves its size range to.</summary>
+    private const double ParagraphFitPrecision = 0.1;
+    /// <summary>Smallest size the paragraph fit gives.</summary>
+    private const double ParagraphMinSize = 1;
+    /// <summary>Largest size the paragraph fit gives, however tall the box.</summary>
+    private const double ParagraphMaxSize = 12;
+
+    /// <summary>The size a one-paragraph multiline value fits <paramref name="height"/> at: the
+    /// range from the smallest size to 0.77 of the height less the text gap, and never above 12, is halved until it is
+    /// narrower than a tenth of a point, keeping the half whose wrapped lines, stacked at 1.32 em,
+    /// still fit; the lower end is the size. (A 17.949 pt box with a 1 pt border fits one line of
+    /// "1234 Ocean View Apartments" in Times at 9.137 pt.)</summary>
+    private double FitParagraphSize(string text, string fontName, double width, double height)
+    {
+        double max = System.Math.Min(ParagraphMaxSize, (height - ParagraphTextGap) * ParagraphMaxSizeRatio), min = ParagraphMinSize;
+        while (max - min >= ParagraphFitPrecision)
+        {
+            var size = (max + min) / 2;
+            var lines = System.Math.Max(1, WrapMultilineText(text, fontName, size, width).Count);
+            if (lines * size * ParagraphLinePitchEm > height) max = size;
+            else min = size;
+        }
+        return min;
     }
 
     /// <summary>The font's line-height factor <c>L</c> (rendered line pitch ÷ font size): the
@@ -209,12 +241,16 @@ public partial class TextBoxField
     /// placed has no border at all (inset 1 — probed 2026-08-23: 15.4252 pt in a
     /// 20 pt box). The two widgets are dictionary-identical; only their
     /// provenance tells them apart.</summary>
-    private double AutoSizeInset()
+    private double AutoSizeInset() => 1 + 2 * FitBorderWidth();
+
+    /// <summary>The border width an auto-size fit allows for: /BS /W, else the PDF default of 1 for
+    /// a loaded widget and none for a widget the generator itself placed.</summary>
+    private double FitBorderWidth()
     {
         double bw = _generatorPlaced ? 0 : 1;
         if (Reader.ResolveDict(Dict.Get("BS")) is { } bs)
             bw = bs.ContainsKey("W") ? Aspose.Pdf.Functions.PdfArrayHelper.GetDoubleFromDict(bs, "W", 1) : 1;
-        return 1 + 2 * bw;
+        return bw;
     }
 
     /// <summary>Line pitch, in per-mille of the font size, that a face NAMED by a

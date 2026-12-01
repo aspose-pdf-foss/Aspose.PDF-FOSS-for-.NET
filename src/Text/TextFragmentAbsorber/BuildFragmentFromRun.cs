@@ -60,11 +60,15 @@ public sealed partial class TextFragmentAbsorber
         bf.endX = run.X + run.TmA * bf.width + run.TmC * bf.ascentHeight;
         bf.endY = run.Y + run.TmB * bf.width + run.TmD * bf.ascentHeight;
         var (rx2, ry2) = ApplyCtm(bf.endX, bf.endY, run.Ctm);
+        // The other two corners: a turned run's box encloses all four.
+        var (rx3, ry3) = ApplyCtm(run.X + run.TmA * bf.width + run.TmC * bf.descentOffset,
+            run.Y + run.TmB * bf.width + run.TmD * bf.descentOffset, run.Ctm);
+        var (rx4, ry4) = ApplyCtm(run.X + run.TmC * bf.ascentHeight, run.Y + run.TmD * bf.ascentHeight, run.Ctm);
 
-        bf.llx = Math.Min(rx1, rx2);
-        bf.lly = Math.Min(ry1, ry2);
-        bf.urx = Math.Max(rx1, rx2);
-        bf.ury = Math.Max(ry1, ry2);
+        bf.llx = Math.Min(Math.Min(rx1, rx2), Math.Min(rx3, rx4));
+        bf.lly = Math.Min(Math.Min(ry1, ry2), Math.Min(ry3, ry4));
+        bf.urx = Math.Max(Math.Max(rx1, rx2), Math.Max(rx3, rx4));
+        bf.ury = Math.Max(Math.Max(ry1, ry2), Math.Max(ry3, ry4));
 
         bf.rect = new Rectangle(bf.llx, bf.lly, bf.urx, bf.ury);
         bf.px = rx1;

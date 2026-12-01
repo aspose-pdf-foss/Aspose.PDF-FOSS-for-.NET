@@ -546,6 +546,23 @@ public sealed partial class RgbToDeviceGrayConversionStrategy
             case TokenKind.Boolean:
                 sb.Append(token.BoolValue ? "true" : "false");
                 break;
+            case TokenKind.Null:
+                sb.Append("null");
+                break;
+            // an array inside a dictionary (a property list's /Attached [/Top /Left], /BBox [0 0 504 360])
+            // and a dictionary inside an array keep their delimiters
+            case TokenKind.ArrayStart:
+                sb.Append('[');
+                break;
+            case TokenKind.ArrayEnd:
+                sb.Append(']');
+                break;
+            case TokenKind.DictStart:
+                sb.Append("<<");
+                break;
+            case TokenKind.DictEnd:
+                sb.Append(">>");
+                break;
         }
     }
 

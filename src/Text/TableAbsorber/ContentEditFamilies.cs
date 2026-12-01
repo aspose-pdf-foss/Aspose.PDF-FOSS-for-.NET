@@ -74,7 +74,7 @@ public sealed partial class TableAbsorber
                 if (!cf.textOnly && cf.pathStart >= 0 && cf.pathPoints.Count > 0
                     && (cf.decorationOnly
                         ? AllPointsInRect(cf.pathPoints, cf.tableRect)
-                        : AnyPointInRect(cf.pathPoints, cf.tableRect)))
+                        : AnyPointInRect(cf.pathPoints, cf.tableRect, cf.reach)))
                     cf.removals.Add((cf.pathStart, tokenEnd));
                 cf.pathStart = -1;
                 cf.pathPoints.Clear();
@@ -104,7 +104,7 @@ public sealed partial class TableAbsorber
                 if (!cf.decorationOnly && cf.btStart >= 0 && cf.textPoints.Count > 0
                     && (cf.wholeBlocksOnly
                         ? AllPointsInRect(cf.textPoints, cf.tableRect)
-                        : AnyPointInRect(cf.textPoints, cf.tableRect)))
+                        : AnyPointInRect(cf.textPoints, cf.tableRect, cf.reach)))
                     cf.removals.Add((cf.btStart, tokenEnd));
                 cf.btStart = -1;
                 cf.textPoints.Clear();

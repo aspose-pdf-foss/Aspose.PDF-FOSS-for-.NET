@@ -141,6 +141,7 @@ public class EmbeddedFileCollection : IReadOnlyList<FileSpecification>
             creationDate: file.PendingCreationDate, modDate: file.PendingModDate,
             relationship: file.AFRelationship);
         file.Filed = (doc.Reader, reference);
+        if (doc.PendingNewObject(reference.ObjectNumber) is PdfDictionary written) file.WrittenAs(written);
         file.PointHoldersAt(reference);
         _files.Add(file);
     }

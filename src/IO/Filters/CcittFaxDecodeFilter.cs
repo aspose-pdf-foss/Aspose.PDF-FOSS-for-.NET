@@ -11,18 +11,13 @@ internal static class CcittFaxDecodeFilter
     /// <summary>Decodes CCITT fax-encoded data into packed 1-bit rows.</summary>
     /// <param name="data">The encoded bytes.</param>
     /// <param name="parms">The filter's /DecodeParms dictionary (K, Columns, Rows and so on); null uses the defaults.</param>
-    /// <param name="group4ColumnShift">
-    /// When true (the default, for CCITT image XObjects), Group 4 lines are shifted one
-    /// column left on output to match the producer convention noted in <see cref="DecodeGroup4"/>.
-    /// JBIG2's embedded MMR data is strict T.6 without that quirk, so it passes false.
-    /// </param>
-    public static byte[] Decode(byte[] data, PdfDictionary? parms, bool group4ColumnShift = true) =>
-        Decode(data, parms, group4ColumnShift, null);
+    public static byte[] Decode(byte[] data, PdfDictionary? parms) =>
+        Decode(data, parms, null);
 
-    /// <summary><see cref="Decode(byte[], PdfDictionary?, bool)"/>, also telling, row by row,
+    /// <summary><see cref="Decode(byte[], PdfDictionary?)"/>, also telling, row by row,
     /// whether each decoded line was coded one-dimensionally (always for K = 0, by its tag bit
     /// for K &gt; 0, never for Group 4).</summary>
-    internal static byte[] Decode(byte[] data, PdfDictionary? parms, bool group4ColumnShift, List<bool>? oneDimensionalRows)
+    internal static byte[] Decode(byte[] data, PdfDictionary? parms, List<bool>? oneDimensionalRows)
     {
         var k = parms is not null ? (int)parms.GetInt("K", 0) : 0;
         var columns = parms is not null ? (int)parms.GetInt("Columns", 1728) : 1728;
@@ -50,7 +45,7 @@ internal static class CcittFaxDecodeFilter
         else
         {
             // Group 4 (k < 0)
-            DecodeGroup4(reader, columns, rows, encodedByteAlign, output, rowBytes, group4ColumnShift);
+            DecodeGroup4(reader, columns, rows, encodedByteAlign, output);
             for (var row = 0; oneDimensionalRows is not null && row < output.Length / rowBytes; row++) oneDimensionalRows.Add(false);
         }
 
@@ -125,13 +120,14 @@ internal static class CcittFaxDecodeFilter
         }
     }
 
+    /// <summary>Group 4 lines, each painted where T.6 lays its changing elements, as the
+    /// common fax readers read them.</summary>
     private static void DecodeGroup4(CcittBitReader reader, int columns, int rows,
-        bool byteAlign, MemoryStream output, int rowBytes, bool columnShift)
+        bool byteAlign, MemoryStream output)
     {
         var maxRows = rows > 0 ? rows : int.MaxValue;
         var refLine = new Row(columns); // all white
         var line = new Row(columns);
-        var shifted = new byte[rowBytes];
         for (var row = 0; row < maxRows; row++)
         {
             // With /EncodedByteAlign each scan line's coded data is padded to a byte
@@ -143,22 +139,7 @@ internal static class CcittFaxDecodeFilter
             line.Clear();
             if (!Decode2DLine(reader, refLine, line, columns))
                 break;
-            if (columnShift)
-            {
-                // Some producers place each painted run
-                // one column to the LEFT of where the T.6 §2.4 algorithm with
-                // a0 = "first pixel of current run" semantics lands them. Mirror
-                // that convention by shifting the decoded line one column left on
-                // output. The pre-shift line is retained as the reference for
-                // the next row so the 2D run-coding state remains consistent.
-                ShiftLeftOneColumn(line.Bits, shifted);
-                output.Write(shifted, 0, shifted.Length);
-            }
-            else
-            {
-                // JBIG2 embedded MMR is strict T.6 with no producer column-shift quirk.
-                output.Write(line.Bits, 0, line.Bits.Length);
-            }
+            output.Write(line.Bits, 0, line.Bits.Length);
             line.SettleChanges();
             (refLine, line) = (line, refLine);
         }
@@ -166,8 +147,7 @@ internal static class CcittFaxDecodeFilter
 
     /// <summary>
     /// Decode <paramref name="rows"/> lines of a strict-T.6 (Group 4) bitmap from a shared
-    /// reader, returned row-major packed with black = 1 (no BlackIs1 inversion, no column
-    /// shift). Leaves the reader positioned right after the last decoded line so successive
+    /// reader, returned row-major packed with black = 1 (no BlackIs1 inversion). Leaves the reader positioned right after the last decoded line so successive
     /// bitplanes (JBIG2 gray-scale image, T.88 §C.5) can be chained on a single reader.
     /// </summary>
     internal static byte[] DecodeGroup4Region(CcittBitReader reader, int columns, int rows)
@@ -185,14 +165,6 @@ internal static class CcittFaxDecodeFilter
             (refLine, line) = (line, refLine);
         }
         return output.ToArray();
-    }
-
-    /// <summary>The row's pixels one column to the left: bit 0 of each byte takes the next
-    /// byte's top bit, and the last column the padding past the width, which is white.</summary>
-    private static void ShiftLeftOneColumn(byte[] bits, byte[] shifted)
-    {
-        for (var i = 0; i < bits.Length; i++)
-            shifted[i] = (byte)((bits[i] << 1) | (i + 1 < bits.Length ? bits[i + 1] >> 7 : 0));
     }
 
     private static bool Decode1DLine(CcittBitReader reader, Row line, int columns)

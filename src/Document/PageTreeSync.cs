@@ -26,8 +26,24 @@ public sealed partial class Document
         if (_pages is not null)
             writer.ReserveObjectNumber(_pages.ImportSlotHighWater);
 
+        // Each page's object number first: a balanced tree names a page's own node as its /Parent,
+        // and the node numbers are allocated from what the pages leave.
+        var pageNums = new List<int>(Pages.Count);
+        foreach (var page in Pages)
+        {
+            int number;
+            if (page.ImportSlotObjNum > 0) number = page.ImportSlotObjNum;
+            else if (page.SourceObjectNumber > 0) number = page.SourceObjectNumber;
+            else number = writer.AllocateObjectNumber();
+            pageNums.Add(number);
+        }
+        (int[] pageParents, PdfArray rootKids)? parents = _balancedTreeNodeSize > 1 && Pages.Count > _balancedTreeNodeSize
+            ? WriteBalancedNodes(writer, pagesObjNum, pageNums)
+            : null;
+
         // Build a new /Pages dict with all current pages as kids
         var kids = new PdfArray();
+        var pageIndex = 0;
         foreach (var page in Pages)
         {
             // Choose each page's object number:
@@ -39,20 +55,17 @@ public sealed partial class Document
             //    after pages are deleted or reordered (imported pages carry
             //    SourceObjectNumber = -1, so they never take this branch),
             //  - a newly created page takes a fresh writer-allocated number.
-            int objNum;
-            if (page.ImportSlotObjNum > 0) objNum = page.ImportSlotObjNum;
-            else if (page.SourceObjectNumber > 0) objNum = page.SourceObjectNumber;
-            else objNum = writer.AllocateObjectNumber();
-
+            var objNum = pageNums[pageIndex];
             MaterialiseInheritedAttributes(page.Dict);
-            page.Dict.Set("Parent", new PdfIndirectRef(pagesObjNum, 0));
+            page.Dict.Set("Parent", new PdfIndirectRef(parents?.pageParents[pageIndex] ?? pagesObjNum, 0));
             writer.WriteIndirectObject(objNum, page.Dict);
             kids.Add(new PdfIndirectRef(objNum, 0));
+            pageIndex++;
         }
 
         var pagesDict = new PdfDictionary();
         pagesDict.Set("Type", new PdfName("Pages"));
-        pagesDict.Set("Kids", kids);
+        pagesDict.Set("Kids", parents?.rootKids ?? kids);
         pagesDict.Set("Count", new PdfInteger(Pages.Count));
 
         // Write at the original /Pages object number
@@ -71,6 +84,60 @@ public sealed partial class Document
             inMemPages.Set("Kids", inMemKids);
             inMemPages.Set("Count", new PdfInteger(Pages.Count));
         }
+    }
+
+    /// <summary>The largest number of kids a node of the written page tree holds; 0 writes one flat node.</summary>
+    private int _balancedTreeNodeSize;
+
+    /// <summary>The kids of the page tree the next save writes: the pages themselves, or the nodes over them.</summary>
+    internal int PlannedRootKidCount()
+    {
+        var count = Pages.Count;
+        if (_balancedTreeNodeSize <= 1) return count;
+        while (count > _balancedTreeNodeSize) count = (count + _balancedTreeNodeSize - 1) / _balancedTreeNodeSize;
+        return count;
+    }
+
+    /// <summary>Intermediate /Pages nodes holding at most <see cref="_balancedTreeNodeSize"/> kids each, level by
+    /// level up to a root that holds no more than that either: written here, with each page's own node and the
+    /// root's kids handed back.</summary>
+    private (int[] pageParents, PdfArray rootKids) WriteBalancedNodes(PdfWriter writer, int rootNum, List<int> pageNums)
+    {
+        var size = _balancedTreeNodeSize;
+        // The whole tree is numbered before anything is written: an object's /Parent is the node
+        // numbered for its group on the level above.
+        var parentOf = new Dictionary<int, int>();
+        var nodes = new List<(int num, List<int> kids, int count)>();
+        var level = pageNums.Select(n => (num: n, count: 1)).ToList();
+        while (level.Count > size)
+        {
+            var next = new List<(int num, int count)>();
+            for (var i = 0; i < level.Count; i += size)
+            {
+                var members = level.Skip(i).Take(size).ToList();
+                var num = writer.AllocateObjectNumber();
+                foreach (var member in members) parentOf[member.num] = num;
+                var count = members.Sum(m => m.count);
+                nodes.Add((num, members.Select(m => m.num).ToList(), count));
+                next.Add((num, count));
+            }
+            level = next;
+        }
+        foreach (var (num, _) in level) parentOf[num] = rootNum;
+        foreach (var (num, kids, count) in nodes)
+        {
+            var node = new PdfDictionary();
+            node.Set("Type", new PdfName("Pages"));
+            node.Set("Parent", new PdfIndirectRef(parentOf[num], 0));
+            var kidRefs = new PdfArray();
+            foreach (var kid in kids) kidRefs.Add(new PdfIndirectRef(kid, 0));
+            node.Set("Kids", kidRefs);
+            node.Set("Count", new PdfInteger(count));
+            writer.WriteIndirectObject(num, node);
+        }
+        var rootKids = new PdfArray();
+        foreach (var (num, _) in level) rootKids.Add(new PdfIndirectRef(num, 0));
+        return (pageNums.Select(n => parentOf[n]).ToArray(), rootKids);
     }
 
     // The page attributes a /Pages node may hold for its descendants.
@@ -145,16 +212,22 @@ public sealed partial class Document
         // matter what still points at it — a bookmark, an article-thread bead's /P, a link
         // annotation on a surviving page. Those references simply dangle, resolving to
         // "no page" on reopen, which never keeps the page.
+        // A tagged file's structure elements name their pages too: those whose content lay only on
+        // removed pages are taken out of the tree and cut the same way.
+        var removedElements = PruneStructureTreeToKeptPages(survivingPages);
+
         var reachable = new HashSet<int>();
-        CollectReachableExcludingRemovedPages(_reader.Trailer, reachable, survivingPages);
+        CollectReachableExcludingRemovedPages(_reader.Trailer, reachable, survivingPages, removedElements);
         if (reachable.Count > 0) _reachableObjects = reachable;
     }
 
     /// <summary>Reachability variant used after page removal: identical to
     /// <see cref="CollectReachable"/> except a <c>/Type /Page</c> object whose number is not
     /// in <paramref name="survivingPages"/> is neither marked reachable nor traversed, so a
-    /// removed page (and any object only it kept alive) falls out of the saved file.</summary>
-    private void CollectReachableExcludingRemovedPages(PdfObject? root, HashSet<int> visited, HashSet<int> survivingPages)
+    /// removed page (and any object only it kept alive) falls out of the saved file; so is a
+    /// structure element in <paramref name="removedElements"/>.</summary>
+    private void CollectReachableExcludingRemovedPages(PdfObject? root, HashSet<int> visited, HashSet<int> survivingPages,
+        HashSet<int> removedElements)
     {
         if (root is null or PdfNull) return;
         var stack = new Stack<PdfObject>();
@@ -168,7 +241,7 @@ public sealed partial class Document
 
             if (obj is PdfIndirectRef iref)
             {
-                if (visited.Contains(iref.ObjectNumber)) continue;
+                if (visited.Contains(iref.ObjectNumber) || removedElements.Contains(iref.ObjectNumber)) continue;
                 var resolved = _reader.Resolve(iref);
                 // Cut removed pages: don't record or traverse them.
                 if (resolved is PdfDictionary pd && pd.GetName("Type") == "Page"

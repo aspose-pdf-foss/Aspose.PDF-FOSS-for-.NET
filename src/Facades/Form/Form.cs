@@ -251,7 +251,9 @@ public sealed partial class Form : IDisposable
         if (_doc is null) return;
         var field = _doc.Form.FindFieldOrNull(fieldName);
         if (field is null) return;
-        _doc.Form.Flatten(_doc);
+        // The named field alone is folded into its pages; the whole-form flatten took every
+        // other field with it.
+        _doc.Form.FlattenField(field);
     }
 
     /// <summary>
@@ -375,6 +377,11 @@ public sealed partial class Form : IDisposable
         ApplyConvertTo();
         var bytes = SerializedBytes();
         destStream.Write(bytes, 0, bytes.Length);
+        // A destination that already held a longer file (the source stream itself, whose position
+        // the constructor restored) ends where the new file ends: the old tail after the new %%EOF
+        // would make a reader repair the file from the stale cross-reference data.
+        if (destStream.CanSeek && destStream.CanWrite && destStream.Length > destStream.Position)
+            destStream.SetLength(destStream.Position);
     }
 
     /// <summary>Save the modified document and return bytes.</summary>

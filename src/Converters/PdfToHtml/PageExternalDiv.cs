@@ -14,7 +14,7 @@ public sealed partial class PdfToHtmlConverter
         ClassNamer namer, StyleRegistry styleReg, ExternalImageSink imageSink,
         List<SidecarFile> sidecars, string imagesUrl, bool pngBackground,
         int htmlPageNumber, HtmlSaveOptions? options, bool dispatchPngBackground,
-        bool embedResources = false, bool inlineSvg = false)
+        bool embedResources = false, bool inlineSvg = false, bool dispatchSvgBackdrop = false)
     {
         var xd = new ExternalDivState();
         xd.doc = doc;
@@ -29,6 +29,7 @@ public sealed partial class PdfToHtmlConverter
         xd.htmlPageNumber = htmlPageNumber;
         xd.options = options;
         xd.dispatchPngBackground = dispatchPngBackground;
+        xd.dispatchSvgBackdrop = dispatchSvgBackdrop;
         xd.embedResources = embedResources;
         xd.inlineSvg = inlineSvg;
         xd.page = xd.doc.Pages[xd.i];
@@ -41,7 +42,8 @@ public sealed partial class PdfToHtmlConverter
         // No inline style: the page box (width/height/margin/border) lives in the
         // structural stl_02 CSS class, and tests match the exact div markup. A page trimmed
         // to its content states inline only what differs from the stylesheet's first page.
-        xd.sb.AppendLine($"<div id=\"page_{xd.i - 1}\" class=\"{xd.namer.PageCls()}\"{PageDivStyleAttr(xd)}>");
+        var pageCls = xd.ownBox is { } box ? xd.namer.PageCls(box.Box) : xd.namer.PageCls();
+        xd.sb.AppendLine($"<div id=\"page_{xd.i - 1}\" class=\"{pageCls}\"{PageDivStyleAttr(xd)}>");
 
         if (xd.emitPngBackground)
         {
@@ -52,7 +54,8 @@ public sealed partial class PdfToHtmlConverter
             EmitPageSvgBackdrop(xd);
         }
 
-        xd.layerCls = xd.hasBackdrop
+        xd.layerCls = xd.ownBox is { } layer ? $"{xd.namer.Cls(layer.Width)} {xd.namer.Cls(layer.Height)}"
+            : xd.hasBackdrop
             ? $"{xd.namer.Cls("05")} {xd.namer.Cls("06")}"
             : $"{xd.namer.Cls("03")} {xd.namer.Cls("04")}";
         xd.sb.AppendLine($"<div class=\"{xd.namer.Cls("view")}\"><div class=\"{xd.layerCls}\">");
@@ -65,7 +68,11 @@ public sealed partial class PdfToHtmlConverter
             var shiftEm = Math.Floor(quarter == 90 ? xd.mb.Height : xd.mb.Width) / 12.0;
             xd.sb.Append($"<div class=\"{xd.namer.Cls(xd.styleReg.PageQuarterTurn(quarter, shiftEm))}\">");
         }
-        xd.sb.Append(ReorderStlLineDivs(xd.textBuf.ToString(), xd.namer.Cls("01"), xd.model, xd.band?.TopEm ?? 0));
+        // A line a later fill painted over is hidden, or set in transparent text when the save asks for that.
+        var hideCovered = xd.options?.SaveShadowedTextsAsTransparentTexts == true
+            ? new Func<string, string>(div => TransparentLineSpans(div, xd.namer, xd.styleReg))
+            : null;
+        xd.sb.Append(ReorderStlLineDivs(xd.textBuf.ToString(), xd.namer.Cls("01"), xd.model, xd.band?.TopEm ?? 0, hideCovered));
         if (xd.pageTurnedOver || quarter != 0) xd.sb.Append("</div>");
         // Internal-link destinations into THIS page materialize as positioned,
         // named anchors at the end of the text layer — the "#page_index" hrefs

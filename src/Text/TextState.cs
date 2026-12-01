@@ -119,7 +119,12 @@ public partial class TextState
     }
 
     /// <summary>Gets or sets the name of the font family used for the text; <c>null</c> when not set.</summary>
-    public string? FontName { get; set; }
+    public string? FontName
+    {
+        get => !_ownFace && Inherited is { } inherited ? inherited.FontName : _fontName;
+        set { _fontName = value; _ownFace = true; }
+    }
+    private string? _fontName;
 
     /// <summary>Emit a /FontDescriptor (line-box Ascent/Descent) on the Standard-14
     /// font dict this fragment resolves to. Opt-in for writers that want the
@@ -166,7 +171,7 @@ public partial class TextState
     /// <summary>Gets or sets the font size, in points; the default is 10. Throws for NaN or infinity. On a fragment found on a page, a change rewrites the page content.</summary>
     public float FontSize
     {
-        get => (float)_fontSize;
+        get => !_ownFontSize && Inherited is { } inherited ? inherited.FontSize : (float)_fontSize;
         set
         {
             // A non-finite size is rejected outright. Zero and negative stay
@@ -176,8 +181,9 @@ public partial class TextState
             if (float.IsNaN(value) || float.IsInfinity(value))
                 throw new ArgumentException("Incorrect font size value");
             FontSizeTouched = true;
-            if (Math.Abs(_fontSize - value) < 0.0001) return;
-            var oldSize = _fontSize;
+            double oldSize = FontSize;
+            _ownFontSize = true;
+            if (Math.Abs(oldSize - value) < 0.0001) { _fontSize = oldSize; return; }
             _fontSize = value;
             // If this state belongs to a fragment from a page, update the content stream
             ApplyFontSizeChange(oldSize, value);
@@ -274,6 +280,29 @@ public partial class TextState
     /// <summary>Owner fragment — for fragment-level TextState, allows registration for save-time effects.</summary>
     internal TextFragment? OwnerFragment { get; set; }
 
+    /// <summary>The segment a fragment starts with: while it belongs to a fragment, this
+    /// state reports the fragment's face, size and fill colour, each until a value of the
+    /// segment's own is set for it — a later change to the fragment's state shows on the
+    /// segment. Setting it drops the values set so far.</summary>
+    internal TextSegment? InheritingSegment
+    {
+        get => _inheritingSegment;
+        set
+        {
+            _inheritingSegment = value;
+            _ownFace = _ownFontSize = _ownForegroundColor = false;
+        }
+    }
+    private TextSegment? _inheritingSegment;
+
+    /// <summary>The fragment state this one reports from, or null when it stands alone.</summary>
+    private TextState? Inherited => InheritingSegment?.Owner?.TextState is { } owner && !ReferenceEquals(owner, this) ? owner : null;
+
+    // Set once the segment's own face (Font, FontName, FontData), size or fill colour is set.
+    private bool _ownFace;
+    private bool _ownFontSize;
+    private bool _ownForegroundColor;
+
     /// <summary>True when this state belongs to an ATTACHED fragment — one a
     /// TextBuilder append wrote into its own content-stream segment. Such a fragment is
     /// written again from its state at save, so a property change here must NOT also
@@ -334,10 +363,11 @@ public partial class TextState
     /// <summary>Gets or sets the text fill colour; <c>null</c> when not set. On a fragment found on a page, a change recolours that text in the page content.</summary>
     public Color? ForegroundColor
     {
-        get => _foregroundColor;
+        get => !_ownForegroundColor && Inherited is { } inherited ? inherited.ForegroundColor : _foregroundColor;
         set
         {
             _foregroundColor = value;
+            _ownForegroundColor = true;
             ForegroundColorTouched = true;
             if (value is null) return;
             // Mirror the FontSize/BackgroundColor side-effects: when this
@@ -403,7 +433,11 @@ public partial class TextState
     /// <summary>Assigns the captured foreground color from absorber graphics-state
     /// tracking without triggering content-stream injection. Used by
     /// TextFragmentAbsorber when reading existing text colour during extraction.</summary>
-    internal void SetCapturedForegroundColor(Color? color) => _foregroundColor = color;
+    internal void SetCapturedForegroundColor(Color? color)
+    {
+        _foregroundColor = color;
+        _ownForegroundColor = true;
+    }
 
     /// <summary>Stroking (outline) color of the text. Used together with
     /// a non-zero <see cref="RenderingMode"/> (1 = stroke, 2 = fill+stroke).</summary>
@@ -735,11 +769,12 @@ public partial class TextState
     /// <summary>Gets or sets the font used for the text; the default is Helvetica. Setting it also sets <c>FontName</c>, and on a fragment found on a page a real font with a program is embedded and the text is rewritten with it.</summary>
     public Font? Font
     {
-        get => _font;
+        get => !_ownFace && Inherited is { } inherited ? inherited.Font : _font;
         set
         {
-            var prevFont = _font;
+            var prevFont = Font;
             _font = value;
+            _ownFace = true;
             FontTouched = true;
             if (value is null) return;
             // Mirror the assigned font's name into FontName so downstream code that
@@ -825,6 +860,11 @@ public partial class TextState
                     relay: relay);
             }
             catch { /* best-effort: leave content unchanged if the rewrite fails */ }
+            // The run now shows in the face assigned, so its style is that face's: a bold heading
+            // re-faced in a regular face reads Regular (it kept reading Bold while drawn upright).
+            var faceName = (value.FontName ?? string.Empty).ToUpperInvariant();
+            IsBold = faceName.Contains("BOLD");
+            IsItalic = faceName.Contains("ITALIC") || faceName.Contains("OBLIQUE");
 
             // When the fragment's absorber requested RemoveUnusedFonts, flag the page so
             // the save pipeline drops /Font resources the replacement left unreferenced.
@@ -846,6 +886,7 @@ public partial class TextState
         Font? f = null;
         try { f = FontRepository.TryFindFont(family); } catch { /* not installed */ }
         if (f is not null) _font = f;
+        else _font = Font;
         FontName = f?.FontName ?? family;
     }
 
@@ -893,7 +934,12 @@ public partial class TextState
     /// External font data for embedding (set via FontRepository.OpenFont).
     /// When set, TextBuilder will embed this font in the PDF instead of using Standard 14.
     /// </summary>
-    public FontData? FontData { get; set; }
+    public FontData? FontData
+    {
+        get => !_ownFace && Inherited is { } inherited ? inherited.FontData : _fontData;
+        set { _fontData = value; _ownFace = true; }
+    }
+    private FontData? _fontData;
 
     /// <summary>Text formatting options (WordWrapMode, LineSpacingMode, etc.).
     /// Auto-initialized so callers can set

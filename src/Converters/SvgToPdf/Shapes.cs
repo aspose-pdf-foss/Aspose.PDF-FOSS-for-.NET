@@ -212,12 +212,18 @@ internal static partial class SvgToPdfConverter
         bool hasStroke = sr.visible && !IsNoPaint(sr.strokeVal)
             && (strokeWidth > 0 || sr.style.ContainsKey(StrokeWidthFromStyle));
         sr.fillIsPattern = false;
-        // A gradient fill whose every stop is nearly transparent is a sheen
-        // overlay — skip it rather than white out what it covers.
+        // A gradient whose stops share one opacity paints its true colours under that alpha
+        // (a 0.2 sheen composites at 0.2 over the artwork, as the browser draws it); a ramp of
+        // differing near-transparent stops is a sheen overlay skipped rather than painted opaque
+        // over what it covers.
+        var gradientAlpha = 1.0;
         if (sr.hasFill && ParseUrlRef(sr.fillVal) is { } sheenUrl
-            && sr.ctx.Defs.TryGetValue(sheenUrl, out var sheenEl) && IsGradient(sheenEl)
-            && MaxStopOpacity(sheenEl, sr.ctx) <= 0.25)
-            sr.hasFill = false;
+            && sr.ctx.Defs.TryGetValue(sheenUrl, out var sheenEl) && IsGradient(sheenEl))
+        {
+            var shared = UniformStopOpacity(sheenEl, sr.ctx);
+            if (shared >= 0) gradientAlpha = shared;
+            else if (MaxStopOpacity(sheenEl, sr.ctx) <= 0.25) sr.hasFill = false;
+        }
 
         sr.tilingName = null;
         if (sr.hasFill && ParseUrlRef(sr.fillVal) is { } tileUrl
@@ -233,11 +239,14 @@ internal static partial class SvgToPdfConverter
         // real chart's `style="opacity: 0"` zoom rectangle is absent from the reference's own
         // render, so the real document wins until a probe settles the style-declared case.
         sr.opacity = ParseOpacity(sr.style.GetValueOrDefault("opacity"));
-        sr.fillOpacity = sr.opacity * ParseOpacity(Prop(sr.style, "fill-opacity"));
+        sr.fillOpacity = sr.opacity * ParseOpacity(Prop(sr.style, "fill-opacity")) * gradientAlpha;
         sr.strokeOpacity = sr.opacity * ParseOpacity(Prop(sr.style, "stroke-opacity"));
         if (hasStroke && AlphaGsFor(sr.ctx, sr.strokeOpacity, stroke: true) is { } strokeGs)
             sr.sb.Append($"/{strokeGs} gs\n");
-        if (sr.hasFill && AlphaGsFor(sr.ctx, sr.fillOpacity, stroke: false) is { } fillGs)
+        // (a gradient's shared stop opacity needs a state that really carries /ca)
+        if (sr.hasFill && (gradientAlpha < 1
+                ? FillAlphaGsFor(sr.ctx, sr.fillOpacity)
+                : AlphaGsFor(sr.ctx, sr.fillOpacity, stroke: false)) is { } fillGs)
             sr.sb.Append($"/{fillGs} gs\n");
 
         if (sr.hasFill)

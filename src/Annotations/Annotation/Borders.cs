@@ -34,6 +34,38 @@ public partial class Annotation
         OnBorderChanged();
     }
 
+    /// <summary>Read the border effect (/BE /S) for the write-through <see cref="Border.Effect"/> accessor.</summary>
+    internal BorderEffect GetBorderEffectValue() =>
+        _reader.ResolveDict(_dict.Get("BE"))?.GetName("S") == "C" ? BorderEffect.Cloudy : BorderEffect.None;
+
+    /// <summary>Read the border effect's intensity (/BE /I), 0 when the entry states none.</summary>
+    internal int GetBorderEffectIntensityValue() => _reader.ResolveDict(_dict.Get("BE"))?.Get("I") switch
+    {
+        PdfInteger i => (int)i.Value,
+        PdfReal r => (int)System.Math.Round(r.Value),
+        _ => 0,
+    };
+
+    /// <summary>The intensity a cloudy border is drawn at, 0 for a border with no effect. A cloudy
+    /// border that states no intensity is drawn at 1.</summary>
+    internal int CloudyBorderIntensity() =>
+        GetBorderEffectValue() == BorderEffect.Cloudy ? System.Math.Max(1, GetBorderEffectIntensityValue()) : 0;
+
+    /// <summary>Persist the border effect to /BE: /S /C with its /I for a cloudy border, no entry for none.</summary>
+    internal void SetBorderEffectValue(BorderEffect effect, int intensity)
+    {
+        if (effect == BorderEffect.None && _dict.Get("BE") is null) return;
+        if (effect == BorderEffect.None) _dict.Remove("BE");
+        else
+        {
+            var be = new PdfDictionary();
+            be.Set("S", new PdfName("C"));
+            be.Set("I", new PdfInteger(intensity));
+            _dict.Set("BE", be);
+        }
+        OnBorderChanged();
+    }
+
     /// <summary>Hook invoked after the annotation's border width, style or dash is set. The
     /// base is a no-op; FreeText overrides it to paint its appearance again, which draws the
     /// border and seats the text inside it.</summary>

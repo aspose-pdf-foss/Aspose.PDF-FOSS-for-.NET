@@ -111,10 +111,17 @@ public sealed partial class PdfToHtmlConverter
         }
         // A bare CFF (Type1C) or Type1 subset carries no sfnt at all, so neither
         // hhea nor OS/2 is reachable; the descriptor's own ascent/descent is the
-        // only face metric on hand. A font with no embedded program at all still
-        // measures by whatever face the browser substitutes, not by the descriptor.
-        if (fr.lineHeightEm <= 0 && HasEmbeddedProgram(fr.font, reader))
-            fr.lineHeightEm = DescriptorLineHeightFactor(fr.font, reader);
+        // only face metric on hand - the line height AND the ascent the line box
+        // opens above the baseline by (the converted program ships the descriptor's
+        // ascent as its own, so the box seats the glyphs where the browser draws
+        // them). A font with no embedded program at all still measures by whatever
+        // face the browser substitutes, not by the descriptor.
+        if (HasEmbeddedProgram(fr.font, reader))
+        {
+            if (fr.lineHeightEm <= 0) fr.lineHeightEm = DescriptorLineHeightFactor(fr.font, reader);
+            if (fr.ascSfnt is null && DescriptorAscentFactor(fr.font, reader) is var descriptorAscent && descriptorAscent > 0)
+                fr.ascentFactor = descriptorAscent;
+        }
 
         fr.fontForDecode = fr.font;
         fr.baseDecode = fr.toUnicodeFunc is not null

@@ -39,6 +39,16 @@ private sealed class MetricParseState
     public int cellBoldChars;
     public int cellPlainChars;
     public bool centerTable;
+    // The 1-based position of the open row among the table's rows (`tr:nth-child()`).
+    public int rowOrdinal;
+    // The bottom rule the sheet's row rule gives every cell of the open row in a collapsed grid; 0 = none.
+    public double rowRuleBottomW;
+    public Color? rowRuleBottomCol;
+    // The sheet's rules that address a row or a cell by its position, and its row rule, read once per table.
+    public List<(string Tag, CssNth Nth, Dictionary<string, string> Rule)>? positionRules;
+    public (double HeightPt, double BottomW, Color? BottomCol)? sheetRowRule;
+    // The sheet's row rule states a height: the band its middle-aligned cells centre in.
+    public bool sheetRowHeightBand;
     public Color collapsedCol = null!;
     // Collapsed CLASS grid (border-collapse:collapse + border longhands on
     // the table's class): light 1px cell borders share row boundaries — the
@@ -62,6 +72,8 @@ private sealed class MetricParseState
     public double fontSize;
     public int hiddenDepth;
     public string? hiddenTag;
+    // The elements open inside the current cell, for the sheet's hiding descendant rules.
+    public List<HtmlNode>? cellOpenElems;
     // The saved-statement idiom (inline border-spacing + per-cell inline
     // font sizes): rows pitch on their own content, not the table strut.
     public bool inlineStatementGrid;
@@ -123,6 +135,8 @@ private sealed class MetricParseState
     public Stack<Color?> strongSaves = new();
     /// <summary>The table's own class names, for the `.cls td` rules its cells stand in.</summary>
     public List<string> tableClassNames = new();
+    /// <summary>The classes of the tables this one is nested in, outermost first (see HandTableClassesDown).</summary>
+    public List<string> hostTableClassNames = new();
     public int italicDepth;
     /// <summary>UA cells: the run styles the cell's marks index, and an inline box's left padding
     /// waiting for the next ink to carry it.</summary>
@@ -149,6 +163,9 @@ private sealed class MetricParseState
     public bool ptFormCells;
     /// <summary>The table's cellpadding (pt), for the pt form's class paddings to replace rather than add to.</summary>
     public double cellPadPt;
+    /// <summary>The grid's cell padding was read off the sheet's cell rule: a cell's own vertical padding counts
+    /// only past it (the row pads the grid's on its own).</summary>
+    public bool cellPadFromSheet;
     /// <summary>The page margin box's corner (the sheet margin, inside which the body inset
     /// sits): what absolutely positioned content offsets from, the same in every nested grid.</summary>
     public double pageMarginLeft;

@@ -163,6 +163,8 @@ internal static partial class XfaRenderer
         bool hasRtl = false;
         foreach (var c in s)
         {
+            if (Text.BidiReorderer.IsArabicDigit(c))
+                return s; // a number keeps its digits left to right: the line is mixed
             if (Text.BidiReorderer.IsRtlChar(c))
                 hasRtl = true;
             else if (!IsExtractionNeutral(c))
@@ -197,7 +199,8 @@ internal static partial class XfaRenderer
         int? direction = null;
         for (var i = 0; i < visual.Length; i++)
         {
-            int? strong = Text.BidiReorderer.IsRtlChar(visual[i]) ? 1 : IsExtractionNeutral(visual[i]) ? null : 0;
+            var c = visual[i];
+            int? strong = Text.BidiReorderer.IsRtlChar(c) && !Text.BidiReorderer.IsArabicDigit(c) ? 1 : IsExtractionNeutral(c) ? null : 0;
             if (strong is null) continue;
             if (direction is not null && strong != direction)
             {

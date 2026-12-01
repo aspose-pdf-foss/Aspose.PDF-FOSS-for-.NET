@@ -20,7 +20,7 @@ public sealed partial class Document : IDisposable
         foreach (var (h, dIdx) in lc.pl.tocEntries)
         {
             if (lc.pl.tocRendered.Contains(h)) continue;
-            var yAfter = RenderTocEntry(lc.pl, h, dIdx, lc.pl.flow.CurrentY);
+            var yAfter = RenderTocEntry(lc.pl, h, dIdx, lc.pl.flow.CurrentY, authored: false);
             lc.pl.flow.AdvanceY(lc.pl.flow.CurrentY - yAfter);
         }
         // Materialise the TOC: insert the continuation pages the overflow
@@ -170,14 +170,6 @@ public sealed partial class Document : IDisposable
         // The flow writes in the page's own space: whatever matrix the page's content leaves in force, its
         // opening one included, is bracketed away before the paragraphs are appended under it.
         lc.page.IsolateContentLeavingMatrix();
-        if (lc.page.RotateDegrees % 360 == 0)
-        {
-            var cropForLayout = lc.page.CropBox;
-            var mediaForLayout = lc.page.MediaBox;
-            if (cropForLayout.URY < mediaForLayout.URY - 0.01
-                || cropForLayout.LLY > mediaForLayout.LLY + 0.01)
-                lc.pl.layoutTopY = cropForLayout.URY;
-        }
         lc.pl.curY = lc.page.LayoutCursorY ?? (lc.pl.layoutTopY - lc.pl.marginTop);
         // A reopened page with IsAddParagraphsAfterLast has no persisted
         // layout cursor; resume below the lowest existing text so the new
@@ -205,11 +197,11 @@ public sealed partial class Document : IDisposable
         lc.pl.tocCol = 0;
         lc.pl.tocSlot = 0;
         lc.pl.tocPending = new System.Collections.Generic.List<(int slot, byte[] preLeader,
-            double textEnd, double lastY, double entrySize, string entryFace,
+            double textEnd, double lastY, double entrySize, TocEntryFace entryFace,
             Text.TabLeaderType leader, double rightStop,
             bool showNumbers, bool underline, string prefix, double x0,
             Page? destPage, int fallbackIdx, Rectangle linkRect, Heading heading,
-            string lastLine, double lastX, System.Func<string, double>? measure)>();
+            string lastLine, double lastX)>();
     }
 
     /// <summary></summary>

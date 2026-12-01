@@ -150,17 +150,23 @@ public sealed partial class TextAbsorber
         if (!xs.rawInlineScripts) tdBreakTol = 0.5;
         else if (sDispTd < 0) tdBreakTol = Math.Max(0.5, 0.42 * xs.fontSize * Math.Abs(fsScaleTd));
         else tdBreakTol = Math.Max(0.5, 1.5 * xs.fontSize * Math.Abs(fsScaleTd));
-        // Line-level bounds + rectangle filter (rotation-aware).
-        // Evaluated FIRST on upright pages: a filtered line contributes
-        // no break and no tracking-state change (see the Tm note); a
-        // sub-tolerance Td stays on its line and INHERITS the verdict.
-        // Sideways pages keep the original always-track flow.
-        if (xs.tmRotated || pageDisp > tdBreakTol)
+        // A row placed by its own cm reaches its text with a Td of 0: the row change
+        // is in the page-space baseline (see CmPlacedRowMoved).
+        var rowMoved = pageDisp > tdBreakTol || CmPlacedRowMoved(xs);
+        // Line-level bounds + rectangle filter (rotation-aware), evaluated where a
+        // new row starts: a filtered line contributes no break and no tracking-state
+        // change (see the Tm note). A sub-tolerance Td along the open row INHERITS the
+        // row's verdict either way - a heading placed glyph by glyph stays out with
+        // its first glyph, and a kept row's later glyphs are not re-judged under a
+        // font set after the row was opened. Sideways pages evaluate every move.
+        if (xs.tmRotated || rowMoved)
+        {
             xs.skipText = LineFiltered(xs, xs.tmY);
+            if (!xs.tmRotated) xs.openLineSkip = xs.skipText;
+        }
         else
             xs.skipText = xs.openLineSkip;
-        if (!xs.tmRotated && pageDisp > tdBreakTol && !xs.skipText) xs.openLineSkip = false;
-        if (pageDisp > tdBreakTol && (xs.tmRotated || !xs.skipText))
+        if (rowMoved && (xs.tmRotated || !xs.skipText))
         {
             RecordLineY();
             AppendStreamBreak();
@@ -200,13 +206,15 @@ public sealed partial class TextAbsorber
     if (xs.rawInlineScripts) tstarBreakTol = Math.Max(0.5, 0.42 * xs.fontSize * Math.Abs((xs.tmRotated, xs.tmD) switch { (true, _) => xs.tmN, (_, > 0) => xs.tmD, _ => xs.tmN }));
     // Re-evaluate the line-level filters at the new baseline FIRST —
     // on upright pages a filtered line contributes no break and no
-    // tracking change (see the Tm note); a sub-tolerance T* inherits.
-    // Sideways pages keep the original always-track flow.
+    // tracking change (see the Tm note); a sub-tolerance T* inherits the
+    // open row's verdict. Sideways pages keep the original always-track flow.
     if (xs.tmRotated || pageDisp > tstarBreakTol)
+    {
         xs.skipText = LineFiltered(xs, xs.tmY);
+        if (!xs.tmRotated) xs.openLineSkip = xs.skipText;
+    }
     else
         xs.skipText = xs.openLineSkip;
-    if (!xs.tmRotated && pageDisp > tstarBreakTol && !xs.skipText) xs.openLineSkip = false;
     if (pageDisp > tstarBreakTol && (xs.tmRotated || !xs.skipText))
     {
         RecordLineY();

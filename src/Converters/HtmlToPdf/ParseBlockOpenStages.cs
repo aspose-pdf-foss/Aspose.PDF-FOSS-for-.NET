@@ -179,9 +179,14 @@ internal static partial class HtmlToPdfConverter
         // list-style indent the tag default added so that e.g.
         // `<ol style="padding-left:0">` sits flush with body text.
         if (HasInlineIndentOverride(tok.Attributes))
+        {
             pb.style.LeftIndent = pb.parent.LeftIndent;
+            // (...and with it the indent the styled flow books as the list's own padding: the inline value is all of it)
+            pb.style.OwnPadLeftPt = 0;
+        }
         ApplyInlineStyle(tok.Attributes, pb.style, pb);
         ApplyUaPercentBoxWidth(pb, tok);
+        SettleUaPaddedFill(pb);
         // `color` is an INHERITED property: a block that declares none draws in its
         // parent's ink, however many levels down (probed: `div { color: White }` with
         // the text one nested div deeper still draws white; only the declaring block
@@ -239,6 +244,34 @@ internal static partial class HtmlToPdfConverter
         }
     }
 
+    /// <summary>A block of the styled flow that paints a background is a box: its fill covers its padding box, so
+    /// its bottom padding is space inside the fill - under its last line and above its bottom margin - where the
+    /// unpainted block lets the padding stand in for the margin (Chrome: a `padding: 10px; margin: 20px 0` note
+    /// ends 7.5 under its text and the next paragraph opens 15 below that).</summary>
+    private static void SettleUaPaddedFill(ParseBlocksState pb)
+    {
+        var s = pb.style;
+        if (!s.UaBoxes || pb.cv is not { uaNoFontDoc: true }) return;
+        s.TopMarginInsidePad = pb.parent.TopMarginInsidePad || (pb.parent.UaPadBox && pb.parent.BgPadTopPt > 0);
+        // A block inside a box of a stated width wraps in what its own margins and paddings leave of that width.
+        if (!s.WidthOwn && s.WidthPx > 0 && !s.WidthBoxAuto
+            && s.LeftIndent - pb.parent.LeftIndent + s.RightInsetPt - pb.parent.RightInsetPt is > 0 and var taken)
+            s.WidthPx = Math.Max(1, s.WidthPx - taken / PxPt);
+        var framed = s.BorderWidth > 0 && s.BorderColor is not null && !s.BorderTopOnly;
+        if ((s.BackgroundColor is null && !framed) || s.BgBoxHeightVh > 0 || s.BgBoxHandedDown) return;
+        s.UaPadBox = true;
+        if (s.UaPadMarginBeforePt >= 0 && Math.Abs(s.MarginBottom - s.BgPadBottomPt) < 0.005) s.MarginBottom = s.UaPadMarginBeforePt;
+        s.UaBoxBottomSpacePt = s.BgPadBottomPt;
+        // A box that states its size states its CONTENT box: the padding and the frame stand round it, so the box
+        // hangs from the padding's left edge, its text one frame width lower, and the frame's bottom edge is space
+        // too (Chrome: a 200 x 30 px box padded 5 px 10 px inside a 2 px frame is 168 x 33 pt).
+        if (s.BgBoxHeightPt <= 0) return;
+        var frame = framed ? s.BorderWidth : 0;
+        s.BgBoxIndentPt = s.LeftIndent - s.BgPadLeftPt;
+        s.PadTop += frame;
+        s.UaBoxBottomSpacePt += frame;
+    }
+
     /// <summary>The stylesheet rules, the inline attributes and the absolute-span ledger settle the block's remaining style.</summary>
     private static void ApplyCssAndLedgerRules(ParseBlocksState pb, Token tok, string tag)
     {
@@ -275,14 +308,15 @@ internal static partial class HtmlToPdfConverter
             && CssLengthPx(awm.Groups[1].Value, pb.style.FontSize / PxPt) is { } awPx && awPx > 0)
         {
             pb.style.WidthPx = awPx;
+            pb.style.WidthOwn = true;
             pb.style.WidthBoxAuto = SafeRegex.IsMatch(awSt, @"(?:^|[;\s])margin(?:-left)?\s*:[^;]*\bauto\b", RegexOptions.IgnoreCase);
         }
         // CSS rules: type selector then class selector(s), each overriding the
         // previous, before the inline style="…" (highest specificity).
-        // (the metric flow lays the page out by its sheet, so the descendant rules the open
-        //  containers satisfy reach the block too: a date styled `.post-date .date { font-size }`)
+        // (the descendant rules the open containers satisfy reach the block too, on every flow: a date
+        //  styled `.post-date .date { font-size }`, a paragraph under `.page-class .note { color }`)
         ApplyCssRules(pb.css, tag, tok.Attributes, pb.style, pb.metricLayout, pb.coverStyles,
-            floatFlow: pb.floatFlow, ancestors: pb.metricLayout || ShipsOwnFaces(pb) ? OpenAncestors(pb) : null,
+            floatFlow: pb.floatFlow, ancestors: OpenAncestors(pb),
             chainRules: pb.chainRules);
         // Ledger: a class WIDTH on a block element is that element's box —
         // the wrap/centring frame its lines lay out in.
@@ -481,11 +515,43 @@ internal static partial class HtmlToPdfConverter
         }
         pb.divClassStack.Add(tok.Attributes is not null
             && tok.Attributes.TryGetValue("class", out var openCls) ? openCls : "");
-        pb.divTagStack.Add(tag.ToLowerInvariant());
+        // (a sectioning element the styled flow spells as a div stands in the selector chain as itself)
+        pb.divTagStack.Add(tok.Attributes is not null && tok.Attributes.TryGetValue(UaSectionTagAttr, out var sectionTag)
+            && sectionTag is { Length: > 0 } ? sectionTag : tag.ToLowerInvariant());
         pb.divIdStack.Add(tok.Attributes is not null
             && tok.Attributes.TryGetValue("id", out var openId) && openId is not null ? openId : "");
         pb.divStyleStack.Add(tok.Attributes is not null
             && tok.Attributes.TryGetValue("style", out var openSt) && openSt is not null ? openSt : "");
+    }
+
+    /// <summary>The UA flow's paragraph margin is an em of the paragraph's OWN size: the tag seeded it at the size
+    /// it inherited, and a rule or a style attribute that re-sized the paragraph since moves the untouched margin
+    /// with it (probed: `p { font-size: 20px }` paragraphs stand 1.12 x 15 apart, 8 px ones 1.12 x 6).</summary>
+    private static void RescaleUaParagraphMargin(ParseBlocksState pb, string tag)
+    {
+        RescaleUaHeadingMargin(pb, tag);
+        if (!pb.browserUa || pb.parent is not { FontSize: > 0 } parent
+            || !tag.Equals("p", StringComparison.OrdinalIgnoreCase) || pb.style.FontSize <= 0) return;
+        var seeded = UaParagraphMarginEm * parent.FontSize;
+        if (Math.Abs(pb.style.FontSize - parent.FontSize) < 0.005) return;
+        if (!pb.style.MarginTopAuthored && Math.Abs(pb.style.MarginTop - seeded) < 0.005)
+            pb.style.MarginTop = UaParagraphMarginEm * pb.style.FontSize;
+        if (Math.Abs(pb.style.MarginBottom - seeded) < 0.005)
+            pb.style.MarginBottom = UaParagraphMarginEm * pb.style.FontSize;
+    }
+
+    /// <summary>...and so is a heading's on the styled flow: its UA margin was seeded as an em of the size the tag
+    /// gave it, and a rule that re-sized the heading since moves each untouched margin with it (Chrome: `h2 {
+    /// font-size: 12px }` stands 0.83 em of its 9 pt from its neighbours, not of the tag's 18).</summary>
+    private static void RescaleUaHeadingMargin(ParseBlocksState pb, string tag)
+    {
+        if (pb.cv is not { uaNoFontDoc: true } || !pb.browserUa || tag.Length != 2 || tag[0] is not ('h' or 'H') || tag[1] is < '1' or > '6'
+            || pb.style.FontSize <= 0 || UaBlockMarginEmOf(tag) is not (> 0 and var em)) return;
+        // (only margins nothing authored: both still stand at the same em of the size the tag seeded them at)
+        if (pb.style.MarginTopAuthored || pb.style.MarginBottomAuthored || Math.Abs(pb.style.MarginTop - pb.style.MarginBottom) >= 0.005) return;
+        var seededSize = pb.style.MarginBottom / em;
+        if (seededSize <= 0 || Math.Abs(seededSize - pb.style.FontSize) < 0.005) return;
+        pb.style.MarginTop = pb.style.MarginBottom = em * pb.style.FontSize;
     }
 
     /// <summary>Word mail: a paragraph's text-indent (negative = a hanging label) rides its style, signed, in points.</summary>
@@ -584,10 +650,13 @@ internal static partial class HtmlToPdfConverter
             pb.style.BgBoxHeightPt = pb.parent.BgBoxHeightPt;
             pb.style.BgBoxHeightVh = pb.parent.BgBoxHeightVh;
             pb.style.BgBoxIndentPt = pb.parent.BgBoxIndentPt;
+            pb.style.BgBoxHandedDown = true;
             pb.style.BgImageSrc ??= pb.parent.BgImageSrc;
             if (pb.style.BgImageSize.Length == 0) pb.style.BgImageSize = pb.parent.BgImageSize;
+            if (pb.style.BgImageRepeat.Length == 0) pb.style.BgImageRepeat = pb.parent.BgImageRepeat;
             pb.parent.BgImageSrc = null;
             pb.parent.BgImageSize = "";
+            pb.parent.BgImageRepeat = "";
             pb.parent.BgBoxWidthPt = 0;
             pb.parent.BgBoxHeightPt = 0;
             pb.parent.BgBoxHeightVh = 0;
@@ -649,6 +718,8 @@ internal static partial class HtmlToPdfConverter
         // their line-on-line stacking.
         if (!pb.browserUa || pb.parent.MarginTop <= 0 || pb.parent.BlocksAtOpen != pb.blocks.Count)
             return;
+        // (a framed box of the styled flow keeps its own: its frame stands between the margins - see CloseFrameSpanBox)
+        if (pb.parent.FrameSpanId != 0) return;
         if (pb.parent.MarginTop > pb.style.MarginTop)
         {
             pb.style.MarginTop = pb.parent.MarginTop;

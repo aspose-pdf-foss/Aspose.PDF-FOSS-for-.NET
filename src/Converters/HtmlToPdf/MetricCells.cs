@@ -323,17 +323,19 @@ internal static partial class HtmlToPdfConverter
             mps.row = null;
             return;
         }
-        if (mps.row is { Count: > 0 })
-        {
-            rows.Add(mps.row);
-            // row-span occupancy ages one row per REAL row close (the redundant boundary
-            // calls explicit </tr> markup produces must not expire it early)
+        // row-span occupancy ages one row per REAL row close (the redundant boundary calls
+        // explicit </tr> markup produces have no open row and must not expire it early) - an
+        // empty <tr></tr> is a real row a spanning cell reaches over, as a browser counts it
+        if (mps.row is not null)
             for (var oi = mps.rowspanOcc.Count - 1; oi >= 0; oi--)
             {
                 var (oc, os, orem) = mps.rowspanOcc[oi];
                 if (orem <= 1) mps.rowspanOcc.RemoveAt(oi);
                 else mps.rowspanOcc[oi] = (oc, os, orem - 1);
             }
+        if (mps.row is { Count: > 0 })
+        {
+            rows.Add(mps.row);
             mps.rowHeights.Add(mps.pendingRowH);
             mps.rowHeightExact.Add(mps.pendingRowHExact);
             mps.rowHeightAttr.Add(mps.pendingRowHAttr);
@@ -473,9 +475,9 @@ internal static partial class HtmlToPdfConverter
                         System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture,
                         out var bagPct) && bagPct > 0)
-                { mc.FontSize = (mc.FontSize ?? mps.fontSize) * bagPct / 100.0; mc.FontFromClass = true; }
+                { mc.FontSize = (mc.FontSize ?? mps.fontSize) * bagPct / 100.0; mc.FontFromClass = true; mc.FontClassLength = false; }
                 else if (TryParseCssFontSize(bVal.Trim()) is { } bagFs)
-                { mc.FontSize = bagFs; mc.FontFromClass = true; }
+                { mc.FontSize = bagFs; mc.FontFromClass = true; mc.FontClassLength = CssSizeIsAbsolute(bVal); }
                 break;
             case "font-family":
                 // Under the UA flow only the faces the HTML engine

@@ -39,7 +39,11 @@ public sealed partial class HeaderFooter
             if (tfFace?.FontName is { Length: > 0 } tfFaceName) ts.fn = tfFaceName;
             else if (tf.TextState.FontName is not null) ts.fn = tf.TextState.FontName;
             if (tfFs > 0) ts.fs = (float)tfFs;
-            if (tfFace?.SourceFontData?.TtfData is { Length: > 0 }) ts.embedFont = tfFace;
+            if (tfFace?.SourceFontData?.TtfData is { Length: > 0 })
+            {
+                ts.embedFont = tfFace;
+                ts.text = RightToLeftForDisplay(ts.text);
+            }
         }
         else if (para is HtmlFragment htmlFrag)
         {
@@ -84,6 +88,22 @@ public sealed partial class HeaderFooter
     /// <summary>The page's default text state (else the document's) gives a band fragment the face and
     /// size neither it nor the band names, as it does the page's own paragraphs; the band's lines used to
     /// keep the built-in face and size whatever the page asked for.</summary>
+    /// <summary>A band text holding right-to-left letters as the page body draws it: each
+    /// of its lines with Arabic letters in their joined forms and in visual order. Done
+    /// before the text is measured and seated, and only for an embedded face, which holds
+    /// those glyphs. Any other text is returned as it is.</summary>
+    private static string RightToLeftForDisplay(string text)
+    {
+        if (!Aspose.Pdf.Text.BidiReorderer.ContainsRtl(text) && !Aspose.Pdf.Text.ArabicShaper.ContainsArabic(text)) return text;
+        var lines = text.Split('\n');
+        for (var li = 0; li < lines.Length; li++)
+        {
+            if (Aspose.Pdf.Text.ArabicShaper.ContainsArabic(lines[li])) lines[li] = Aspose.Pdf.Text.ArabicShaper.ShapeForDisplay(lines[li]);
+            else if (Aspose.Pdf.Text.BidiReorderer.ContainsRtl(lines[li])) lines[li] = Aspose.Pdf.Text.BidiText.ToVisualOrder(lines[li]);
+        }
+        return string.Join("\n", lines);
+    }
+
     private (double fs, Aspose.Pdf.Text.Font? face) WithPageDefaults(StampParagraphsState hf, TextFragment tf,
         double fs, Aspose.Pdf.Text.Font? face)
     {
@@ -140,6 +160,7 @@ public sealed partial class HeaderFooter
         else aligned = false;
         var embedTtf = ts.embedFont?.SourceFontData?.TtfData;
         var pageFontDict = embedTtf is { Length: > 0 } ? ResolvePageFontDict(hf.page) : null;
+
         var fontRes = pageFontDict is null ? EnsureFontResource(hf.page, ts.fn) : null;
         var bodyTop = PageTopMarginPt(hf);
         var drawn = 0;

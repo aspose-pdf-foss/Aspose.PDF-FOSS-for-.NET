@@ -5,16 +5,6 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
-    /// <summary>The grid and every grid nested inside it, in document order.</summary>
-    private static void CollectGrids(Table t, List<Table> into)
-    {
-        into.Add(t);
-        foreach (var r in t.Rows)
-            foreach (Cell c in r.Cells)
-                foreach (var p in c.Paragraphs)
-                    if (p is Table inner) CollectGrids(inner, into);
-    }
-
     /// <summary>Font ascent/descent (fractions of em) for the CSS line-box layout of
     /// styled table-cell lines: line box = 1.2 × em, baseline sits at
     /// ascent·em + (box − (ascent+descent)·em)/2 below the box top (see grp/S notes):
@@ -227,6 +217,7 @@ internal static partial class HtmlToPdfConverter
         public List<(string Inner, double StartFrac, double WidthFrac, double PadTopPt)>? Cols; // Band
         public double BorderPt, PadTopPt, PadBottomPt;             // Box
         public double PadSidePt, MarginBottomPt, BorderGray;       // Box (print-grid)
+        public Color? BorderColor;                                 // Box: the border's own colour
         public double BoxWidthPt, BoxHeightPt;                     // Box (declared size)
         public double WidthFrac, ColPadPt;                         // Col (print-grid stacked column)
     }
@@ -325,11 +316,16 @@ internal static partial class HtmlToPdfConverter
     /// colour like gainsboro strokes light so the frame reads light.</summary>
     private static double BorderGrayOf(string style)
     {
-        var m = SafeRegex.Match(style, @"border\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
-        if (!m.Success) return 0;
-        var c = ParseCssColor(m.Groups[1].Value);
+        var c = BorderColorOf(style);
         if (c is null) return 0;
         return (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0;
+    }
+
+    /// <summary>The colour a box border's shorthand names; null when it names none.</summary>
+    private static Color? BorderColorOf(string style)
+    {
+        var m = SafeRegex.Match(style, @"border\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
+        return m.Success ? ParseCssColor(m.Groups[1].Value) : null;
     }
 
     /// <summary>Index just past the `&lt;/div&gt;` matching an open tag whose content
@@ -613,6 +609,44 @@ internal static partial class HtmlToPdfConverter
     /// its id - cascade by specificity, then by source order where the sheet's order is known (a later class rule
     /// of the same specificity outweighs an earlier one), a hiding rule winning the tie otherwise. Hidden content
     /// is not rendered at all.</summary>
+    /// <summary>The markup without the elements the sheet hides (their whole subtree): the block parser skips them
+    /// anyway, and a segmenter cutting the markup at a box inside one would hand the box and what follows it to
+    /// parses that never saw the hidden element open (a print sheet's `.navbar { display: none }` round a menu whose
+    /// framed `.label` div made a box - every menu item came back).</summary>
+    private static string StripSheetHiddenElements(string html, IReadOnlyDictionary<string, Dictionary<string, string>>? css)
+    {
+        if (css is not { Count: > 0 }) return html;
+        var sb = new StringBuilder(html.Length);
+        var pos = 0;
+        foreach (Match m in SafeRegex.Matches(html, @"<([a-zA-Z][\w-]*)\b([^>]*)>", RegexOptions.CultureInvariant))
+        {
+            if (m.Index < pos) continue;
+            var tag = m.Groups[1].Value;
+            if (VoidTags.Contains(tag) || m.Value.EndsWith("/>", StringComparison.Ordinal)
+                || !IsHiddenElement(tag, ParseAttributes(m.Groups[2].Value), css)) continue;
+            var end = MatchingCloseEnd(html, tag, m.Index + m.Length);
+            if (end < 0) continue;
+            sb.Append(html, pos, m.Index - pos);
+            pos = end;
+        }
+        if (pos == 0) return html;
+        sb.Append(html, pos, html.Length - pos);
+        return sb.ToString();
+    }
+
+    /// <summary>The index just past the close tag balancing an element of <paramref name="tag"/> opened before
+    /// <paramref name="from"/>; -1 when the markup never closes it.</summary>
+    private static int MatchingCloseEnd(string html, string tag, int from)
+    {
+        var depth = 1;
+        foreach (Match t in SafeRegex.Matches(html[from..], @"<(/?)" + Regex.Escape(tag) + @"\b[^>]*>", RegexOptions.IgnoreCase))
+        {
+            if (t.Groups[1].Length > 0) { if (--depth == 0) return from + t.Index + t.Length; }
+            else if (!t.Value.EndsWith("/>", StringComparison.Ordinal)) depth++;
+        }
+        return -1;
+    }
+
     private static bool IsHiddenElement(string tag,
         Dictionary<string, string>? attrs,
         IReadOnlyDictionary<string, Dictionary<string, string>>? css)

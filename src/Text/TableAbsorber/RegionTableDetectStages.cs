@@ -17,7 +17,7 @@ public sealed partial class TableAbsorber
                     if (dr.valid[r, c]) allValid.Add((r, c));
             if (allValid.Count >= MinCells)
             {
-                var bigTables = BuildTablesFromComponent(allValid, dr.rowBounds, dr.colBounds, dr.runs, dr.hEdges, dr.vEdges);
+                var bigTables = BuildTablesFromComponent(allValid, dr.rowBounds, dr.colBounds, dr.runs, dr.hEdges, dr.vEdges, dr.nestedBoxes);
                 if (bigTables.Count > 0 && bigTables.Sum(t => t.Rows.Sum(rw => rw.Cells.Count)) > dr.tables.Sum(t => t.Rows.Sum(rw => rw.Cells.Count)) / 2)
                     dr.tables = bigTables;
             }
@@ -34,7 +34,7 @@ public sealed partial class TableAbsorber
                 if (!dr.valid[r, c] || dr.visited[r, c]) continue;
                 var component = FloodFill(dr.valid, dr.visited, r, c, dr.nRows, dr.nCols);
                 if (component.Count < MinCells) continue;
-                dr.tables.AddRange(BuildTablesFromComponent(component, dr.rowBounds, dr.colBounds, dr.runs, dr.hEdges, dr.vEdges));
+                dr.tables.AddRange(BuildTablesFromComponent(component, dr.rowBounds, dr.colBounds, dr.runs, dr.hEdges, dr.vEdges, dr.nestedBoxes));
             }
         }
     }

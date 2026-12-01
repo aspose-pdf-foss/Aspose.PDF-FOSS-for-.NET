@@ -23,6 +23,10 @@ internal sealed class PsFontProgram
     private readonly int[] _widths;
     private readonly Dictionary<string, GlyphOutline?> _cache = new(StringComparer.Ordinal);
 
+    // A CFF program's own encoding (code -> glyph), when it states one: a symbol face keys its
+    // character map on the Unicode symbols, so a code reaches its glyph only through this.
+    private int[]? _builtInCodes;
+
     private PsFontProgram(IGlyphOutlineSource outlines, Dictionary<int, string> names,
         Dictionary<int, int> byUnicode, int[]? widths)
     {
@@ -119,7 +123,10 @@ internal sealed class PsFontProgram
         var names = new Dictionary<int, string>();
         foreach (var pair in cff.NameToGid.Where(pair => !names.ContainsKey(pair.Value)))
             names[pair.Value] = pair.Key;
-        return new PsFontProgram(cff, names, new Dictionary<int, int>(cff.CMap), null);
+        return new PsFontProgram(cff, names, new Dictionary<int, int>(cff.CMap), null)
+        {
+            _builtInCodes = cff.EncodingByteToGid,
+        };
     }
 
     private static PsFontProgram? FromTrueType(byte[] data)
@@ -158,6 +165,8 @@ internal sealed class PsFontProgram
         {
             var position = PsEncodings.StandardCodeOf(name);
             if (position >= 0 && TryMap(position, out var byPosition)) return byPosition;
+            if (position >= 0 && _builtInCodes is { } codes && position < codes.Length && codes[position] > 0)
+                return codes[position];
         }
 
         if (_byName.TryGetValue(name, out var gid)) return gid;
@@ -181,7 +190,7 @@ internal sealed class PsFontProgram
 
     /// <summary>The code point a glyph name stands for, or -1. Handles the
     /// <c>uniXXXX</c> form as well as the standard list.</summary>
-    private static int UnicodeFor(string name)
+    internal static int UnicodeFor(string name)
     {
         if (TextAbsorber.GlyphNameToUnicode.TryGetValue(name, out var text) && text.Length > 0)
             return char.ConvertToUtf32(text, 0);
@@ -226,6 +235,14 @@ internal sealed class PsFontProgram
         var outline = gid < 0 ? null : _outlines.GetOutline(gid);
         _cache[name] = outline;
         return outline;
+    }
+
+    /// <summary>The advance of a glyph by its id, in units of one thousandth of an em; 0 for an id the program has not got.</summary>
+    public double WidthAtGlyph(int gid)
+    {
+        if (gid < 0) return 0;
+        var units = gid < _widths.Length ? _widths[gid] : _outlines.GetAdvanceWidth(gid);
+        return units * PdfUnitsPerEm / UnitsPerEm;
     }
 
     /// <summary>Scale from the program's design units to the PDF em.</summary>

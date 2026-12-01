@@ -70,7 +70,10 @@ internal static partial class Jbig2Decoder
         {
             0 => new[] { (-1, -2), (0, -2), (1, -2), (-2, -1), (-1, -1), (0, -1), (1, -1), (2, -1), (-4, 0), (-3, 0), (-2, 0), (-1, 0) },
             1 => new[] { (-1, -2), (0, -2), (1, -2), (2, -2), (-2, -1), (-1, -1), (0, -1), (1, -1), (2, -1), (-3, 0), (-2, 0), (-1, 0) },
-            _ => new[] { (-1, -2), (0, -2), (1, -2), (-2, -1), (-1, -1), (0, -1), (1, -1), (2, -1), (-2, 0), (-1, 0) },
+            // templates 2 and 3 have nine fixed pixels each; (2, -1) is their adaptive pixel's
+            // default seat, not a fixed one, and template 3 reads no row above y-1
+            2 => new[] { (-1, -2), (0, -2), (1, -2), (-2, -1), (-1, -1), (0, -1), (1, -1), (-2, 0), (-1, 0) },
+            _ => new[] { (-3, -1), (-2, -1), (-1, -1), (0, -1), (1, -1), (-4, 0), (-3, 0), (-2, 0), (-1, 0) },
         };
 
 #pragma warning disable S3218 // the nested type's own member, called unqualified inside it on purpose

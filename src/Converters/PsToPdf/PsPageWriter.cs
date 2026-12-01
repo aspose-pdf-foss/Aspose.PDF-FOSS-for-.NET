@@ -119,7 +119,7 @@ internal sealed class PsPageWriter
     /// object itself always seats at the origin — the shape the reference converter
     /// emits for every show in the corpus.</summary>
     public void ShowText(PsMatrix textMatrix, string fontResource, double size,
-        byte[] codes, PsGraphicsState state)
+        byte[] codes, PsGraphicsState state, bool hexCodes = false)
     {
         if (codes is null || codes.Length == 0) return;
         OpenPage();
@@ -129,7 +129,7 @@ internal sealed class PsPageWriter
         _content.Append('/').Append(AlphaStateName).Append(" gs\n");
         WriteColor(state.Color, state.PatternName, state.PatternComponents);
         _content.Append("BT\n0 0 Td\n0 Tr\n/").Append(fontResource).Append(' ')
-            .Append(N(size)).Append(" Tf\n").Append(Literal(codes)).Append(" Tj\nET\nQ\n");
+            .Append(N(size)).Append(" Tf\n").Append(hexCodes ? Hex(codes) : Literal(codes)).Append(" Tj\nET\nQ\n");
         HasContent = true;
     }
 
@@ -296,6 +296,59 @@ internal sealed class PsPageWriter
 
     private int _imageCount;
 
+    /// <summary>The name an image is drawn under: one this page already holds when an earlier image
+    /// had the same entries and samples (a bitmap font's glyph painted again for every occurrence),
+    /// else a fresh one filed now. A job of 5,000 glyph paints wrote 5,000 image objects for a
+    /// hundred and fifty distinct glyphs.</summary>
+    public string ImageNameFor(PdfStream image)
+    {
+        var key = new StringBuilder();
+        AppendKey(key, image.Dict);
+        key.Append(Compat.ToHexString(Compat.Sha1(image.RawData)));
+        var text = key.ToString();
+        if (_imageNames.TryGetValue(text, out var existing)) return existing;
+        var name = NextImageName();
+        AddResource("XObject", name, image);
+        _imageNames[text] = name;
+        return name;
+    }
+
+    private readonly Dictionary<string, string> _imageNames = new(StringComparer.Ordinal);
+
+    /// <summary>An image entry as text that tells any two different values apart (a mask's
+    /// /Decode [1 0] from [0 1], a colour space array from another).</summary>
+    private static void AppendKey(StringBuilder key, PdfObject? value)
+    {
+        switch (value)
+        {
+            case PdfDictionary dict:
+                key.Append("<<");
+                foreach (var entry in dict.Keys.OrderBy(k => k, StringComparer.Ordinal))
+                {
+                    key.Append('/').Append(entry).Append(' ');
+                    AppendKey(key, dict.Get(entry));
+                }
+                key.Append(">>");
+                break;
+            case PdfArray array:
+                key.Append('[');
+                foreach (var item in array) { AppendKey(key, item); key.Append(' '); }
+                key.Append(']');
+                break;
+            case PdfStream stream:
+                AppendKey(key, stream.Dict);
+                key.Append(Compat.ToHexString(Compat.Sha1(stream.RawData)));
+                break;
+            case PdfString text:
+                key.Append('(').Append(Compat.ToHexString(text.Value)).Append(')');
+                break;
+            default:
+                key.Append(value?.ToString() ?? "null");
+                break;
+        }
+        key.Append(' ');
+    }
+
     /// <summary>Suppress the page prologue, for a writer that is building the inside
     /// of something — a pattern cell — rather than a page of its own.</summary>
     public void SuppressPagePrologue() => _pageOpened = true;
@@ -357,6 +410,15 @@ internal sealed class PsPageWriter
     private const int ContentDecimals = 5;
 
     /// <summary>Wrap bytes as a PDF literal string, escaping what must be escaped.</summary>
+    /// <summary>A hexadecimal string literal: the form for codes of more than one byte, which a literal string
+    /// would carry as raw bytes.</summary>
+    public static string Hex(byte[] codes)
+    {
+        var sb = new StringBuilder(codes.Length * 2 + 2).Append('<');
+        foreach (var b in codes) sb.Append(b.ToString("X2"));
+        return sb.Append('>').ToString();
+    }
+
     public static string Literal(byte[] codes)
     {
         var sb = new StringBuilder(codes.Length + 2);

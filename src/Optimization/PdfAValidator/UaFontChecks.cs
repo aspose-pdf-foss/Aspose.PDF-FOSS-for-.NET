@@ -7,21 +7,57 @@ internal static partial class PdfAValidator
 {
     /// <summary>The font requirements PDF/UA-1 clause 7.21 states about the programs a page
     /// draws with. Each font is examined once, on the first page that uses it.</summary>
-    /// <remarks>The embedding requirement is reported only when the report describes a
-    /// CONVERSION. A conversion embeds every face it can reach, so the log names what the
-    /// source was missing; validation leaves it alone, because a document authored through
-    /// this library draws through faces that are embedded when it is saved.</remarks>
+    /// <remarks>A conversion embeds every face it can reach, so its log names what the
+    /// source was missing among the fonts that state a descriptor. Validation names every
+    /// font that shows glyphs and travels without its program, the standard fonts that state
+    /// no descriptor among them, on the first page that shows text with it.</remarks>
     private static void CheckUaFonts(Document document, UaReport report, bool forConversion)
     {
         var visited = new HashSet<PdfDictionary>();
+        var shown = new HashSet<PdfDictionary>();
         foreach (var page in document.Pages)
+        {
             foreach (var (objectNumber, font) in document.PageFonts(page, visited))
             {
                 if (forConversion)
-                    CheckUaFontEmbedding(document, font, objectNumber, page.Number, report);
+                    CheckUaFontEmbedding(document, font, objectNumber, page.Number, report, forConversion);
                 CheckUaSymbolicCmap(document, font, page.Number, report);
                 CheckUaCidSet(document, font, objectNumber, page.Number, report);
             }
+            if (forConversion) continue;
+            var idle = FontsShowingNoGlyph(document, page);
+            foreach (var (objectNumber, font) in document.PageFonts(page, []))
+                if (!idle.Contains(font) && shown.Add(font))
+                    CheckUaFontEmbedding(document, font, objectNumber, page.Number, report, forConversion);
+        }
+    }
+
+    /// <summary>The fonts of a page's own resources its content shows no glyph with: never
+    /// selected, or selected only to show an empty string. Such a font draws nothing, so no
+    /// reader misses its program. A font reached through a form or a pattern is taken as
+    /// shown.</summary>
+    private static HashSet<PdfDictionary> FontsShowingNoGlyph(Document document, Page page)
+    {
+        var idle = new HashSet<PdfDictionary>();
+        var reader = document.Reader;
+        var fonts = reader.ResolveDict(reader.ResolveDict(page.Dict.Get("Resources"))?.Get("Font"));
+        if (fonts is null) return idle;
+
+        IEnumerable<Operator> ops;
+        try { ops = page.Contents; } catch { return idle; }
+        var showing = new HashSet<string>(StringComparer.Ordinal);
+        string? selected = null;
+        foreach (var op in ops)
+        {
+            if (op is Aspose.Pdf.Operators.SelectFont select) selected = select.FontName;
+            else if (op is Aspose.Pdf.Operators.TextShowOperator { Text.Length: > 0 } && selected is not null)
+                showing.Add(selected);
+        }
+
+        foreach (var key in fonts.Keys)
+            if (!showing.Contains(key) && reader.ResolveDict(fonts.Get(key)) is { } font)
+                idle.Add(font);
+        return idle;
     }
 
     /// <summary>
@@ -30,12 +66,15 @@ internal static partial class PdfAValidator
     /// assistive technology reading the file elsewhere sees something else again.
     /// </summary>
     private static void CheckUaFontEmbedding(Document document, PdfDictionary font,
-        int objectNumber, int pageNumber, UaReport report)
+        int objectNumber, int pageNumber, UaReport report, bool forConversion)
     {
+        // A Type 3 font draws its glyphs with content streams of its own: it has no program
+        // to embed.
+        if (font.GetName("Subtype") == "Type3") return;
         var descriptor = document.DescriptorOf(font);
-        if (descriptor is null) return;
-        if (descriptor.Get("FontFile") is not null || descriptor.Get("FontFile2") is not null
-            || descriptor.Get("FontFile3") is not null) return;
+        if (descriptor is null && forConversion) return;
+        if (descriptor is not null && (descriptor.Get("FontFile") is not null
+            || descriptor.Get("FontFile2") is not null || descriptor.Get("FontFile3") is not null)) return;
         report.Add(UaProblems.FontNotEmbedded, "FontEmbedding",
             $"Font '{font.GetName("BaseFont") ?? "Unknown"}' is not embedded",
             pageNumber, objectNumber == 0 ? null : objectNumber.ToString());

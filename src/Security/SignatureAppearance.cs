@@ -10,6 +10,10 @@ public sealed class SignatureAppearance
     /// <summary>Display name of the signer.</summary>
     public string? SignerName { get; set; }
 
+    /// <summary>The rectangle was given in the page as it is shown (the signing facade's
+    /// rectangle): on a page turned a quarter the signer reads it in the turned frame.</summary>
+    internal bool RectInShownPage { get; set; }
+
     /// <summary>The reason for signing.</summary>
     public string? Reason { get; set; }
 

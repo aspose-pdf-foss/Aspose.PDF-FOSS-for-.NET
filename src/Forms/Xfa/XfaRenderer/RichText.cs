@@ -157,6 +157,8 @@ internal static partial class XfaRenderer
         public double HScale = 1.0;    // horizontal scale the run is set at (Tz/100)
         public string? Family;         // resolvable non-default template face
         public double[]? Color;        // the colour a style sets; null = the element's font colour
+        public bool Underline, LineThrough;   // text-decoration a span (or a <u>) sets
+        public bool SpaceRun;          // an xfa-spacerun of more than one space: every space is kept
     }
 
     private sealed class RtPara
@@ -238,13 +240,15 @@ internal static partial class XfaRenderer
             {
                 var text = child.Value ?? "";
                 if (text.Length > 0)
-                    into.Add(new RtRun { Text = text, Bold = style.Bold, Italic = style.Italic, Size = style.Size, Serif = style.Serif, LetterSpacing = style.LetterSpacing, HScale = style.HScale, Family = style.Family, Color = style.Color });
+                    into.Add(new RtRun { Text = text, Bold = style.Bold, Italic = style.Italic, Size = style.Size, Serif = style.Serif, LetterSpacing = style.LetterSpacing, HScale = style.HScale, Family = style.Family, Color = style.Color, Underline = style.Underline, LineThrough = style.LineThrough });
             }
             else if (child is XmlElement el)
             {
-                var sub = new RtRun { Bold = style.Bold, Italic = style.Italic, Size = style.Size, Serif = style.Serif, LetterSpacing = style.LetterSpacing, HScale = style.HScale, Family = style.Family, Color = style.Color };
+                var sub = new RtRun { Bold = style.Bold, Italic = style.Italic, Size = style.Size, Serif = style.Serif, LetterSpacing = style.LetterSpacing, HScale = style.HScale, Family = style.Family, Color = style.Color, Underline = style.Underline, LineThrough = style.LineThrough };
                 if (el.LocalName is "b" or "strong") sub.Bold = true;
                 if (el.LocalName is "i" or "em") sub.Italic = true;
+                if (el.LocalName is "u") sub.Underline = true;
+                if (TextDecoration(el.GetAttribute("style")) is { } deco) (sub.Underline, sub.LineThrough) = deco;
                 var st = ParseStyle(el.GetAttribute("style"));
                 if (st.bold is not null) sub.Bold = st.bold.Value;
                 if (st.italic is not null) sub.Italic = st.italic.Value;
@@ -258,7 +262,7 @@ internal static partial class XfaRenderer
                     .FirstOrDefault(a => a.LocalName == "embed")?.Value ?? "";
                 if (embed.StartsWith("#", StringComparison.Ordinal))
                 {
-                    into.Add(new RtRun { Text = ResolveEmbedText(ctx, embed.TrimStart('#')), Bold = sub.Bold, Italic = sub.Italic, Size = sub.Size, Serif = sub.Serif, LetterSpacing = sub.LetterSpacing, HScale = sub.HScale, Family = sub.Family, Color = sub.Color });
+                    into.Add(new RtRun { Text = ResolveEmbedText(ctx, embed.TrimStart('#')), Bold = sub.Bold, Italic = sub.Italic, Size = sub.Size, Serif = sub.Serif, LetterSpacing = sub.LetterSpacing, HScale = sub.HScale, Family = sub.Family, Color = sub.Color, Underline = sub.Underline, LineThrough = sub.LineThrough });
                     continue;
                 }
                 if (el.GetAttribute("style").Contains("xfa-spacerun", StringComparison.Ordinal))
@@ -267,12 +271,12 @@ internal static partial class XfaRenderer
                     // keep the actual character count (NBSPs render as ordinary spaces).
                     var spaces = el.InnerText.Replace('\u00A0', ' ');
                     if (spaces.Trim().Length > 0 || spaces.Length == 0) spaces = " ";
-                    into.Add(new RtRun { Text = spaces, Bold = sub.Bold, Italic = sub.Italic, Size = sub.Size, Serif = sub.Serif, LetterSpacing = sub.LetterSpacing, HScale = sub.HScale, Family = sub.Family, Color = sub.Color });
+                    into.Add(new RtRun { Text = spaces, Bold = sub.Bold, Italic = sub.Italic, Size = sub.Size, Serif = sub.Serif, LetterSpacing = sub.LetterSpacing, HScale = sub.HScale, Family = sub.Family, Color = sub.Color, Underline = sub.Underline, LineThrough = sub.LineThrough, SpaceRun = spaces.Length > 1 });
                     continue;
                 }
                 if (el.LocalName == "br")
                 {
-                    into.Add(new RtRun { Text = "\n", Bold = sub.Bold, Italic = sub.Italic, Size = sub.Size, Serif = sub.Serif, HScale = sub.HScale, Family = sub.Family, Color = sub.Color });
+                    into.Add(new RtRun { Text = "\n", Bold = sub.Bold, Italic = sub.Italic, Size = sub.Size, Serif = sub.Serif, HScale = sub.HScale, Family = sub.Family, Color = sub.Color, Underline = sub.Underline, LineThrough = sub.LineThrough });
                     continue;
                 }
                 CollectRuns(ctx, el, sub, into);
@@ -285,6 +289,7 @@ internal static partial class XfaRenderer
         public string Text = "";
         public RtRun Style = null!;
         public double Width;
+        public bool Spacer;            // a kept spacerun inside a line: width only, no ink
     }
 
     /// <summary>Greedy word wrap over style-mixed runs; returns lines of styled words.</summary>
@@ -293,8 +298,21 @@ internal static partial class XfaRenderer
         var words = new List<RtWord>();
         bool atLineStart = true;
         double pendingIndent = 0;
+        var prevEndsSpace = false;
         foreach (var run in runs)
         {
+            // A spacerun inside a line keeps every space it holds (the blanks a filled value is
+            // set over): a spacer word that, with the word gaps either side of it, spans its
+            // spaces - and the one the text before it ends with.
+            if (run.SpaceRun && !atLineStart)
+            {
+                var sw = SpaceWidth(run);
+                words.Add(new RtWord { Text = "", Style = run, Spacer = true,
+                    Width = (run.Text.Length - 2) * sw + (prevEndsSpace ? sw : 0) });
+                prevEndsSpace = false;
+                continue;
+            }
+            prevEndsSpace = run.Text.Length > 0 && char.IsWhiteSpace(run.Text[^1]);
             var normalized = run.Text.Replace(' ', ' ');
             var pieces = normalized.Split('\n');
             for (int pi = 0; pi < pieces.Length; pi++)
@@ -359,7 +377,7 @@ internal static partial class XfaRenderer
     /// text wrap breaks one (see <see cref="BreakOverlongWord"/>); any other word stands as it is.</summary>
     private static IEnumerable<RtWord> FittingPieces(RtWord word, double maxWidth)
     {
-        if (word.Text is "\n" or "\t" || word.Width <= maxWidth || maxWidth <= 0)
+        if (word.Spacer || word.Text is "\n" or "\t" || word.Width <= maxWidth || maxWidth <= 0)
         {
             yield return word;
             yield break;
@@ -402,6 +420,14 @@ internal static partial class XfaRenderer
             // Merge adjacent words with the identical style into one text item when no
             // justification slack is being distributed.
             var st = line[i].Style;
+            if (line[i].Spacer)
+            {
+                // a kept spacerun draws no text; an underline still runs under its blanks
+                AddDecorations(ctx, st, cx, baseline, line[i].Width, st.Color ?? color);
+                cx += line[i].Width + (i + 1 < line.Count ? SpaceWidth(line[i + 1].Style) : 0) + gap;
+                i++;
+                continue;
+            }
             if (gap == 0)
             {
                 var seg = new StringBuilder(line[i].Text);
@@ -409,27 +435,57 @@ internal static partial class XfaRenderer
                 int j = i + 1;
                 // A word of ideographs is painted in a face of its own: the words of other scripts beside it stay
                 // in runs of their own, painted in the face they were measured in.
-                while (j < line.Count && SameStyle(line[j].Style, st) && HoldsFullWidth(line[j].Text) == HoldsFullWidth(line[i].Text))
+                while (j < line.Count && !line[j].Spacer && SameStyle(line[j].Style, st) && HoldsFullWidth(line[j].Text) == HoldsFullWidth(line[i].Text))
                 {
                     seg.Append(' ').Append(line[j].Text);
                     segW += SpaceWidth(st) + line[j].Width;
                     j++;
                 }
                 ctx.Items.Add(new Item { Kind = "text", X = cx, Y = baseline, W = segW, Text = seg.ToString(), FontSize = st.Size, Bold = st.Bold, Italic = st.Italic, Serif = st.Serif, CharSpacing = st.LetterSpacing, HScale = st.HScale, Rich = true, Family = st.Family, Color = st.Color ?? color });
+                AddDecorations(ctx, st, cx, baseline, segW, st.Color ?? color);
                 cx += segW + (j < line.Count ? SpaceWidth(line[j].Style) : 0);
                 i = j;
             }
             else
             {
                 ctx.Items.Add(new Item { Kind = "text", X = cx, Y = baseline, W = line[i].Width, Text = line[i].Text, FontSize = st.Size, Bold = st.Bold, Italic = st.Italic, Serif = st.Serif, CharSpacing = st.LetterSpacing, HScale = st.HScale, Rich = true, Family = st.Family, Color = st.Color ?? color });
+                AddDecorations(ctx, st, cx, baseline, line[i].Width, st.Color ?? color);
                 cx += line[i].Width + SpaceWidth(st) + gap;
                 i++;
             }
         }
     }
 
+    /// <summary>A style's text-decoration: (underline, line-through), or null when it sets none.
+    /// "none" clears both, as on a span inside an underlined paragraph.</summary>
+    private static (bool underline, bool lineThrough)? TextDecoration(string style)
+    {
+        foreach (var part in style.Split(';'))
+        {
+            var kv = part.Split(':', 2);
+            if (kv.Length != 2 || !kv[0].Trim().Equals("text-decoration", StringComparison.OrdinalIgnoreCase)) continue;
+            var v = kv[1].Trim().ToLowerInvariant();
+            return (v.Contains("underline"), v.Contains("line-through"));
+        }
+        return null;
+    }
+
+    /// <summary>The rules a decorated run draws under or through its text: a filled bar of a
+    /// twentieth of the size, one tenth of the size below the baseline for an underline and a
+    /// quarter of it above for a line-through (Helvetica's underline position and thickness).</summary>
+    private static void AddDecorations(Ctx ctx, RtRun st, double x, double baseline, double width, double[] color)
+    {
+        double thick = st.Size * DecorationThickness;
+        if (st.Underline)
+            ctx.Items.Add(new Item { Kind = "fill", X = x, Y = baseline - st.Size * UnderlineDrop - thick / 2, W = width, H = thick, Color = color });
+        if (st.LineThrough)
+            ctx.Items.Add(new Item { Kind = "fill", X = x, Y = baseline + st.Size * StrikeRise - thick / 2, W = width, H = thick, Color = color });
+    }
+
+    private const double DecorationThickness = 0.05, UnderlineDrop = 0.1, StrikeRise = 0.25;
+
     private static bool SameStyle(RtRun a, RtRun b)
-        => a.Bold == b.Bold && a.Italic == b.Italic && a.Serif == b.Serif && a.Family == b.Family && ReferenceEquals(a.Color, b.Color)
+        => a.Bold == b.Bold && a.Italic == b.Italic && a.Underline == b.Underline && a.LineThrough == b.LineThrough && a.Serif == b.Serif && a.Family == b.Family && ReferenceEquals(a.Color, b.Color)
            && Math.Abs(a.Size - b.Size) < 0.01 && Math.Abs(a.LetterSpacing - b.LetterSpacing) < 0.001 && Math.Abs(a.HScale - b.HScale) < 0.001;
 
     private static bool IsSansTypeface(string typeface)

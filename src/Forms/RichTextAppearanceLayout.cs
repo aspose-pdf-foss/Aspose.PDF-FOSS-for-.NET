@@ -33,6 +33,9 @@ public sealed partial class RichTextBoxField
             var r = Rectangle.FromPdfArray(rectArr, Reader);
             w = r.URX - r.LLX; h = r.URY - r.LLY;
         }
+        // A widget turned by /MK /R is laid out in the turned box; the /Matrix turns it back onto /Rect.
+        var rotation = AppearanceRotation();
+        if (rotation is 90 or 270) (w, h) = (h, w);
         var st = new RichEmitState { CurrentColor = ExtractDaColor(ResolveInheritedDa() ?? "", "0 0 0 rg") };
         st.Content.Append("/Tx BMC\nq\nBT\n").Append(st.CurrentColor).Append('\n');
         var avail = Math.Max(1, w - 2 * RichSideInset);
@@ -58,7 +61,7 @@ public sealed partial class RichTextBoxField
             }
         }
         st.Content.Append("ET\nQ\nEMC\n");
-        WriteMarkupAppearance(st, w, h);
+        WriteMarkupAppearance(st, w, h, rotation);
     }
 
     /// <summary>Cuts a hard line into the lines that fit the width: words go on the line while they fit, a word's
@@ -108,7 +111,7 @@ public sealed partial class RichTextBoxField
         }
     }
 
-    private void WriteMarkupAppearance(RichEmitState st, double w, double h)
+    private void WriteMarkupAppearance(RichEmitState st, double w, double h, int rotation)
     {
         var apStream = new PdfStream(new PdfDictionary(), Aspose.Pdf.Text.Cp1252.GetBytes(st.Content.ToString()));
         apStream.Dict.Set("Type", new PdfName("XObject"));
@@ -116,6 +119,7 @@ public sealed partial class RichTextBoxField
         var bbox = new PdfArray();
         bbox.Add(new PdfReal(0)); bbox.Add(new PdfReal(0)); bbox.Add(new PdfReal(w)); bbox.Add(new PdfReal(h));
         apStream.Dict.Set("BBox", bbox);
+        ApplyAppearanceRotation(apStream, rotation);
         var fonts = new PdfDictionary();
         foreach (var (res, font) in st.Fonts.Values) fonts.Set(res, font);
         var resources = new PdfDictionary();

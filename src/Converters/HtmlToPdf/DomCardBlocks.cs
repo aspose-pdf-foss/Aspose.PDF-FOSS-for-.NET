@@ -276,6 +276,11 @@ internal static partial class HtmlToPdfConverter
         // UA default: <p> carries a 1em top/bottom margin when none is declared.
         if (el.Tag == "p" && marginT == 0 && marginB == 0 && string.IsNullOrEmpty(DomDecl(el, "margin", css)))
             marginT = marginB = fontPx;
+        // (its own paddings are space round its line too - Chrome: an invoice footer's `padding: 50px 0 0 0` stands
+        //  its centred line 50px under the list above it)
+        var (padT, padB) = DomBoxTB(el, "padding", css);
+        marginT += Math.Max(0, padT);
+        marginB += Math.Max(0, padB);
         return new Block
         {
             Text = "",

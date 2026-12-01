@@ -97,9 +97,14 @@ public sealed partial class TableAbsorber
     private static void FlushPendingEdges(List<PendingLine> lines, List<PendingRect> rects,
         List<HEdge> hEdges, List<VEdge> vEdges, bool stroked, bool filled, TableLinesState tl)
     {
+        // A filled, unstroked closed polygon of cell size is a background (a shaded band drawn
+        // with m/l/h), as a filled rectangle of that size is: its sides are no rules.
+        var background = filled && !stroked ? FilledBackgroundSegments(lines) : null;
+
         // Process line segments
         foreach (var line in lines)
         {
+            if (background?.Contains(line) == true) continue;
             var dy = Math.Abs(line.Y2 - line.Y1);
             var dx = Math.Abs(line.X2 - line.X1);
             // A stroked segment that is no rule - slanting, or one short step of a traced
@@ -145,6 +150,30 @@ public sealed partial class TableAbsorber
                 vEdges.Add(new VEdge(x + w, y, y + h));  // right
             }
         }
+    }
+
+    /// <summary>The segments of the path's subpaths that span at least a cell each way. A subpath is a run of
+    /// segments each starting where the one before ended.</summary>
+    private static HashSet<PendingLine> FilledBackgroundSegments(List<PendingLine> lines)
+    {
+        var result = new HashSet<PendingLine>();
+        var start = 0;
+        for (var i = 1; i <= lines.Count; i++)
+        {
+            var joined = i < lines.Count
+                && Math.Abs(lines[i].X1 - lines[i - 1].X2) < 1e-6 && Math.Abs(lines[i].Y1 - lines[i - 1].Y2) < 1e-6;
+            if (joined) continue;
+            var run = lines.GetRange(start, i - start);
+            // A fill closes every subpath itself, with or without an h.
+            if (run.Count >= 2)
+            {
+                var w = run.Max(l => Math.Max(l.X1, l.X2)) - run.Min(l => Math.Min(l.X1, l.X2));
+                var h = run.Max(l => Math.Max(l.Y1, l.Y2)) - run.Min(l => Math.Min(l.Y1, l.Y2));
+                if (w >= MinCellW && h >= MinCellH) result.UnionWith(run);
+            }
+            start = i;
+        }
+        return result;
     }
 
     private static string Decode(byte[] bytes, Dictionary<int, string>? toUnicode, PdfDictionary? fontDict)

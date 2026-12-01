@@ -92,14 +92,19 @@ public sealed partial class TextBuilder
         {
             AppendTabbedLine(fw.builder, fragment, stops, fw.fontResName, fw.fontSize, fw.x, fw.y, fw.descentComp);
             fw.builder.RestoreState();
-            if (rewrite is not null) rewrite.ReplaceData(fw.builder.Build());
+            if (rewrite is not null)
+            {
+                rewrite.ReplaceData(fw.builder.Build());
+                // A materialised operator view would flush its stale copy back over the rewritten segment.
+                _page.ResetContentsCache();
+            }
             else if (ContentSink is { } sink) sink(fw.builder.Build());
             else
             {
+                // An added stream keeps its place after the operators held in Contents, written with it at save.
                 _page.AddContentStream(fw.builder.Build());
                 fragment.AttachedSegment = _page.LastContentStreamSegment();
             }
-            _page.ResetContentsCache();
             fragment.AttachedSignature = fragment.AttachedLayoutSignature();
             return false;
         }

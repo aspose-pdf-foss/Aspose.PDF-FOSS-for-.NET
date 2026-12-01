@@ -390,6 +390,7 @@ public partial class Table : BaseParagraph
     private static MarginInfo? ParagraphMargin(BaseParagraph p) => p switch
     {
         Aspose.Pdf.Text.TextFragment tf => tf.Margin,
+        HtmlFragment hf => hf.Margin,
         Table t => t.Margin,
         _ => p.Margin,
     };
@@ -677,7 +678,7 @@ public partial class Table : BaseParagraph
         // paints it too — five LightYellow grids fill their whole column block.
         // (a grid with rounded corners paints its background once per page instead,
         // see PaintRoundedGridBackground)
-        if ((XmlGeneratorModel || GeneratorDialect) && BackgroundColor is not null && CornerRadii is null)
+        if ((XmlGeneratorModel || GeneratorDialect || HtmlTableFill) && BackgroundColor is not null && CornerRadii is null)
         {
             double bgX = tableX, bgW = GridBoxWidth(colWidths);
             if (XmlBandBleedWidth > 0) { bgX = 0; bgW = XmlBandBleedWidth; }

@@ -162,7 +162,7 @@ internal static partial class HtmlToPdfConverter
     /// file-name lookup, which the pdf-to-html exporter's run segmentation is calibrated on.</summary>
     private static (byte[]? ttf, Text.GlyphOutlineParser? parser, double upm, (double asc, double sum)? win) InstalledFace(string name)
     {
-        if (_installedFaceCache.TryGetValue(name, out var cached)) return cached;
+        if (Text.FontRepository.FaceCache(_installedFaceCache, name).TryGetValue(name, out var cached)) return cached;
         var pf = PosFace(name);
         var ttf = pf.ttf ?? Text.FontRepository.FindFontData(name)?.TtfData;
         var parser = pf.parser;
@@ -185,7 +185,7 @@ internal static partial class HtmlToPdfConverter
         }
         catch { ttf = null; parser = null; win = null; }
         var entry = (ttf, parser, upm, win);
-        _installedFaceCache[name] = entry;
+        Text.FontRepository.FaceCache(_installedFaceCache, name)[name] = entry;
         return entry;
     }
 
@@ -366,5 +366,13 @@ internal static partial class HtmlToPdfConverter
         }
         cv.flow.y = cv.pageHeight - yTop;
         cv.flow.lastWasHardBreak = false;
+        // The cursor rests on the pre's box bottom, as after a table: in a flow whose text seats its first
+        // baseline on the cursor the next text owes the same line-box drop, or its glyphs stand in the
+        // pre's last line.
+        if (!cv.uaFlow && !cv.profile.metricFlow)
+        {
+            cv.flow.pendingTableDrop = true;
+            cv.flow.pendingTableDropFieldGrid = false;
+        }
     }
 }

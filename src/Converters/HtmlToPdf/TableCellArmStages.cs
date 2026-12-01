@@ -424,6 +424,21 @@ internal static partial class HtmlToPdfConverter
         // rides on the measured content, and on a fixed-width inner div.
     }
 
+    /// <summary>A cell class's flat rule: `.cn` from the converter's sheet, else the document's; on a
+    /// sheet-typography grid the tag-qualified rule (`td.cn`) stands over it, its selector the more specific.</summary>
+    private static Dictionary<string, string>? CellClassDecls(CellOpenState co, string cn)
+    {
+        Dictionary<string, string>? flat = null;
+        if (!co.css.TryGetValue("." + cn, out flat)) co.docCss?.TryGetValue("." + cn, out flat);
+        if (!co.ps.sheetTypographyGrid) return flat;
+        Dictionary<string, string>? tagged = null;
+        if (!co.css.TryGetValue(co.tag + "." + cn, out tagged)) co.docCss?.TryGetValue(co.tag + "." + cn, out tagged);
+        if (tagged is null || flat is null) return tagged ?? flat;
+        var merged = new Dictionary<string, string>(flat, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in tagged) merged[kv.Key] = kv.Value;
+        return merged;
+    }
+
     /// <summary>Bold and class point size from the cell's class rules.</summary>
     private static void ReadCellClassStyle(CellOpenState co)
     {
@@ -434,8 +449,15 @@ internal static partial class HtmlToPdfConverter
             && co.tok.Attributes.TryGetValue("class", out var szCls))
             foreach (var cn in szCls.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             {
-                Dictionary<string, string>? szRule = null;
-                if (!co.css.TryGetValue("." + cn, out szRule)) co.docCss?.TryGetValue("." + cn, out szRule);
+                var szRule = CellClassDecls(co, cn);
+                // (a sheet-typography grid's cell draws in the face its class names, the page's own included)
+                if (co.ps.sheetTypographyGrid && co.ps.cellClassFamily is null && szRule is not null
+                    && szRule.TryGetValue("font-family", out var clsFamDecl)
+                    && FirstFontFamily(clsFamDecl) is { Length: > 0 } clsFace && WinMetricsFor(clsFace) is not null)
+                {
+                    co.ps.cellClassFamily = clsFace;
+                    co.table.HonorCellTtfFaces = true;
+                }
                 // A class `font:` SHORTHAND states the cell's size and face in one declaration
                 // (`.c0 { font: 8pt "Courier New" }`); the longhand probe below never sees it.
                 if (szRule is not null && !szRule.ContainsKey("font-size")
@@ -472,8 +494,7 @@ internal static partial class HtmlToPdfConverter
                 co.ps.cellBold = true;
             if (!co.ps.cellBold && co.tok.Attributes.TryGetValue("class", out var bCls))
                 foreach (var cn in bCls.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                    if ((co.css.TryGetValue("." + cn, out var bRule)
-                            || (co.docCss?.TryGetValue("." + cn, out bRule) ?? false))
+                    if (CellClassDecls(co, cn) is { } bRule
                         && bRule.TryGetValue("font-weight", out var fw)
                         && SafeRegex.IsMatch(fw, @"bold|[6-9]00", RegexOptions.IgnoreCase))
                     { co.ps.cellBold = true; break; }
@@ -827,8 +848,21 @@ internal static partial class HtmlToPdfConverter
             if (ci.liftNestedTables && ci.ciw > 0 && ci.maxFrac <= 0 && !InPositionedInline(ci.ps))
                 ci.ps.cellImgWidthPt = Math.Max(ci.ps.cellImgWidthPt, ci.ciw * PxToPtW);
             if (IsSvgBytes(cellImgBytes)) cellImg.FileType = ImageFileType.Svg;
+            var percentWidthAttr = ci.tok.Attributes is { } sizedBy && sizedBy.TryGetValue("width", out var widthAttr) && widthAttr.Contains('%');
             if (ci.ciw > 0) cellImg.FixWidth = ci.ciw * PxToPt;
+            // (a width attribute in percent, alone, is no length: the picture stands at its own size, no wider
+            //  than that share of its cell's text box and its height by its aspect - probed: a 2655 x 3229 px
+            //  chart declared width="100%" in a 243.75 pt box draws 243.8 x 296.4, a 560 px banner in a wider
+            //  column its own 420 x 150)
+            if (percentWidthAttr && ci.cih <= 0 && ci.ciw > 0 && ci.ciwFrac <= 0 && cellImg.BoxMaxWidthFraction <= 0)
+                cellImg.BoxMaxWidthFraction = ci.ciw / WholeWidthPercent;
             if (ci.cih > 0) cellImg.FixHeight = ci.cih * PxToPt;
+            // (a picture that declares its width alone, as a length, keeps its aspect - probed: a 2400 px
+            //  wide photo declared 600 wide draws 450 x 253 pt, not its 1701 pt of intrinsic height; a
+            //  percent attribute is no length and keeps the layout it had)
+            else if (ci.ciw > 0 && ci.ciwFrac <= 0 && !percentWidthAttr
+                && TryReadImagePixelSize(cellImgBytes) is (var natW, var natH) && natW > 0 && natH > 0)
+                cellImg.FixHeight = ci.ciw * PxToPt * natH / natW;
             // A percent width resolves against the cell's text box once the columns are solved, no wider than a
             // max-width length; the picture's own width, so held, is the most its column need grow for it.
             if (ci.ciwFrac > 0)
@@ -852,8 +886,8 @@ internal static partial class HtmlToPdfConverter
             if (ci.ps.lines.Count > 0)
             {
                 (ci.ps.pendingCellImgs ??= new List<Image>()).Add(cellImg);
-                // Word mail keeps the picture where the markup put it, between the lines around it.
-                if (ci.wordMailCells) (ci.ps.pendingCellImgAt ??= new List<int>()).Add(ci.ps.lines.Count);
+                // Word mail and a boxed cell keep the picture where the markup put it, between the lines around it.
+                if (ci.wordMailCells || ci.ps.uaCellBoxes) (ci.ps.pendingCellImgAt ??= new List<int>()).Add(ci.ps.lines.Count);
             }
             else ci.ps.cell!.Paragraphs.Add(cellImg);
     }
@@ -903,8 +937,11 @@ internal static partial class HtmlToPdfConverter
         // pixel size: a browser lays an unsized image out at its
         // intrinsic dimensions. Without this the cell reserves nothing,
         // so the column collapses and the sheet is sized as though the
-        // picture were not there.
-        if (ci.ciwFrac <= 0 && (ci.ciw <= 0 && ci.cih <= 0 || ci.ps.resetSheetGrid) && (ci.ciw <= 0 || ci.cih <= 0) && ci.cellImgBytes is { Length: > 0 }
+        // picture were not there. In a band table (a header or footer fragment's) one declared side
+        // scales the other by the picture's aspect too (probed: a 550x179 logo with width=200 in a
+        // header cell draws 150 x 48.8, not a 1.5 x 179 sliver at the file's pixel height); the capped
+        // and over-declared grids keep the file's own side.
+        if (ci.ciwFrac <= 0 && (ci.ciw <= 0 && ci.cih <= 0 || ci.ps.resetSheetGrid || ci.authoredCellChrome) && (ci.ciw <= 0 || ci.cih <= 0) && ci.cellImgBytes is { Length: > 0 }
             && TryReadImagePixelSize(ci.cellImgBytes) is (var intrinsicW, var intrinsicH) && intrinsicW > 0 && intrinsicH > 0)
         {
             // …and one declared side scales the other by the picture's own aspect (a
@@ -922,7 +959,7 @@ internal static partial class HtmlToPdfConverter
         foreach (var bgSrc in new[] { co.css, co.docCss })
         {
             if (bgSrc is null) continue;
-            if ((co.docElementGrid && bgSrc.TryGetValue(co.tag + "." + cn, out co.bgRule))
+            if (((co.docElementGrid || co.ps.sheetTypographyGrid) && bgSrc.TryGetValue(co.tag + "." + cn, out co.bgRule))
                 || bgSrc.TryGetValue("." + cn, out co.bgRule)) break;
             co.bgRule = null;
         }

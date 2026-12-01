@@ -103,9 +103,10 @@ internal static class PsType3Font
     /// <summary>One char proc: the glyph metrics, then the outline, filled. The
     /// outline is stored y-down to match the font matrix's negative vertical term.</summary>
     private static PdfStream BuildCharProc(PsFontProgram program,
-        string name, double width)
+        string name, double width) => BuildCharProc(program, program.OutlineFor(name), width);
+
+    private static PdfStream BuildCharProc(PsFontProgram program, GlyphOutline? outline, double width)
     {
-        var outline = program.OutlineFor(name);
         var content = new StringBuilder();
         AppendMetrics(content, program, outline, width);
         if (outline != null)

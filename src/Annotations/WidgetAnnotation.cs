@@ -190,17 +190,21 @@ public partial class WidgetAnnotation : Annotation
                 && double.TryParse(p[i - 2], System.Globalization.NumberStyles.Float, ci, out var g)
                 && double.TryParse(p[i - 1], System.Globalization.NumberStyles.Float, ci, out var b))
             {
-                color = System.Drawing.Color.FromArgb((int)(r * 255), (int)(g * 255), (int)(b * 255));
+                color = System.Drawing.Color.FromArgb(ColorByte(r), ColorByte(g), ColorByte(b));
             }
             else if (p[i] == "g" && i >= 1
                 && double.TryParse(p[i - 1], System.Globalization.NumberStyles.Float, ci, out var gray))
             {
-                int v = (int)(gray * 255);
+                int v = ColorByte(gray);
                 color = System.Drawing.Color.FromArgb(v, v, v);
             }
         }
         return new DefaultAppearance(font, size, color);
     }
+
+    // A /DA component rounds to the nearest byte: truncation read 0.349 as 88, and every
+    // rewrite of the /DA from the colour lost another step.
+    private static int ColorByte(double v) => Math.Max(0, Math.Min(255, (int)Math.Round(v * 255)));
 
     /// <summary>Whether the widget's value should be exported on form
     /// submit. Maps to /Ff bit 3 cleared / set.</summary>

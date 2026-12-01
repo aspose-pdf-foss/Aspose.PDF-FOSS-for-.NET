@@ -18,6 +18,10 @@ private sealed class BootstrapBlocksState
     public bool cellTh;
     public BsButton? btn;
     public int linkDepth;
+    /// <summary>The body carries words this screen would lose.</summary>
+    public bool unmodelledText;
+    /// <summary>The elements open around the token being read, outermost first.</summary>
+    public List<string> openTags = new();
     public string bodyHtml = default!;
     public BootstrapScreenState bs = default!;
     public IReadOnlyDictionary<string, Dictionary<string, string>> css = default!;

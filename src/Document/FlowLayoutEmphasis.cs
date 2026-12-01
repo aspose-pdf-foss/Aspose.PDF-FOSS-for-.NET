@@ -287,7 +287,7 @@ public sealed partial class Document
             var st = seg.TextState ?? tf.TextState;
             var fs = st.FontSizeTouched && st.FontSize > 0 ? (double)st.FontSize : fragFs;
             var face = Text.TextBuilder.MapToStandard14Public(st);
-            var text = (seg.Text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+            var text = WithoutControlCharacters(seg.Text).Replace("\r\n", "\n").Replace('\r', '\n');
             if (text.Length == 0) return;
 
             var pieces = text.Split(new[] { Text.TextBuilder.TabMarker }, StringSplitOptions.None);
@@ -338,12 +338,14 @@ public sealed partial class Document
         /// width (a bold run advances by its bold width). Returns false — caller
         /// falls back to the legacy writer — for shapes this single-line writer
         /// doesn't model: explicit newlines, text wider than the band (needs
-        /// wrapping), embedded fonts, decorations, hyperlinks, or an overflow
-        /// buffer in flight (continuation pages only materialise Helvetica).</summary>
+        /// wrapping), embedded fonts, decorations or hyperlinks. A sub- or superscript
+        /// segment draws smaller and off the baseline (the builder's metrics); the line
+        /// keeps the height of its base sizes. On a continuation page the line is
+        /// written where the flow stands, like any other content: the page takes its
+        /// owner's font names.</summary>
         public bool TryWriteStyledSegmentsLine(Text.TextFragment tf)
         {
-            if (_overflowBuffer is not null) return false;
-            var runs = new List<(string text, string baseFont, double fs, Color? color)>();
+            var runs = new List<(string text, string baseFont, double fs, Color? color, double rise, double box)>();
             foreach (var seg in tf.Segments)
             {
                 var text = seg.Text ?? string.Empty;
@@ -358,8 +360,9 @@ public sealed partial class Document
                 else if (tf.TextState.FontSize > 0) fs = tf.TextState.FontSize;
                 else fs = (double)st.FontSize;
                 if (fs <= 0) fs = 12;
-                runs.Add((text, Text.TextBuilder.MapToStandard14Public(st), fs,
-                    st.ForegroundColor ?? tf.TextState.ForegroundColor));
+                var script = st.Superscript || st.Subscript ? st : tf.TextState;
+                runs.Add((text, Text.TextBuilder.MapToStandard14Public(st), Text.TextBuilder.ScriptSize(script, fs),
+                    st.ForegroundColor ?? tf.TextState.ForegroundColor, Text.TextBuilder.ScriptRise(script, fs), fs));
             }
             if (runs.Count == 0) return true; // nothing visible — consume as an empty write
 
@@ -367,7 +370,7 @@ public sealed partial class Document
             foreach (var r in runs)
             {
                 totalWidth += MeasureLineWidth(r.text, r.baseFont, r.fs);
-                if (r.fs > maxFs) maxFs = r.fs;
+                if (r.box > maxFs) maxFs = r.box;
             }
             if (totalWidth > CurWidth + 0.5) return false; // would wrap — legacy writer
 
@@ -390,7 +393,7 @@ public sealed partial class Document
                 b.BeginText().SetFont(res, r.fs);
                 if (r.color is { } c) b.SetFillColor(c.R / 255.0, c.G / 255.0, c.B / 255.0);
                 else b.SetFillColor(0, 0, 0);
-                b.MoveTextPosition(x, baseline).ShowText(r.text).EndText();
+                b.MoveTextPosition(x, baseline + r.rise).ShowText(r.text).EndText();
                 x += MeasureLineWidth(r.text, r.baseFont, r.fs);
             }
             b.RestoreState();

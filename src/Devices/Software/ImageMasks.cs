@@ -249,9 +249,9 @@ public sealed partial class SoftwarePageRenderer
         int px, int py, int pw, int ph, GraphicsState state, bool invertDecode = false,
         bool flipY = false, bool flipX = false)
     {
-        var r = (byte)(state.FillR * 255);
-        var g = (byte)(state.FillG * 255);
-        var b = (byte)(state.FillB * 255);
+        var r = ColorByte.Of(state.FillR);
+        var g = ColorByte.Of(state.FillG);
+        var b = ColorByte.Of(state.FillB);
         var rowBytes = (imgW + 7) / 8;
 
         // PDF 32000 §8.9.5.4 + §8.9.5.1: default /Decode [0 1] means bit=0 paints

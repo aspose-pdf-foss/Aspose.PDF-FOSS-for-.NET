@@ -67,6 +67,7 @@ internal static partial class HtmlToPdfConverter
         {
             s.BgImageSrc = image;
             s.BgImageSize = decls.TryGetValue("background-size", out var bsz) ? bsz.Trim() : "";
+            s.BgImageRepeat = BackgroundRepeatOf(decls);
         }
         s.BackgroundColor = fill;
         s.BgBoxWidthPt = boxWPt;
@@ -84,6 +85,17 @@ internal static partial class HtmlToPdfConverter
             return null;
         var m = SafeRegex.Match(DecodeEntities(bg), @"url\(\s*[""']?([^""')]+?)[""']?\s*\)", RegexOptions.IgnoreCase);
         return m.Success ? m.Groups[1].Value.Trim() : null;
+    }
+
+    /// <summary>The repeat a rule states for its background image - its `background-repeat`, else the keyword
+    /// its `background` shorthand carries; empty where it states none (the image repeats both ways).</summary>
+    private static string BackgroundRepeatOf(Dictionary<string, string> decls)
+    {
+        if (decls.TryGetValue("background-repeat", out var repeat)) return repeat.Trim().ToLowerInvariant();
+        if (!decls.TryGetValue("background", out var shorthand)) return "";
+        foreach (var keyword in new[] { "no-repeat", "repeat-x", "repeat-y" })
+            if (shorthand.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return keyword;
+        return "";
     }
 
     /// <summary>A percentage width recorded for PAINTING only - the background box a container
@@ -181,12 +193,14 @@ internal static partial class HtmlToPdfConverter
         // Font props + box decoration (background/border) are layout-NEUTRAL —
         // they change only the drawn ink, not the wrap metric or pagination — so
         // they're safe to apply from a stylesheet. Size/margin/height stay excluded.
+        // (a block whose box the sheet-typography flow already drew from its sheet rule - its top and bottom
+        // rules, the descendant rules among them - keeps that box: a second reading of the borders would undo it)
         if (kv.Key is "font-family" or "font-weight" or "font-style" or "color"
-            or "background-color" or "background"
-            or "border" or "border-color" or "border-width"
-            or "border-top" or "border-bottom" or "border-left" or "border-right"
-            // float only RECORDS a flag; the flows that ignore floats are unaffected.
-            or "float")
+                or "background-color" or "background"
+                // float only RECORDS a flag; the flows that ignore floats are unaffected.
+                or "float"
+            || (!cq.s.SheetBox && kv.Key is "border" or "border-color" or "border-width"
+                or "border-top" or "border-bottom" or "border-left" or "border-right"))
             ApplyDeclaration(kv.Key, kv.Value, cq.s);
         // A class rule's WIDTH stays excluded from the list above on purpose: applying it would
         // move the wrap metric and pagination. A PERCENTAGE width is still recorded, on a field

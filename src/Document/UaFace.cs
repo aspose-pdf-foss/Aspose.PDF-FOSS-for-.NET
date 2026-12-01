@@ -51,9 +51,12 @@ internal sealed class UaFace
 
     /// <summary>The face behind a resolved font object (a page default, a fragment text
     /// state); null when it carries no TrueType data the flow can measure.</summary>
-    public static UaFace? FromFont(Text.Font? font, string resName)
+    public static UaFace? FromFont(Text.Font? font, string resName) =>
+        font?.SourceFontData?.TtfData is { Length: > 0 } ttf ? FromProgram(ttf, font.FontName, resName) : null;
+
+    /// <summary>The face of a TrueType program under a name; null when the flow cannot measure it.</summary>
+    public static UaFace? FromProgram(byte[] ttf, string name, string resName)
     {
-        if (font?.SourceFontData?.TtfData is not { Length: > 0 } ttf) return null;
         try
         {
             var tp = new Text.TrueTypeParser(ttf);
@@ -63,7 +66,7 @@ internal sealed class UaFace
             if (gp.CMap.Count == 0) return null;
             return new UaFace
             {
-                Ttf = ttf, Name = font.FontName, Gp = gp,
+                Ttf = ttf, Name = name, Gp = gp,
                 Upm = tp.UnitsPerEm, WinAsc = tp.UsWinAscent, WinDesc = tp.UsWinDescent,
                 HheaSum = tp.Ascent + System.Math.Abs(tp.Descent) + tp.LineGap, XHeight = tp.SxHeight,
                 ResName = resName,

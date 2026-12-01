@@ -29,8 +29,9 @@ internal static partial class HtmlToPdfConverter
         // the columns rule and the class that carries it
         var nCols = 0;
         string? colClass = null;
+        // (`columns: N` or `column-count: N` - the shorthand and the longhand name the same count)
         foreach (var (sel, decls) in css)
-            if (sel.StartsWith('.') && decls.TryGetValue("columns", out var cv)
+            if (sel.StartsWith('.') && (decls.TryGetValue("columns", out var cv) || decls.TryGetValue("column-count", out cv))
                 && int.TryParse(cv.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n) && n is > 1 and <= 12)
             { nCols = n; colClass = sel[1..]; break; }
         if (nCols == 0 || colClass is null) return null;
@@ -38,8 +39,8 @@ internal static partial class HtmlToPdfConverter
             @"class\s*=\s*[""']" + Regex.Escape(colClass) + @"[""'][^>]*>(?<body>[\s\S]*)</div>",
             RegexOptions.IgnoreCase);
         if (!contM.Success) return null;
-        // the dialect models plain paragraph flow only
-        if (SafeRegex.IsMatch(contM.Groups["body"].Value, @"<(table|img|ul|ol|h\d)\b", RegexOptions.IgnoreCase))
+        // the dialect models plain paragraph flow only (a heading is a bold paragraph of it)
+        if (SafeRegex.IsMatch(contM.Groups["body"].Value, @"<(table|img|ul|ol)\b", RegexOptions.IgnoreCase))
             return null;
         if (WinMetricsFor("Times New Roman") is not { } fm) return null;
 
@@ -52,22 +53,23 @@ internal static partial class HtmlToPdfConverter
         var paraMargin = ColParaMarginEm * fs;
         var gap = fs;                              // column-gap: normal = 1 em
 
-        var paras = new List<string[]>();
+        var paras = new List<(string[] Lines, bool Bold)>();
         var contentW = pageWidth - 2 * ColMarginX;
         var colW = (contentW - (nCols - 1) * gap) / nCols;
         foreach (Match pm in SafeRegex.Matches(contM.Groups["body"].Value,
-            @"<p\b[^>]*>(?<c>[\s\S]*?)</p>", RegexOptions.IgnoreCase))
+            @"<(?<t>p|h[1-6])\b[^>]*>(?<c>[\s\S]*?)</\k<t>\s*>", RegexOptions.IgnoreCase))
         {
             var text = SafeRegex.Replace(DecodeEntities(
                 SafeRegex.Replace(pm.Groups["c"].Value, @"<[^>]+>", " ")), @"\s+", " ").Trim();
+            var bold = !pm.Groups["t"].Value.Equals("p", StringComparison.OrdinalIgnoreCase);
             if (text.Length > 0)
-                paras.Add(MeasuredWordWrap(text, colW, "Times New Roman", fs));
+                paras.Add((MeasuredWordWrap(text, colW, bold ? "Times New Roman Bold" : "Times New Roman", fs), bold));
         }
         if (paras.Count == 0) return null;
 
         // the balance target: one Nth of the total flow height
         double total = 0;
-        foreach (var p in paras) total += paraMargin + p.Length * lineH;
+        foreach (var (p, _) in paras) total += paraMargin + p.Length * lineH;
         var target = total / nCols;
 
         var doc = new Document();
@@ -76,10 +78,10 @@ internal static partial class HtmlToPdfConverter
 
         var col = 0;
         var y = 0.0;
-        void EmitLine(string text)
+        void EmitLine(string text, bool bold)
         {
             var x = ColMarginX + col * (colW + gap);
-            EmitPositionedRun(page, "F5", fs, x,
+            EmitPositionedRun(page, bold ? "F6" : "F5", fs, x,
                 pageHeight - (ColMarginTop + y + drop), text);
             y += lineH;
         }
@@ -89,7 +91,7 @@ internal static partial class HtmlToPdfConverter
         }
         for (var pi = 0; pi < paras.Count; pi++)
         {
-            var lines = paras[pi];
+            var (lines, bold) = paras[pi];
             // the orphan rule: a paragraph needs its margin plus two lines to
             // open in this column; a LAST column takes anything
             if (col < nCols - 1
@@ -99,7 +101,7 @@ internal static partial class HtmlToPdfConverter
             foreach (var ln in lines)
             {
                 if (col < nCols - 1 && y + lineH > target + 0.1) NextColumn();
-                EmitLine(ln);
+                EmitLine(ln, bold);
             }
         }
         return doc;

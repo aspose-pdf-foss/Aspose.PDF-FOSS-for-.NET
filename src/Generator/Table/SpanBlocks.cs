@@ -447,6 +447,9 @@ public partial class Table
         public List<CellLine> Lines = new();
         public double LineHeight;
         public double TightLine;
+        /// <summary>The block's pictures, nested grids and graphs, each standing on blank lines that
+        /// reserve its height among the text lines (see <see cref="BookSpanBlockObject"/>).</summary>
+        public List<SpanObject>? Objects;
         // A block CUT by a page break: how many of its lines each page before
         // the last one took, in page order. Null while the block is never cut.
         public List<int>? Portions;
@@ -456,8 +459,24 @@ public partial class Table
         public int PortionsDrawn;
     }
 
-    /// <summary>Wrapped content lines for a row-spanning cell (text-only: TextFragment /
-    /// HtmlFragment). Mirrors the plain-text path of <see cref="BuildRowPlan"/>.</summary>
+    /// <summary>A non-text paragraph of a row-spanning cell - a picture, a nested grid or a
+    /// graph - with the box it takes and the first of the block's lines reserved for it.</summary>
+    private sealed class SpanObject
+    {
+        public int LineIndex;
+        public double Width;
+        public double Height;
+        public HorizontalAlignment Align;
+        /// <summary>How far below its line's top the box seats: inside the rule the block's box bills there.</summary>
+        public double RuleInset;
+        public byte[]? Picture;
+        public Table? Grid;
+        public Graph? Graph;
+    }
+
+    /// <summary>Wrapped content lines for a row-spanning cell (TextFragment / HtmlFragment text,
+    /// with pictures, nested grids and graphs on reserve lines). Mirrors the plain-text path of
+    /// <see cref="BuildRowPlan"/>.</summary>
     /// <summary>True when a rotation turns the text onto the cell's other axis — a
     /// quarter turn either way. Half turns and the unrotated case still advance along the
     /// cell's width, so they keep the ordinary wrap.</summary>

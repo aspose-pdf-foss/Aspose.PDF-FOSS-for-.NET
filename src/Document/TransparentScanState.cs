@@ -53,5 +53,8 @@ private sealed class TransparentScanState
     public int lastStringLen;
     // an inline image ends the scan with the page kept as-is
     public bool bailOut;
+    // The document's own flattening: every paint through transparency leaves the content - paths and
+    // pictures are dropped, text is shown in the invisible mode - and forms are scanned in every case.
+    public bool flatten;
 }
 }

@@ -14,7 +14,8 @@ namespace Aspose.Pdf;
 
 public sealed partial class Document
 {
-    private Document(byte[] data, string? password = null, bool byCertificate = false)
+    private Document(byte[] data, string? password = null, bool byCertificate = false, PdfSource? source = null,
+        bool sharesSource = false)
     {
         // Empty input is not a document: opening zero bytes surfaces a format error like
         // any other unreadable input (the public API contract — see
@@ -22,9 +23,35 @@ public sealed partial class Document
         // through the explicit no-argument / version constructors, never inferred from
         // empty bytes (which otherwise masks an unmaterialised or truncated source).
         _data = data;
-        _reader = password is not null
-            ? PdfReader.FromBytes(data, password)
-            : PdfReader.FromBytes(data);
+        if (source is not null)
+        {
+            // A large file: read where it lies, each object when it is first asked for.
+            _dataInFile = true;
+            _fileHead = source.ReadBytes(0, HeaderReach);
+            _reader = PdfReader.FromSource(source, new PdfReaderOptions(), password, closesSource: !sharesSource);
+        }
+        else
+        {
+            _reader = password is not null
+                ? PdfReader.FromBytes(data, password)
+                : PdfReader.FromBytes(data);
+        }
+        try
+        {
+            OpenRead(password, byCertificate);
+        }
+        catch (Exception) when (source is not null)
+        {
+            // A file that does not open is not left open.
+            _reader.ReleaseBuffers();
+            throw;
+        }
+    }
+
+    /// <summary>What every opened document goes through once its reader stands: the password and
+    /// security-handler checks, the catalog, and the reader's way back to the document.</summary>
+    private void OpenRead(string? password, bool byCertificate)
+    {
         // Eagerly verify decryption so encrypted PDFs fail fast rather than
         // silently producing garbled content. When a password was supplied,
         // FromBytes already called InitDecryptor(password).
@@ -61,7 +88,40 @@ public sealed partial class Document
     /// <summary>
     /// Open a PDF document from a file path.
     /// </summary>
-    public Document(string filename) : this(File.ReadAllBytes(filename)) { FileName = filename; }
+    /// <remarks>
+    /// A file of 64 MB or more is not loaded into memory: it stays open, shared for reading, until
+    /// the document is disposed, and its objects are read from it as they are used. A save onto
+    /// the same path replaces the file.
+    /// </remarks>
+    public Document(string filename) : this(LoadOrLeaveInFile(filename, out var source), source: source) { FileName = filename; }
+
+    /// <summary>Opens a file read where it lies whatever its size - the way a large file opens.</summary>
+    internal static Document OpenInPlace(string path, string? password = null)
+        => new([], password, source: PdfSource.OpenFile(path)) { FileName = path };
+
+    /// <summary>A second document over a file another document reads where it lies: the file as
+    /// saved, without that document's unsaved changes. Disposing it leaves the file open.</summary>
+    internal static Document OpenSharing(PdfSource source, string? password)
+        => new([], password, source: source, sharesSource: true);
+
+    /// <summary>The bytes of a file small enough to load; none, and a source over the file, for a large one.</summary>
+    private static byte[] LoadOrLeaveInFile(string filename, out PdfSource? source)
+    {
+        source = null;
+        var info = new FileInfo(filename);
+        if (!info.Exists || !PdfSource.IsLarge(info.Length)) return File.ReadAllBytes(filename);
+        source = PdfSource.OpenFile(filename);
+        return [];
+    }
+
+    /// <summary>The bytes of a stream small enough to load; none, and a source over the stream, for a large seekable one.</summary>
+    private static byte[] LoadOrLeaveInStream(Stream input, out PdfSource? source)
+    {
+        source = null;
+        if (!input.CanSeek || !PdfSource.IsLarge(input.Length)) return ReadStreamToBytes(input);
+        source = PdfSource.OverStream(input);
+        return [];
+    }
 
     /// <summary>
     /// Create an empty document targeting the given PDF specification version.
@@ -90,7 +150,7 @@ public sealed partial class Document
     /// <summary>
     /// Open an encrypted PDF document from a file path with a password.
     /// </summary>
-    public Document(string filename, string password) : this(File.ReadAllBytes(filename), password) { FileName = filename; }
+    public Document(string filename, string password) : this(LoadOrLeaveInFile(filename, out var source), password, source: source) { FileName = filename; }
 
     /// <summary>Open a Public-Key security-handler encrypted document from
     /// a file path using the supplied certificate-encryption options. The
@@ -213,7 +273,12 @@ public sealed partial class Document
     /// <summary>
     /// Open a PDF document from a stream (constructor, matches public API).
     /// </summary>
-    public Document(Stream input) : this(ReadStreamToBytes(input))
+    /// <remarks>
+    /// A seekable stream of 64 MB or more is not copied into memory: the document reads its
+    /// objects from the stream as they are used, so the stream must stay open while the document
+    /// is in use.
+    /// </remarks>
+    public Document(Stream input) : this(LoadOrLeaveInStream(input, out var source), source: source)
     {
         var stream = input;
         // Retain any writable+seekable stream as the incremental-save source so the
@@ -246,8 +311,8 @@ public sealed partial class Document
     /// </summary>
     public static Document Open(string path)
     {
-        var data = File.ReadAllBytes(path);
-        return new Document(data) { FileName = path };
+        var data = LoadOrLeaveInFile(path, out var source);
+        return new Document(data, source: source) { FileName = path };
     }
 
     /// <summary>
@@ -255,8 +320,8 @@ public sealed partial class Document
     /// </summary>
     public static Document Open(string path, string password)
     {
-        var data = File.ReadAllBytes(path);
-        return new Document(data, password) { FileName = path };
+        var data = LoadOrLeaveInFile(path, out var source);
+        return new Document(data, password, source: source) { FileName = path };
     }
 
     /// <summary>

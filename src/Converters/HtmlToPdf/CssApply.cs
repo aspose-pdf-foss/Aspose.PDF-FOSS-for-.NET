@@ -379,7 +379,10 @@ internal static partial class HtmlToPdfConverter
         else if (prop == "font-style")
         {
             if (val is "italic" or "oblique")
+            {
+                if (s.FontRes == "F2") s.EmItalic = true;
                 s.FontRes = s.FontRes == "F2" ? "F2" : "F3";
+            }
         }
         else if (prop == "text-align") ApplyTextAlignDecl(val, s);
         else if (prop == "text-indent") ApplyTextIndentDecl(val, s);
@@ -435,6 +438,8 @@ internal static partial class HtmlToPdfConverter
         if (value.IndexOf('&') >= 0)
             value = value.Replace("&quot;", "\"").Replace("&#34;", "\"")
                          .Replace("&apos;", "'").Replace("&#39;", "'");
+        // (`!important` ranks the declaration; it names no family)
+        if (value.IndexOf('!') >= 0) value = StripImportant(value);
         // A fully-quoted value is ONE literal family name, commas included —
         // '"ARIAL,HELVETICA,SANS-SERIFF"' names a single (unknown) face and
         // must not split into a resolvable ARIAL.

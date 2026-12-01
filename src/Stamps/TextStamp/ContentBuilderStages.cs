@@ -151,11 +151,11 @@ public partial class TextStamp
             double pageXMin;
             if (HorizontalAlignment == HorizontalAlignment.Right) pageXMin = cb.mb.Width - RightMargin - crossExtent;
             else if (HorizontalAlignment == HorizontalAlignment.Center) pageXMin = (cb.mb.Width - crossExtent) / 2;
-            else pageXMin = XIndent > 0 ? XIndent : LeftMargin;
+            else pageXMin = XIndent != 0 ? XIndent : LeftMargin;
             double pageYMin;
             if (VerticalAlignment == VerticalAlignment.Top) pageYMin = cb.mb.Height - TopMargin - advExtent;
             else if (VerticalAlignment == VerticalAlignment.Center) pageYMin = (cb.mb.Height - advExtent) / 2;
-            else pageYMin = YIndent > 0 ? YIndent : BottomMargin;
+            else pageYMin = YIndent != 0 ? YIndent : BottomMargin;
             cb.originX = pageXMin + crossExtent;                          // rows map to X in [pageXMin, pageXMin+cross]
             cb.cmY = cb.rotQuarter == 90 ? pageYMin : pageYMin + advExtent;  // advance spans [pageYMin, pageYMin+adv]
         }
@@ -170,11 +170,11 @@ public partial class TextStamp
             double pageXMin;
             if (HorizontalAlignment == HorizontalAlignment.Right) pageXMin = cb.mb.Width - RightMargin - advExtent;
             else if (HorizontalAlignment == HorizontalAlignment.Center) pageXMin = (cb.mb.Width - advExtent) / 2;
-            else pageXMin = XIndent > 0 ? XIndent : LeftMargin;
+            else pageXMin = XIndent != 0 ? XIndent : LeftMargin;
             double pageYMin;
             if (VerticalAlignment == VerticalAlignment.Top) pageYMin = cb.mb.Height - TopMargin - crossExtent;
             else if (VerticalAlignment == VerticalAlignment.Center) pageYMin = (cb.mb.Height - crossExtent) / 2;
-            else pageYMin = YIndent > 0 ? YIndent : BottomMargin;
+            else pageYMin = YIndent != 0 ? YIndent : BottomMargin;
             cb.originX = pageXMin + advExtent;    // page X spans [pageXMin, pageXMin+adv]
             cb.cmY = pageYMin + crossExtent;      // page Y spans [pageYMin, pageYMin+cross]
         }
@@ -207,12 +207,55 @@ public partial class TextStamp
         }
         else if (Math.Abs(cb.rotateDeg) > 0.01)
         {
-            SetPlacement(cb.builder, cb.page, cb.cos * cb.scaleX, cb.sin * cb.scaleX, -cb.sin, cb.cos, cb.originX, cb.cmY);
+            var (e, f) = cb.rotQuarter is 90 or 180 or 270 ? (cb.originX, cb.cmY) : AlignRotatedFootprint(cb);
+            SetPlacement(cb.builder, cb.page, cb.cos * cb.scaleX, cb.sin * cb.scaleX, -cb.sin, cb.cos, e, f);
         }
         else
         {
             SetPlacement(cb.builder, cb.page, cb.scaleX, 0, 0, 1, cb.originX, cb.cmY);
         }
+    }
+
+    /// <summary>A stamp turned by an angle off the quarter turns is aligned by the box its turned text covers: centred,
+    /// that box's centre is the page's (a 45-degree watermark's ink centres on the page, not its first letter), and
+    /// against the right or top margin the box's edge meets it. The other alignments keep the placement of the
+    /// block's start.</summary>
+    private (double e, double f) AlignRotatedFootprint(StampContentState cb)
+    {
+        // The box the text covers: from the face's descent below the bottom row to its ascent above the top one -
+        // the system face's own line metrics where there is one (a 130 pt Times stamp reaches 0.89 em up), else the
+        // standard face's.
+        double ascentEm, descentEm;
+        if (ResolveMetricParser(cb.baseFontName) is { Ascent: > 0 } face)
+            (ascentEm, descentEm) = ((double)face.Ascent / face.UnitsPerEm, Math.Abs((double)face.Descent) / face.UnitsPerEm);
+        else
+        {
+            var ascF = Aspose.Pdf.Text.Standard14Fonts.GetAscent(cb.baseFontName);
+            var descF = Aspose.Pdf.Text.Standard14Fonts.GetDescent(cb.baseFontName);
+            (ascentEm, descentEm) = (ascF > 0 ? ascF / 1000.0 : 0.75, descF < 0 ? -descF / 1000.0 : 0.2);
+        }
+        var yTop = ascentEm * cb.fontSize;
+        var yBot = -cb.bottomAnchor - descentEm * cb.fontSize;
+        double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
+        foreach (var (lx, ly) in new[] { (0.0, yBot), (cb.scaledBlockWidth, yBot), (cb.scaledBlockWidth, yTop), (0.0, yTop) })
+        {
+            var rx = lx * cb.cos - ly * cb.sin;
+            var ry = lx * cb.sin + ly * cb.cos;
+            (minX, maxX, minY, maxY) = (Math.Min(minX, rx), Math.Max(maxX, rx), Math.Min(minY, ry), Math.Max(maxY, ry));
+        }
+        var e = HorizontalAlignment switch
+        {
+            HorizontalAlignment.Center => (cb.mb.Width - (maxX - minX)) / 2 - minX,
+            HorizontalAlignment.Right => cb.mb.Width - RightMargin - maxX,
+            _ => cb.originX,
+        };
+        var f = VerticalAlignment switch
+        {
+            VerticalAlignment.Center => (cb.mb.Height - (maxY - minY)) / 2 - minY,
+            VerticalAlignment.Top => cb.mb.Height - TopMargin - maxY,
+            _ => cb.cmY,
+        };
+        return (e, f);
     }
 
     /// <summary></summary>
@@ -310,6 +353,14 @@ public partial class TextStamp
         cb.replacement = ReplacementFontProgram;
         if (cb.replacement is { } rf && HasUnencodableGlyphs(Text, cb.encoded))
             return BuildCidStamp(cb.page, rf.ttf, rf.name, cb.fontSize, cb.color);
+
+        // Text beyond a single-byte encoding in a stamp whose own face was opened with its
+        // program and holds every glyph of it: drawn in that face, before any face of the
+        // host is looked for.
+        if (cb.replacement is null && HasUnencodableGlyphs(Text, cb.encoded) && IsUprightStamp()
+            && TextState?.Font is { SourceFontData.TtfData: { Length: > 0 } ownProgram } ownFace
+            && FontRepository.CoversText(ownProgram, Text))
+            return BuildCidStamp(cb.page, ownProgram, ownFace.FontName, cb.fontSize, cb.color);
 
         // CJK stamp text with no explicit replacement font: the configured Latin face
         // has no such glyphs (they collapsed to '?'), so embed a system CJK face as a

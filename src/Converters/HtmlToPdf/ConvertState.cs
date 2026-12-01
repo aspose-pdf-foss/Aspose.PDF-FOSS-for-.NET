@@ -42,7 +42,7 @@ private sealed class ConvertState
     // wraps on the face's REAL advances — the 0.52-em estimate over-measures
     // narrow-lettered runs and wraps a line that should stay whole.
     public string? bodyPinnedFace;
-    public Stack<(double XLeft, double TopY, double Width, double BorderPt, Page Page, double Gray, double PadSide, double SavedML, double SavedCW)> boxStack = null!;
+    public Stack<(double XLeft, double TopY, double Width, double BorderPt, Page Page, double Gray, Color? Ink, double PadSide, double SavedML, double SavedCW)> boxStack = null!;
     // Print-grid stacked column scopes: narrow the ambient content width for the
     // enclosed blocks (no y reset — columns stack, unlike float-band columns).
     public Stack<(double SavedML, double SavedCW)> colScopeStack = null!;
@@ -87,10 +87,16 @@ private sealed class ConvertState
     // frame's top under its own baseline. Table segments parse separately,
     // so they take the LIVE indent below.
     public Stack<(Page page, double topY, double gapX0, double gapX1)> fsStack = null!;
+    // The styled flow's open framed wrappers: where each opened, its frame, the margin and text width it took over, its
+    // outer width, its bottom padding and the outer height it stands at least.
+    public Stack<(Page Page, double Top, double Frame, Color? Colour, double MarginLeft, double ContentW, double OuterW, double PadBottom, double MinH)> styledFrames = new();
     // Container background boxes: BgSpan markers bracket each one; the fill is PREPENDED at
     // the close over [top, cursor] so the content it wraps draws on top of it.
     public Stack<(Page page, double topY, Color fill, double widthPt, double widthFrac,
-        double padTop, double padBottom, double padLeft)> bgSpanStack = null!;
+        double padTop, double padBottom, double padLeft, double leftX)> bgSpanStack = null!;
+    // Container frames of the styled flow: the page and cursor the box opened at (see Block.FrameSpan).
+    public readonly Stack<(Page page, double topY)> frameSpanStack = new();
+    public readonly Stack<(double left, double right)> frameEdges = new();
     // Open height floors: the flow cursor and page where a sized container
     // opened (see Block.HeightFloorStart).
     public Stack<(double Y, Page P)> heightFloorStack = null!;
@@ -194,6 +200,13 @@ private sealed class ConvertState
     public bool singlePage;
     public double singlePageRealH;
     public double scalePendingS;
+    // The styled flow's print fit: the scale its pages are drawn at onto the requested sheet (0: none; see
+    // ShrinkStyledSheetToPage).
+    public double shrinkS;
+    // The styled flow's body line-height factor, once read (see StyledBodyLineFactor).
+    public double? styledBodyLineFactor;
+    // The classes the sheet makes self-clearing (see SelfClearingClasses), once read.
+    public HashSet<string>? selfClearingClasses;
     public double scaleReqPageW;
     public double scaleReqPageH;
     // <body bgcolor=…> / body { background(-color) } tints the page canvas. White is
@@ -272,6 +285,9 @@ private sealed class ConvertState
     // The markup with its script and style bodies removed (lazily, for the class-presence test:
     // a script's `class="suggestions"` template is no element on the sheet).
     public string? htmlSansScripts;
+    // the classes (".name") and ids ("#name") the markup's elements carry, read once per document
+    public HashSet<string>? markupNames;
+    // The page's tables are bare grids (or there is none), decided once per document.
     public string? cssRealFamilyBy;
     // A caller who zeroes BOTH side margins on the default PageInfo authored an
     // edge-to-edge sheet: such a document keeps the UA flow WITH its tables (the
@@ -396,6 +412,13 @@ private sealed class ConvertState
     // The widest table's natural is the UA-serif percent-grid floor sum -
     // the sheet then follows the ink-widen model.
     public bool widestIsPctMin;
+    /// <summary>The markup with its sectioning elements as written, where the flow reads them as divs (null elsewhere).</summary>
+    public string? sectionedHtml;
+    /// <summary>The sheet's body rule names an installed face at a size of its own (not the UA 12 pt).</summary>
+    public bool bodyRuleOwnSize;
+    /// <summary>The page's centred wrapper box (see CentredWrapperBox), read once.</summary>
+    public bool centredWrapperRead;
+    public (string Selector, double WidthPt, double PadLeftPt, double PadRightPt)? centredWrapper;
     /// <summary>…and that floor is one row's demand (a spanning nowrap line): the sheet adds the
     /// grid's lead and trail chrome, not the gaps between the columns the line runs across.</summary>
     public bool widestIsRowDemand;
@@ -428,5 +451,10 @@ private sealed class ConvertState
     public List<byte[]> inlineSvgs = null!;
     /// <summary>The source markup, rewritten in place as the conversion pre-processes it.</summary>
     public string html = null!;
+    /// <summary>The document's html and body elements as the selector chains read them (null until first read).</summary>
+    public List<CssElem>? rootElems;
+    /// <summary>The absolute web address a relative link resolves against (the document's base href, else a
+    /// URL base path), or null when links stay as written.</summary>
+    public Uri? linkBase;
 }
 }

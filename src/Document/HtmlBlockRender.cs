@@ -67,9 +67,7 @@ public sealed partial class Document
         hb.flow.MinLinesPerPage = hb.savedMinLines;
         if (hb.bodyCss.BgColor is { } bodyBg) hb.flow.QueueBodyBackground(hb.bodyBgStartSlot, bodyBg);
         hb.flow.FlushBackgroundFills();
-        // Draw this chunk's <img> elements in-flow (per segment), so a
-        // logo lands at its position rather than after all content.
-        RenderHtmlImages(hb.chunk, hb.flow, hb.marginLeft, hb.marginRight, hb.inlineSvgs);
+        // (the chunk's pictures were placed among its blocks, each where its <img> stands)
         hl.htmlFragmentLinkEmitted = hb.htmlFragmentLinkEmitted;
     }
 

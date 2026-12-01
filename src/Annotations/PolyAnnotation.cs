@@ -74,6 +74,17 @@ public abstract partial class PolyAnnotation : MarkupAnnotation
         if (width != 1) b.SetLineWidth(width);
         var ic = InteriorColor;
         if (polygon && ic is not null) b.SetFillColor(ic);
+        var cloud = polygon ? CloudyBorderIntensity() : 0;
+        if (cloud > 0)
+        {
+            var corners = new List<(double X, double Y)>(verts.Length);
+            foreach (var v in verts) corners.Add((v.X, v.Y));
+            CloudyBorder.AppendPath(b, corners, cloud);
+            if (ic is not null) b.FillAndStroke(); else b.Stroke();
+            b.RestoreState();
+            SetNormalAppearance(b.Build(), r);
+            return;
+        }
         b.MoveTo(verts[0].X, verts[0].Y);
         for (int i = 1; i < verts.Length; i++) b.LineTo(verts[i].X, verts[i].Y);
         if (polygon)
@@ -92,6 +103,24 @@ public abstract partial class PolyAnnotation : MarkupAnnotation
     private protected override void OnColorChanged()
     {
         if (NormalAppearance is not null) UpdateAppearances();
+    }
+
+    /// <summary>The appearance a renderer draws for a path or figure annotation that carries
+    /// none of its own: a polygon or polyline through its vertices, a cloudy square or circle
+    /// with its scallops. Painted on a copy of the dictionary, so the document is left as it
+    /// is; null for any other annotation.</summary>
+    internal static PdfStream? RenderFallbackForm(PdfDictionary annot, PdfReader reader)
+    {
+        var subtype = annot.GetName("Subtype");
+        var path = subtype is "Polygon" or "PolyLine";
+        var cloudyFigure = subtype is "Square" or "Circle" && reader.ResolveDict(annot.Get("BE"))?.GetName("S") == "C";
+        if (!path && !cloudyFigure) return null;
+        var copy = new PdfDictionary();
+        foreach (var key in annot.Keys)
+            if (key != "AP") copy.Set(key, annot.Get(key)!);
+        var painted = Annotation.Create(copy, reader);
+        painted.UpdateAppearances();
+        return reader.ResolveDict(copy.Get("AP")) is { } ap ? reader.Resolve(ap.Get("N")) as PdfStream : null;
     }
 
     private protected static Rectangle BoundingRect(Point[] vertices)

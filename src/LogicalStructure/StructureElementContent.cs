@@ -247,8 +247,9 @@ public partial class StructureElement
             var (separator, dropHyphen) = Separator(before0, along, before, LineAhead(pieces, index, before.Length > 0 ? before : previous?.Text ?? string.Empty));
             if (dropHyphen)
             {
-                // The word goes on where the hyphen stood: the break is noted there.
-                var broken = run ?? result[^1];
+                // The word goes on where the hyphen stood: the break is noted there (in the text before a drawing or a
+                // picture standing between the lines - the last item is then not the one the hyphen ends).
+                var broken = run ?? result.FindLast(item => item.Kind == MarkedContentKind.Text)!;
                 broken.Text = broken.Text.Substring(0, broken.Text.Length - 1);
                 broken.NoteHyphenBreak(broken.Text.Length);
             }

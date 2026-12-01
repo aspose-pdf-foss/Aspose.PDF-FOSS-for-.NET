@@ -86,7 +86,7 @@ public partial class TextFragment
             seg.TextState.FontSize = (float)st.fs;
             seg.TextState.Font = st.font;
             seg.Owner = this;
-            seg.Position = new Position(p.x, seat);
+            seg.SetPositionModel(new Position(p.x, seat));
             seg.BaselinePosition = new Position(p.x, p.tmY);
             seg.Rectangle = new Rectangle(p.x, seat, p.x + W(st.font, st.fs, p.text), p.tmY + st.fs);
             seg.TextState.OwnerSegment = seg;
@@ -105,7 +105,7 @@ public partial class TextFragment
         frag.TextState.Font = f;
         frag.TextState.FontSize = (float)fs;
         if (fg is not null) frag.TextState.ForegroundColor = fg;
-        frag.Position = new Position(px, py);
+        frag.SetPositionModel(new Position(px, py));
         sc.tb.AppendText(frag);
     }
 }

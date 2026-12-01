@@ -82,6 +82,8 @@ public sealed partial class TableAbsorber
     {
         var ordered = fragments
             .Where(f => f.Rectangle is not null && !string.IsNullOrWhiteSpace(f.Text))
+            .SelectMany(SplitAtSpaceGaps)
+            .Where(f => !string.IsNullOrWhiteSpace(f.Text))
             .OrderByDescending(f => f.Rectangle!.LLY)
             .ThenBy(f => f.Rectangle!.LLX)
             .ToList();
@@ -119,6 +121,35 @@ public sealed partial class TableAbsorber
             lines.Add(line);
         }
         return lines;
+    }
+
+    /// <summary>A fragment cut where a run of its own spaces spans a cell gap: a report padded into columns with
+    /// spaces (or a row drawn as one kerned TJ, its gaps read as spaces) is one fragment per line, and its columns
+    /// are the stretches of text between those runs. A fragment with no such run comes back whole.</summary>
+    private static IEnumerable<TextFragment> SplitAtSpaceGaps(TextFragment f)
+    {
+        var text = f.Text ?? string.Empty;
+        if (f.Segments.Count != 1 || f.Segments[1].Characters is not { } chars || chars.Count != text.Length)
+            return [f];
+        var gap = BorderlessCellGapEm * (f.TextState.FontSize > 0 ? f.TextState.FontSize : 12);
+        var bounds = new List<double>();
+        for (var k = 0; k < text.Length;)
+        {
+            if (!char.IsWhiteSpace(text[k])) { k++; continue; }
+            var end = k;
+            while (end < text.Length && char.IsWhiteSpace(text[end])) end++;
+            // Only a run between text: leading and trailing spaces part nothing.
+            if (k > 0 && end < text.Length)
+            {
+                var from = chars[k + 1].Rectangle.LLX;
+                var to = chars[end + 1].Rectangle.LLX;
+                if (to - from > gap) bounds.Add((from + to) / 2);
+            }
+            k = end;
+        }
+        if (bounds.Count == 0) return [f];
+        var pieces = SplitAtColumns(f, bounds);
+        return pieces.Count > 1 ? pieces : [f];
     }
 
     /// <summary>At least half the line's cells overlap a known column.</summary>

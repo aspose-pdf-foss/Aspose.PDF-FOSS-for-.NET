@@ -125,8 +125,9 @@ public sealed partial class Document
             }
         }
 
-        // Handle page additions/deletions by rebuilding the Pages tree
-        if (_pages is not null && _pages.IsModified)
+        // Handle page additions/deletions by rebuilding the Pages tree - and a tree the caller asked
+        // to have balanced (PageNodesToBalancedTree), whose pages may all be where they were
+        if (_pages is not null && (_pages.IsModified || _balancedTreeNodeSize > 1))
         {
             // Rebuild /Pages with updated /Kids and /Count
             RebuildPagesTree(sv.writer);
@@ -302,7 +303,9 @@ public sealed partial class Document
             _reader.EnsurePlaintextStreams();
         }
 
-        sv.doLinearize = (_linearize || IsLinearized) && !OptimizeSize && sv.encryptor is null;
+        // A linearized file read where it lies is written plain unless linearization was asked for:
+        // the linearizer lays the whole output out in memory, which such a file is opened to avoid.
+        sv.doLinearize = (_linearize || (IsLinearized && !ReadsFileInPlace)) && !OptimizeSize && sv.encryptor is null;
         sv.writeTarget = sv.doLinearize ? new MemoryStream() : output;
         sv.writer = new PdfWriter(sv.writeTarget, sv.encryptor);
 
@@ -365,6 +368,7 @@ public sealed partial class Document
 
         // Fonts read from the document that IsEmbedded / IsSubset asked to carry a program get it now.
         EmbedRequestedFonts();
+        SubsetReplacementFonts();
 
         // EmbedStandardFonts opts the page fonts — including the Standard-14 faces a
         // viewer would otherwise substitute — into a real embedded program, resolving a
@@ -426,11 +430,16 @@ public sealed partial class Document
         LayOutContentForSave();
     }
 
+    /// <summary>The faces a converted page declared for itself (its @font-face programs): the layout a save does for
+    /// the converted content resolves their families as the conversion did. Null for any other document.</summary>
+    internal Text.FontRepository.DocumentFaces? OwnFaces { get; set; }
+
     /// <summary>What every save draws before it writes, a whole one or an update: form content
     /// edits, paragraphs, headers and footers, decorations and pending layers - on every page, or
     /// on the pages <paramref name="laysOut"/> picks.</summary>
     private void LayOutContentForSave(Func<Page, bool>? laysOut = null)
     {
+        using var ownFaces = OwnFaces?.Enter();
         FlushFormContentEdits();
 
         // Apply page-level paragraphs, headers, and footers before saving

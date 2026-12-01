@@ -123,6 +123,12 @@ internal static partial class HtmlToPdfConverter
         // stands on THIS page - probed on the Words letter: the address grid seats 15.4 under the
         // row top beside a block that paginates, half of what the page holds less the grid; a
         // shorter grid seats half its missing height lower)
+        // (a collapsed sheet grid's row rule states the band - `table tr { height: 20pt }` - and a cell that is not
+        // top- or bottom-aligned centres in what the band leaves inside its own paddings)
+        if (mr.stdSerif && mr.mps.sheetRowHeightBand)
+            vBand = Math.Max(vBand, mr.rowBoxH - 2 * mr.p - mr.mc.PadTopPt - mr.mc.PadBottomPt);
+        if (mr.stdSerif && CellCentresInItsHeight(mr.mc))
+            vBand = Math.Max(vBand, mr.mc.HeightAttrPt + mr.mc.PadTopPt + mr.mc.PadBottomPt);
         if (mr.stdSerif)
             vBand = Math.Min(vBand, Math.Max(mr.mc.ContentH, mr.cursor.y - mr.s - mr.marginBottom - 2 * mr.p));
         // (a row-spanning cell seats at the bottom of the band its rows make, not of its first row)
@@ -130,10 +136,9 @@ internal static partial class HtmlToPdfConverter
         // Words letter: the 112.5 pt row's bottom-aligned text stands on the band's last line)
         var bottomBand = mr.stdSerif ? Math.Max(mr.rowContentH, mr.rowBoxH - 2 * mr.p) : mr.rowContentH;
         if (mr.mc.VAlignBottom) mr.lineTop = mr.contentTop - (Math.Max(bottomBand, mr.mc.RowSpan > 1 ? mr.mc.SpanBandPt : 0) - mr.mc.ContentH);
-        // a rowspan cell hangs from its row top over the rows below
-        // (a UA row-spanning cell that ASKS for middle centres in the band its rows make; one
-        // that says nothing hangs from its row top - measured: the budget report's spanning cells)
-        else if (mr.mc.RowSpan > 1 && mr.stdSerif && mr.mc.SpanBandPt > 0 && mr.mc.VAlignMiddle)
+        // (a UA row-spanning cell centres in the band its rows make unless it asks for the top - a cell's
+        // vertical alignment is middle where nothing states it; outside the UA flow it hangs from its row top)
+        else if (mr.mc.RowSpan > 1 && mr.stdSerif && mr.mc.SpanBandPt > 0 && (mr.mc.VAlignMiddle || !mr.mc.VAlignTop))
             mr.lineTop = mr.contentTop - Math.Max(0, (mr.mc.SpanBandPt - mr.mc.ContentH) / 2);
         else if (mr.mc.VAlignTop || mr.mps.collapsedGrid || mr.mc.RowSpan > 1) mr.lineTop = mr.contentTop;
         else mr.lineTop = mr.contentTop - (vBand - mr.mc.ContentH) / 2;
@@ -204,13 +209,31 @@ internal static partial class HtmlToPdfConverter
         // The nested grid inherits the CELL's typography - its face and size - the way any
         // descendant does (the letter's nested grids draw their class face at their class size).
         var subIndex = -1;
+        // (grids floated left or right share a line of the cell while they fit - see SubTableFloat)
+        var floats = new SubTableFloatLine();
+        if (mr.stdSerif && mr.mc.GridClip is { } clipBox)
+        {
+            RenderClippedSubTables(mr, boxW, sub, clipBox);
+            mr.rowSubBottom = Math.Min(mr.rowSubBottom, sub.y - mr.mc.PadBottomPt);
+            return;
+        }
         foreach (var subTable in mr.mc.SubTables!)
         {
             subIndex++;
+            // (a UA host cell's own side paddings stand round the grid it holds, as they stand round its text)
+            var hostPadL = mr.stdSerif ? CellPadLeftExtra(mr.mc, mr.p) : 0;
+            var hostPadR = mr.stdSerif ? CellPadRightExtra(mr.mc, mr.p) : 0;
             var (subX, subW) = mr.stdSerif
-                ? CentredSubTableBox(subTable, mr.css, mr.colX + mr.p + fsIn, boxW - 2 * mr.p - 2 * fsIn)
+                ? CentredSubTableBox(subTable, mr.css, mr.colX + mr.p + fsIn + hostPadL, boxW - 2 * mr.p - 2 * fsIn - hostPadL - hostPadR)
                 : (mr.colX + mr.p + fsIn, boxW - 2 * mr.p - 2 * fsIn);
-            RenderMetricTable(mr.doc, sub, subTable, mr.css,
+            var at = sub;
+            if (mr.stdSerif && SubTableFloat(subTable, mr.loadOptions) is { } fl && fl.WidthPt <= subW + 1e-6)
+            {
+                (at, subX) = floats.Seat(sub, fl.Left, fl.WidthPt, subX, subW);
+                subW = fl.WidthPt;
+            }
+            else floats.Close(sub);
+            RenderMetricTable(mr.doc, at, subTable, mr.css,
                 subX, subW, mr.pageWidth, mr.pageHeight,
                 mr.marginTop, mr.marginBottom, GridTypoCell(mr.mc).Face ?? mr.face, CellFm(mr.fm, GridTypoCell(mr.mc)), mr.docFontDict,
                 mr.stdSerif, GridTypoCell(mr.mc).FontSize ?? mr.baseFontSize,
@@ -220,7 +243,9 @@ internal static partial class HtmlToPdfConverter
                 uaFormCells: mr.mps.uaFormCells, pageMargin: (mr.mps.pageMarginLeft, mr.mps.pageMarginTop),
                 continuationInsetPt: subInset, hostCellPadPt: mr.p,
                 hostBlockClasses: InheritedHostClasses(mr.mps.hostBlockClasses, mr.mc.SubTableHostClasses is { } shc && subIndex < shc.Count ? shc[subIndex] : null));
+            floats.Placed(at);
         }
+        floats.Close(sub);
         mr.cursor.page = sub.page;
         var frameBottom = sub.y - (mr.mc.HasFieldset ? MetricFieldsetBottomInsetPt(mr.cellFs) : 0);
         if (uaFrame)
@@ -228,11 +253,166 @@ internal static partial class HtmlToPdfConverter
         // a ROWSPAN cell's nested grid overlays the rows below —
         // it must not carry its own row's bottom with it
         if (mr.mc.RowSpan <= 1)
-            mr.rowSubBottom = Math.Min(mr.rowSubBottom,
-                // …and the fieldset box closes UNDER the grid it holds, the cell's own
-                // padding-bottom under that (measured: the letter's `padding-bottom: 17px`
-                // grid rows keep their 12.75 under the nested grid)
-                frameBottom - mr.mc.PadBottomPt - mr.mc.TrailingBreakLines * cellLine);
+        {
+            // …and the fieldset box closes UNDER the grid it holds, the cell's own
+            // padding-bottom under that (measured: the letter's `padding-bottom: 17px`
+            // grid rows keep their 12.75 under the nested grid)
+            var gridsBottom = frameBottom - mr.mc.PadBottomPt - mr.mc.TrailingBreakLines * cellLine;
+            // Grids that paginated end the cell on their last page: a bottom the cell's bands left on
+            // an earlier page stands above them, however small its y - the row went on past it.
+            mr.rowSubBottom = ReferenceEquals(sub.page, framePage0) ? Math.Min(mr.rowSubBottom, gridsBottom) : gridsBottom;
+        }
+    }
+
+    /// <summary>The nested grids of a cell inside their clip box: the box filled, the grids drawn from its top and cut
+    /// at its edges on the page it stands on (they never break the page), the controls under its foot left out, its
+    /// frame ruled over them and its scroll bar drawn where it scrolls; the flow resumes under the box.</summary>
+    private static void RenderClippedSubTables(MetricRowsState mr, double boxW, FlowPosition sub, ClipBox clip)
+    {
+        const double NoPageBreakMarginPt = -1e7;
+        var page = sub.page;
+        var x = mr.colX + mr.p + CellPadLeftExtra(mr.mc, mr.p);
+        var w = boxW - 2 * mr.p - CellPadLeftExtra(mr.mc, mr.p) - CellPadRightExtra(mr.mc, mr.p);
+        if (clip.WidthFrac > 0) w *= clip.WidthFrac;
+        var top = sub.y;
+        var innerTop = top - clip.BorderPt;
+        var innerW = w - 2 * clip.BorderPt;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        if (clip.Fill is { } fill) DrawBox(page, x, top - clip.HeightPt - 2 * clip.BorderPt, w, clip.HeightPt + 2 * clip.BorderPt, border: null, borderWidth: 0, fill: fill);
+        page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(inv,
+            $"q {x + clip.BorderPt:F2} {innerTop - clip.HeightPt:F2} {innerW:F2} {clip.HeightPt:F2} re W n\n")));
+        var inner = new FlowPosition { page = page, y = innerTop };
+        var outerFoot = _controlClipFoot;
+        _controlClipFoot = (page, innerTop - clip.HeightPt);
+        try
+        {
+            var subIndex = -1;
+            foreach (var subTable in mr.mc.SubTables!)
+            {
+                subIndex++;
+                RenderMetricTable(mr.doc, inner, subTable, mr.css,
+                    x + clip.BorderPt, innerW - (clip.Scrolls ? ClipScrollTrackPt : 0), mr.pageWidth, mr.pageHeight,
+                    mr.marginTop, NoPageBreakMarginPt, GridTypoCell(mr.mc).Face ?? mr.face, CellFm(mr.fm, GridTypoCell(mr.mc)), mr.docFontDict,
+                    mr.stdSerif, GridTypoCell(mr.mc).FontSize ?? mr.baseFontSize,
+                    wrapperStacks: true, symInsetPt: 0,
+                    paragraphCells: mr.paragraphCells, serifReportCells: mr.serifReportCells,
+                    loadOptions: mr.loadOptions, siblingCellRules: mr.siblingCellRules, uaBlockCells: mr.mps.uaBlockCells,
+                    uaFormCells: mr.mps.uaFormCells, pageMargin: (mr.mps.pageMarginLeft, mr.mps.pageMarginTop),
+                    hostCellPadPt: mr.p,
+                    hostBlockClasses: InheritedHostClasses(mr.mps.hostBlockClasses, mr.mc.SubTableHostClasses is { } shc && subIndex < shc.Count ? shc[subIndex] : null));
+            }
+        }
+        finally { _controlClipFoot = outerFoot; }
+        page.AddContentStream(Encoding.ASCII.GetBytes("Q\n"));
+        if (clip.Scrolls) DrawClipScrollBar(page, x + w - clip.BorderPt, innerTop, clip.HeightPt, mr.mc.GridClipContentH);
+        if (clip.BorderPt > 0)
+            DrawBox(page, x + clip.BorderPt / 2, top - clip.HeightPt - 1.5 * clip.BorderPt, w - clip.BorderPt, clip.HeightPt + clip.BorderPt,
+                border: clip.BorderCol, borderWidth: clip.BorderPt, fill: null);
+        sub.page = page;
+        sub.y = top - clip.HeightPt - 2 * clip.BorderPt;
+    }
+
+    /// <summary>The scroll bar's track: 15 px of the box's width the content does not use.</summary>
+    private const double ClipScrollTrackPt = 11.25;
+
+    /// <summary>A nested grid floated by its `align="left"` / `align="right"` attribute with a declared pixel width (or one
+    /// picture of a stated width): its side and width in pt, or null.</summary>
+    private static (bool Left, double WidthPt)? SubTableFloat(string subTable, HtmlLoadOptions? loadOptions)
+    {
+        var tag = SafeRegex.Match(subTable, @"<table\b[^>]*>", RegexOptions.IgnoreCase);
+        if (!tag.Success || SafeRegex.Match(tag.Value, @"\balign\s*=\s*[""']?(left|right)\b", RegexOptions.IgnoreCase) is not { Success: true } side) return null;
+        var width = SafeRegex.Match(tag.Value, @"\bwidth\s*=\s*[""']?\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*[""'\s/>]", RegexOptions.IgnoreCase);
+        // (...or, stating none, a grid whose one cell holds one picture of a stated width - a link round it or not: the
+        //  float shrinks to that picture, as Chrome sets a mail's two 314 px banner floats side by side in their band)
+        if (!width.Success)
+            width = SafeRegex.Match(subTable, @"^\s*<table\b[^>]*>\s*(?:<tbody\b[^>]*>\s*)?<tr\b[^>]*>\s*<td\b[^>]*>\s*(?:<a\b[^>]*>\s*)?<img\b[^>]*?\bwidth\s*=\s*[""']?\s*(\d+(?:\.\d+)?)\s*(?:px)?[""']?[^>]*>\s*(?:</a>\s*)?</td>\s*</tr>\s*(?:</tbody>\s*)?</table>\s*$", RegexOptions.IgnoreCase);
+        var left = side.Groups[1].Value.Equals("left", StringComparison.OrdinalIgnoreCase);
+        // (...or one picture of no stated size: the float shrinks to the picture's own width, or to the broken-image
+        //  icon when it does not load - Chrome floats a mail's unloaded hero picture beside the headline, not above it)
+        if (!width.Success && SoleUnsizedPictureWidthPt(subTable, loadOptions) is { } pictureW) return (left, pictureW);
+        // (...or a grid of one cell holding a line of text alone - a mail's header disclaimer floated beside its logo:
+        //  the float shrinks to that line, the cell's side padding round it)
+        if (!width.Success) return TextFloatWidthPt(subTable) is { } textW ? (left, textW) : null;
+        return (left, DtpNum(width.Groups[1].Value) * PxPt);
+    }
+
+    /// <summary>The width of the one picture a grid's one cell holds when it states no width or height: its own pixels
+    /// when it loads, the broken-image icon when a remote one does not; null for any other grid.</summary>
+    private static double? SoleUnsizedPictureWidthPt(string subTable, HtmlLoadOptions? loadOptions)
+    {
+        var img = SafeRegex.Match(subTable, @"^\s*<table\b[^>]*>\s*(?:<tbody\b[^>]*>\s*)?<tr\b[^>]*>\s*<td\b[^>]*>\s*(?:<a\b[^>]*>\s*)?(<img\b[^>]*>)\s*(?:</a>\s*)?</td>\s*</tr>\s*(?:</tbody>\s*)?</table>\s*$", RegexOptions.IgnoreCase);
+        if (!img.Success || SafeRegex.IsMatch(img.Groups[1].Value, @"\b(?:width|height)\s*=", RegexOptions.IgnoreCase)
+            || SafeRegex.Match(img.Groups[1].Value, @"\bsrc\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))", RegexOptions.IgnoreCase) is not { Success: true } srcM)
+            return null;
+        var src = DecodeEntities(srcM.Groups[1].Success ? srcM.Groups[1].Value : srcM.Groups[2].Success ? srcM.Groups[2].Value : srcM.Groups[3].Value).Trim();
+        if (LoadConverterImage(src, loadOptions) is { Length: > 0 } bytes && TryReadImagePixelSize(bytes) is { } px) return px.w * PxPt;
+        return src.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !ImageWasFetchedByReference(src) ? BrokenImageIconPt : null;
+    }
+
+    /// <summary>The slack a shrunk text float keeps over its measured line, so the line it was measured on is not
+    /// broken again where it is drawn (one CSS pixel).</summary>
+    private const double TextFloatSlackPt = 0.75;
+
+    /// <summary>The shrink-to-fit width of a width-less floated grid whose one cell holds text alone: that text's line
+    /// in the cell's own face and size, plus its side padding; null for any other grid.</summary>
+    private static double? TextFloatWidthPt(string subTable)
+    {
+        var cell = SafeRegex.Match(subTable, @"^\s*<table\b[^>]*>\s*(?:<tbody\b[^>]*>\s*)?<tr\b[^>]*>\s*<td\b([^>]*)>([\s\S]*?)</td>\s*</tr>\s*(?:</tbody>\s*)?</table>\s*$", RegexOptions.IgnoreCase);
+        if (!cell.Success || SafeRegex.IsMatch(cell.Groups[2].Value, @"<(?:img|table|input|select|textarea|br|p|div|ul|ol|h[1-6])\b", RegexOptions.IgnoreCase)) return null;
+        var text = DomPlainText(cell.Groups[2].Value);
+        if (text.Length == 0) return null;
+        var decls = SheetRuleDeclarations(DivStyleOf("<td" + cell.Groups[1].Value + ">"), NoCssVars);
+        var fontPt = decls.TryGetValue("font-size", out var size) && TryParseLength(size) is { } sizePt ? sizePt : DefaultBodyFontPt;
+        var face = decls.TryGetValue("font-family", out var family) ? family.Split(',')[0].Trim().Trim('"', '\'') : "Times New Roman";
+        var pad = ChainPadSidesPt(decls, fontPt, readLonghands: true);
+        return MeasureFaceText(face, text, fontPt) + pad.L + pad.R + TextFloatSlackPt;
+    }
+
+    /// <summary>The line the floated nested grids of a cell share: the left ones seated from the cell's left edge, the
+    /// right ones from its right, all from the line's top; a grid that no longer fits opens the next line under the
+    /// lowest of them, and a grid that floats not closes the line the same way.</summary>
+    private sealed class SubTableFloatLine
+    {
+        private bool open;
+        private Page? linePage;
+        private double lineY, usedLeft, usedRight;
+        private Page? lowPage;
+        private double lowY;
+
+        public (FlowPosition At, double X) Seat(FlowPosition sub, bool left, double width, double hostX, double hostW)
+        {
+            if (open && usedLeft + usedRight + width > hostW + 1e-6) Close(sub);
+            if (!open)
+            {
+                open = true;
+                linePage = lowPage = sub.page;
+                lineY = lowY = sub.y;
+                usedLeft = usedRight = 0;
+            }
+            var x = left ? hostX + usedLeft : hostX + hostW - usedRight - width;
+            if (left) usedLeft += width; else usedRight += width;
+            return (new FlowPosition { page = linePage!, y = lineY }, x);
+        }
+
+        /// <summary>A grid drawn from the line: the line's bottom is the lowest of its grids' (a later page is lower).</summary>
+        public void Placed(FlowPosition at)
+        {
+            if (!open) return;
+            if (at.page.Number > lowPage!.Number || (ReferenceEquals(at.page, lowPage) && at.y < lowY))
+            {
+                lowPage = at.page;
+                lowY = at.y;
+            }
+        }
+
+        /// <summary>The line ends: the flow resumes under its lowest grid.</summary>
+        public void Close(FlowPosition sub)
+        {
+            if (!open) return;
+            open = false;
+            sub.page = lowPage!;
+            sub.y = lowY;
+        }
     }
 
     /// <summary>The classes of the blocks open round a nested grid, its host grid's own inherited ones
@@ -454,6 +634,31 @@ internal static partial class HtmlToPdfConverter
     }
 
 
+    /// <summary>A picture that cannot be fetched, shown by its alt: the broken icon at the box's left and the alt after it
+    /// on the icon's line, both cut at the box's edges (or the cell's, for a picture that states no width).</summary>
+    private static void DrawBrokenPictureAlt(MetricRowsState mr, string altText, double boxW, Page page)
+    {
+        var ax = mr.colX + mr.mc.BorderLeftW + (mr.mc.PadLeft >= 0 ? mr.mc.PadLeft : mr.p);
+        var aTop = mr.lineTop;
+        var ih = BrokenImageBevelPt / 2;
+        var iR = ax + Math.Min(BrokenImageIconPt, mr.mc.ImgWPt);
+        var iBot = aTop - BrokenImageIconPt;
+        page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(mr.invc,
+            $"q {BrokenImageBevelPt:0.##} w {BrokenImageDarkGray:0.###} G " +
+            $"{ax:F2} {aTop - ih:F2} m {iR:F2} {aTop - ih:F2} l S {ax + ih:F2} {aTop:F2} m {ax + ih:F2} {iBot:F2} l S " +
+            $"{BrokenImageLightGray:0.###} G {ax:F2} {iBot + ih:F2} m {iR:F2} {iBot + ih:F2} l S {iR - ih:F2} {aTop:F2} m {iR - ih:F2} {iBot:F2} l S Q\n")));
+        var clipW = mr.mc.ImgAltToCellEdge ? boxW : mr.mc.ImgWPt;
+        if (clipW > BrokenImageIconPt + AltAfterIconGapPt && mr.cellFs > 0)
+        {
+            page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(mr.invc,
+                $"q {ax:F2} {iBot:F2} {clipW:F2} {BrokenImageIconPt:F2} re W n\n")));
+            var baseline = aTop - (BrokenImageIconPt + CellFm(mr.fm, mr.mc).asc * mr.cellFs) / 2;
+            EmitCellLineRuns(page, mr.fontRes, mr.cellFs, ax + BrokenImageIconPt + AltAfterIconGapPt, baseline, altText, mr.mFace, mr.cellShear, mr.mps.rtlParagraph);
+            page.AddContentStream(Encoding.ASCII.GetBytes("Q\n"));
+        }
+        mr.lineTop -= BrokenImageIconPt;
+    }
+
     /// <summary>A plain cell draws its image and its measured text lines at the cell's seat.</summary>
     private static void RenderMetricCellLines(MetricRowsState mr, double boxW, Page page)
     {
@@ -461,7 +666,8 @@ internal static partial class HtmlToPdfConverter
         var cellTop = mr.lineTop;
         // (a remote image's alt text stands one px inside its bordered box)
         if (mr.mc.AltBoxed) mr.lineTop -= UaAltBoxBorderPt;
-        if (mr.mc.ImgPlaceholder && mr.mc.ImgWPt > 0)
+        if (mr.mc.ImgPlaceholder && mr.mc.ImgAltText is { } altText && mr.mc.ImgWPt > 0) DrawBrokenPictureAlt(mr, altText, boxW, page);
+        else if (mr.mc.ImgPlaceholder && mr.mc.ImgWPt > 0)
         {
             // (a remote broken image's bevel stands one gutter in from the cell's edge and its top)
             var gutter = mr.mc.ImgRemoteBroken ? RemoteBrokenImageGutterPt : 0;
@@ -488,9 +694,10 @@ internal static partial class HtmlToPdfConverter
         else if (mr.mc.ImgBytes is { } jpg3 && mr.mc.ImgWPt > 0)
         {
             var jx3 = MetricCellImgX(mr, boxW);
+            mr.lineTop -= mr.mc.ImgLineAbovePt + (mr.mc.ImgStyleSized ? mr.mc.ImgMarginTopPt : 0);
             page.AddImage(jpg3, new Rectangle(
                 jx3, mr.lineTop - mr.mc.ImgHPt, jx3 + mr.mc.ImgWPt, mr.lineTop));
-            mr.lineTop -= mr.mc.ImgHPt;
+            mr.lineTop -= mr.mc.ImgHPt + mr.mc.ImgLineBelowPt + (mr.mc.ImgStyleSized ? mr.mc.ImgMarginBottomPt : 0);
         }
         // The cell's leading checkbox: its 13 px box sits on the FIRST line's baseline after a
         // 3 pt margin, its widget one point inside it, and nothing of it is drawn in the page
@@ -508,11 +715,7 @@ internal static partial class HtmlToPdfConverter
                 + (mr.mc.LeadCheckboxMarginLeftPt ?? Table.UaCheckboxLeadPt) + Table.UaCheckboxWidgetInsetPt;
             // the widget stands one point INSIDE the box, whose bottom sits on the baseline
             var cbY = cbBase + Table.UaCheckboxWidgetInsetPt;
-            var cbf = new Aspose.Pdf.Forms.CheckboxField(page, new Rectangle(
-                cbX, cbY, cbX + Table.UaCheckboxWidgetPt, cbY + Table.UaCheckboxWidgetPt))
-            { Checked = mr.mc.LeadCheckboxChecked };
-            if (mr.mc.LeadCheckboxName.Length > 0) cbf.PartialName = mr.mc.LeadCheckboxName;
-            mr.doc.Form.Add(cbf, page.Number);
+            AddMetricLeadBoxWidget(mr, page, new Rectangle(cbX, cbY, cbX + Table.UaCheckboxWidgetPt, cbY + Table.UaCheckboxWidgetPt));
             if (mr.mc.LeadCheckboxOwnLine) mr.lineTop -= cbLineH;
             else leadBoxW = MetricCheckboxMarginBoxPt(mr.mc);
         }
@@ -553,8 +756,32 @@ internal static partial class HtmlToPdfConverter
                         lx + lw, mr.lineTop - drop + CellFm(mr.fm, mr.mc).asc * mr.cellFs), cellHref, ln));
             }
             mr.lineTop -= boxH;
+            if (li == mr.mc.Lines.Length - 1) StrokeCellTextRule(mr, page, lx, lw);
         }
         RenderMetricCellInputs(mr, boxW, page, cellTop);
+    }
+
+    /// <summary>The widget of the box that opens a cell: a checkbox field, or a radio option in its name's group.</summary>
+    private static void AddMetricLeadBoxWidget(MetricRowsState mr, Page page, Rectangle rect)
+    {
+        if (mr.mc.LeadIsRadio)
+        {
+            AddMetricRadioOption(mr.doc, page, rect, mr.mc.LeadCheckboxName!, mr.mc.LeadRadioValue, mr.mc.LeadCheckboxChecked);
+            return;
+        }
+        var field = new Aspose.Pdf.Forms.CheckboxField(page, rect) { Checked = mr.mc.LeadCheckboxChecked };
+        if (mr.mc.LeadCheckboxName!.Length > 0) field.PartialName = mr.mc.LeadCheckboxName;
+        mr.doc.Form.Add(field, page.Number);
+    }
+
+    /// <summary>The rule a paragraph shrunk to its content draws under its text: the last line's width, on the line
+    /// box's bottom edge (the line's box is already spent: `mr.lineTop` is its bottom).</summary>
+    private static void StrokeCellTextRule(MetricRowsState mr, Page page, double x, double width)
+    {
+        if (mr.mc.TextRuleW <= 0 || width <= 0 || mr.mc.TextRuleCol is not { } colour) return;
+        var y = mr.lineTop - mr.mc.TextRuleW / 2;
+        page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(mr.invc,
+            $"q {colour.R / 255.0:0.###} {colour.G / 255.0:0.###} {colour.B / 255.0:0.###} RG {mr.mc.TextRuleW:0.##} w {x:F2} {y:F2} m {x + width:F2} {y:F2} l S Q\n")));
     }
 
     /// <summary>The font resource a band's lines draw with on the given page: the band's own face,

@@ -31,7 +31,7 @@ public partial class ImageXObject
         return (_reader.DecodeStream(_stream), BlackIs1());
     }
 
-    /// <summary>The 1-bit source, honouring /Decode and /BlackIs1; null unless the image is 1 bpc.</summary>
+    /// <summary>The 1-bit source, honouring /Decode; null unless the image is 1 bpc.</summary>
     private IO.PixelGetter? OneBitSource(PixelSourceState ps)
     {
         if (ps.bpc != 1) return null;
@@ -49,19 +49,14 @@ public partial class ImageXObject
         };
     }
 
-    /// <summary>Whether a 1 bit means black: /Decode [1 0] says so, and a /BlackIs1 in the
-    /// decode parameters has the last word.</summary>
+    /// <summary>Whether a decoded 1 bit paints black: /Decode [1 0] says so. A fax image's
+    /// /BlackIs1 is not read here - it is the filter's, and the decoded rows already carry it,
+    /// so reading it again turned such an image negative.</summary>
     private bool BlackIs1()
     {
-        var blackIs1 = false;
-        if (_reader.Resolve(_stream.Dict.Get("Decode")) is PdfArray { Count: >= 2 } da)
-        {
-            var first = da[0] switch { PdfInteger i => i.Value, PdfReal r => (long)r.Value, _ => 0 };
-            blackIs1 = first == 1;
-        }
-        if (_reader.ResolveDict(_stream.Dict.Get("DecodeParms"))?.Get("BlackIs1") is PdfBoolean b)
-            blackIs1 = b.Value;
-        return blackIs1;
+        if (_reader.Resolve(_stream.Dict.Get("Decode")) is not PdfArray { Count: >= 2 } da) return false;
+        var first = da[0] switch { PdfInteger i => i.Value, PdfReal r => (long)r.Value, _ => 0 };
+        return first == 1;
     }
 
     /// <summary>A huge 1-bit image box-averaged to <paramref name="tw"/> x <paramref name="th"/>
@@ -156,8 +151,8 @@ public partial class ImageXObject
         }
     }
 
-    /// <summary>A 1-bit image as a 1 bpp bitmap of its own rows, black and white as /Decode and
-    /// /BlackIs1 read them - a scanned page handed over without a pass through PNG, which
+    /// <summary>A 1-bit image as a 1 bpp bitmap of its own rows, black and white as /Decode reads
+    /// them - a scanned page handed over without a pass through PNG, which
     /// spread every bit to a byte and deflated the lot. Null for any other image, a stencil
     /// mask (its colour is the fill's), or rows the data does not cover.</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]

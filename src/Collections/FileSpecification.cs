@@ -251,6 +251,21 @@ public sealed class FileSpecification : IDisposable
     /// document holds the file once however many annotations open it.</summary>
     internal (PdfReader Reader, PdfIndirectRef Reference)? Filed { get; set; }
 
+    /// <summary>The specification a document wrote for this file when it was added, and the stream of the file
+    /// in it: what the caller sets on this spec afterwards - its MIME type, relationship, dates or own entries -
+    /// is written there too, as the file is saved with the document.</summary>
+    private PdfDictionary? _written;
+    private PdfDictionary? WrittenStreamDict => ((_written?.Get("EF") as PdfDictionary)?.Get("F") as PdfStream)?.Dict;
+
+    /// <summary>The document filed this file as <paramref name="fsDict"/>: later edits of the spec go there, and the
+    /// entries set through <see cref="SetValue"/> join it.</summary>
+    internal void WrittenAs(PdfDictionary fsDict)
+    {
+        _written = fsDict;
+        if (WrittenStreamDict?.Get("Params") is PdfDictionary parameters) _embeddedParams = parameters;
+        foreach (var (key, value) in _customValues) fsDict.Set(key, new PdfName(value));
+    }
+
     /// <summary>The annotations that were given this specification before a document filed it, each pointing
     /// at this spec's own dictionary.</summary>
     private List<PdfDictionary>? _holders;
@@ -410,7 +425,13 @@ public sealed class FileSpecification : IDisposable
             var stream = _reader.ResolveStream(ef.Get("F"));
             return stream?.Dict.GetName("Subtype");
         }
-        set => _pendingMimeType = value;
+        set
+        {
+            _pendingMimeType = value;
+            if (WrittenStreamDict is not { } stream) return;
+            if (string.IsNullOrEmpty(value)) stream.Remove("Subtype");
+            else stream.Set("Subtype", new PdfName(value));
+        }
     }
     private string? _pendingMimeType;
 
@@ -569,9 +590,15 @@ public sealed class FileSpecification : IDisposable
         };
         set
         {
-            if (value == AFRelationship.None) _dict.Remove("AFRelationship");
-            else _dict.Set("AFRelationship", new PdfName(value.ToString()));
+            SetRelationship(_dict, value);
+            if (_written is not null) SetRelationship(_written, value);
         }
+    }
+
+    private static void SetRelationship(PdfDictionary dict, AFRelationship value)
+    {
+        if (value == AFRelationship.None) dict.Remove("AFRelationship");
+        else dict.Set("AFRelationship", new PdfName(value.ToString()));
     }
 
     /// <summary>Compression applied to the embedded stream's data when the
@@ -632,11 +659,14 @@ public sealed class FileSpecification : IDisposable
     public string? GetValue(string key)
         => key is not null && _customValues.TryGetValue(key, out var v) ? v : null;
 
-    /// <summary>Store a custom name/value pair on the spec.</summary>
+    /// <summary>Store a custom name/value pair on the spec: an entry of its dictionary, the value a name - so
+    /// <c>SetValue("AFRelationship", "Alternative")</c> sets the relationship - written with the file.</summary>
     public void SetValue(string key, string value)
     {
         if (key is null) return;
         _customValues[key] = value ?? string.Empty;
+        _dict.Set(key, new PdfName(_customValues[key]));
+        _written?.Set(key, new PdfName(_customValues[key]));
     }
 
     /// <summary>

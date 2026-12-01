@@ -226,6 +226,72 @@ public partial class FontRepository
         return 0;
     }
 
+    /// <summary>The advance, in font units, of each character past the single-byte codes that the face's
+    /// Unicode map reaches - the characters <see cref="ReadTtfRawMetrics"/> leaves out, so a CJK, Cyrillic
+    /// or Greek string is measured by its own glyphs. Empty when the face has no map or no advances.</summary>
+    internal static Dictionary<int, int> ReadTtfWideAdvances(byte[] data)
+    {
+        var advances = new Dictionary<int, int>();
+        var (_, hheaOffset, hmtxOffset, cmapOffset) = AdvanceTables(data);
+        var glyphWidths = HorizontalAdvances(data, hheaOffset, hmtxOffset);
+        if (cmapOffset < 0 || glyphWidths.Length == 0) return advances;
+        foreach (var pair in ReadUnicodeCmap(data, cmapOffset))
+            if (pair.Key >= SingleByteCodes)
+                advances[pair.Key] = glyphWidths[Math.Min(pair.Value, glyphWidths.Length - 1)];
+        return advances;
+    }
+
+    /// <summary>The face's units per em and where its hhea, hmtx and cmap tables start (-1 for a table
+    /// it lacks); a collection's first face is read. A face that cannot be read answers 1000 and no tables.</summary>
+    private static (int UnitsPerEm, int Hhea, int Hmtx, int Cmap) AdvanceTables(byte[] data)
+    {
+        int unitsPerEm = 1000, hheaOffset = -1, hmtxOffset = -1, cmapOffset = -1;
+        if (data.Length < 12) return (unitsPerEm, hheaOffset, hmtxOffset, cmapOffset);
+
+        // TrueType Collection ('ttcf'): rebase to the first embedded font's table
+        // directory (its offset is the first entry of the TTC offset array at
+        // byte 12). Table offsets within the directory remain absolute.
+        int baseOff = 0;
+        if (data.Length >= 16 && data[0] == (byte)'t' && data[1] == (byte)'t'
+            && data[2] == (byte)'c' && data[3] == (byte)'f')
+        {
+            baseOff = (int)ReadUInt32BE(data, 12);
+            if (baseOff < 0 || baseOff + 12 > data.Length) return (unitsPerEm, hheaOffset, hmtxOffset, cmapOffset);
+        }
+
+        var numTables = ReadUInt16BE(data, baseOff + 4);
+        for (int i = 0; i < numTables; i++)
+        {
+            var offset = baseOff + 12 + i * 16;
+            if (offset + 16 > data.Length) break;
+            var tag = System.Text.Encoding.ASCII.GetString(data, offset, 4);
+            var tOffset = (int)ReadUInt32BE(data, offset + 8);
+            switch (tag)
+            {
+                case "head": if (tOffset + 18 <= data.Length) { unitsPerEm = ReadUInt16BE(data, tOffset + 18); } break;
+                case "hhea": hheaOffset = tOffset; break;
+                case "hmtx": hmtxOffset = tOffset; break;
+                case "cmap": cmapOffset = tOffset; break;
+            }
+        }
+        return (unitsPerEm, hheaOffset, hmtxOffset, cmapOffset);
+    }
+
+    /// <summary>The advances hmtx stores, in font units, one per glyph of the first numberOfHMetrics
+    /// (hhea offset 34); empty when either table is missing.</summary>
+    private static int[] HorizontalAdvances(byte[] data, int hheaOffset, int hmtxOffset)
+    {
+        if (hheaOffset < 0 || hmtxOffset < 0 || hheaOffset + 34 >= data.Length) return Array.Empty<int>();
+        var numHMetrics = ReadUInt16BE(data, hheaOffset + 34);
+        var glyphWidths = new int[numHMetrics];
+        for (int gi = 0; gi < numHMetrics; gi++)
+        {
+            var off = hmtxOffset + gi * 4;
+            if (off + 2 <= data.Length) glyphWidths[gi] = ReadUInt16BE(data, off);
+        }
+        return glyphWidths;
+    }
+
     /// <summary>Give every character the metrics could not resolve the default
     /// 0.6 em advance, expressed in the font's OWN units — the widths are divided
     /// by unitsPerEm, so a 1000-based constant would measure a 2048-unit face at

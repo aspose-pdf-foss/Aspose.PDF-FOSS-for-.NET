@@ -15,6 +15,10 @@ public sealed partial class Document
         /// rather than at the last line box's bottom.</summary>
         public bool EndAtBaseline;
         public double EndExtra;
+        /// <summary>The face and size every line of the block stands on at least: the fragment's base
+        /// strut, or a preformatted block's own face at its size.</summary>
+        public UaFace Strut = null!;
+        public double StrutPt;
     }
 
     /// <summary>Lay an in-page fragment out on the UA flow. LAW (probed on the reference
@@ -35,12 +39,52 @@ public sealed partial class Document
     /// block margin is not.</summary>
     private bool TryLayoutUaFlowFragment(HtmlFragmentLayoutState hl) => TryLayoutUaFlowFragment(hl, hl.htmlContent, lastPiece: true);
 
+    /// <summary>How far under the page a band's flow may run before it would break the page: a
+    /// header's or footer's fragment never continues on another page.</summary>
+    private const double BandFlowFloorPt = -1e6;
+
+    /// <summary>Lay a header's or footer's fragment out in its band on the UA flow, as the same
+    /// fragment sets in the page body: from <paramref name="top"/> down, between the band's left
+    /// and right margins. Returns the height it took; null when the fragment holds what the flow
+    /// in a band has no rule for (a table, a link, a control) and the band's own stamper keeps it.</summary>
+    internal double? LayoutBandFragment(HtmlFragment html, Page page, double left, double right, double top)
+    {
+        var content = Converters.HtmlToPdfConverter.InlineFragmentSheet(html.HtmlContent ?? "",
+            html.HtmlLoadOptions is { BasePathAutoDerived: false } options ? options.BasePath : null);
+        if (html.Hyperlink is not null || SafeRegex.IsMatch(content, @"<\s*(table|a|input)\b", RegexOptions.IgnoreCase)) return null;
+        if (!IsUaFlowHtml(content)) return null;
+        var overflow = new List<(byte[] content, double width, double height)>();
+        var hl = new HtmlFragmentLayoutState
+        {
+            html = html, doc = this, page = page, htmlContent = content, htmlColor = html.TextState?.ForegroundColor,
+            overflowPages = overflow, marginLeft = left, marginRight = right,
+            marginTop = page.LayoutFrameHeight - top, marginBottom = BandFlowFloorPt,
+            flow = new FlowLayout(page, overflow, left, right, page.LayoutFrameHeight - top, BandFlowFloorPt, top),
+        };
+        return TryLayoutUaFlowFragment(hl) ? top - hl.flow.CurrentY : null;
+    }
+
+    /// <summary>Lay a fragment that stands inside another paragraph (a box laid out in the page flow)
+    /// out on the UA flow at the flow's cursor; false when it holds what the flow has no rule for.</summary>
+    private bool TryLayoutUaFlowFragmentOn(HtmlFragment html, FlowLayout flow)
+    {
+        var content = Converters.HtmlToPdfConverter.InlineFragmentSheet(html.HtmlContent ?? "",
+            html.HtmlLoadOptions is { BasePathAutoDerived: false } options ? options.BasePath : null);
+        if (SafeRegex.IsMatch(content, @"<\s*table\b", RegexOptions.IgnoreCase)) return false;
+        var hl = new HtmlFragmentLayoutState
+        {
+            html = html, doc = this, page = flow.CurrentPage, htmlContent = content, htmlColor = html.TextState?.ForegroundColor,
+            overflowPages = new List<(byte[] content, double width, double height)>(), flow = flow,
+        };
+        return TryLayoutUaFlowFragment(hl);
+    }
+
     /// <summary>Lay out one piece of a fragment on the UA flow: the whole fragment, or a text
     /// piece between the tables of a mixed fragment (the tables lay out as tables between
     /// the pieces; only the fragment's last piece ends at a baseline).</summary>
-    private bool TryLayoutUaFlowFragment(HtmlFragmentLayoutState hl, string html, bool lastPiece)
+    private bool TryLayoutUaFlowFragment(HtmlFragmentLayoutState hl, string html, bool lastPiece, bool betweenTables = false)
     {
-        if (!IsUaFlowHtml(html)) return false;
+        if (!IsUaFlowHtml(html, betweenTables)) return false;
         var st = new HtmlInlineFlowState();
         st.hl = hl;
         st.flow = hl.flow;
@@ -58,17 +102,20 @@ public sealed partial class Document
             var f = InlineFaceFor(st, firstStyle.Family, firstStyle.Bold, firstStyle.Italic);
             st.endExtra = f.Descent(firstStyle.SizePt > 0 ? firstStyle.SizePt : st.basePt);
         }
-        if (hl.html.Margin is { Top: > 0 } mt) st.flow.AdvanceY(mt.Top);
         st.csb = new Content.ContentStreamBuilder();
         var pending = 0.0;
         var startY = st.flow.CurrentY;
         foreach (var b in blocks) PlaceFlowBlock(st, b, ReferenceEquals(b, blocks[^1]), ref pending);
         st.flow.InjectContentAtCursor(st.csb.Build());
         FlushFragmentLink(st);
-        // The fragment reports its widest line and the height its box spent (probed: a
-        // bare one-line fragment reports its kerned width and the 10.7988 baseline drop).
-        hl.html.Rectangle = new System.Drawing.RectangleF((float)st.left, (float)st.flow.CurrentY, (float)st.widestLine, (float)(startY - st.flow.CurrentY));
-        if (hl.html.Margin is { Bottom: > 0 } mb) st.flow.AdvanceY(mb.Bottom);
+        // The fragment reports the height its box spent and, as its width, the content width when
+        // it holds block elements, its widest line when it is bare inline content (probed: a <p> on
+        // the default page reports 415 whatever its text measures; a bare one-line fragment its
+        // kerned width and the 10.7988 baseline drop).
+        var blockContent = SafeRegex.IsMatch(html, @"<(p|div|h[1-6]|ul|ol|li|table|pre|blockquote)\b",
+            RegexOptions.IgnoreCase);
+        hl.html.Rectangle = new System.Drawing.RectangleF((float)st.left, (float)st.flow.CurrentY,
+            (float)(blockContent ? st.width : st.widestLine), (float)(startY - st.flow.CurrentY));
         return true;
     }
 
@@ -79,15 +126,25 @@ public sealed partial class Document
     private bool ResolveInlineBase(HtmlInlineFlowState st)
     {
         var ts = st.hl.html.TextState;
-        var (bodyFamily, bodyPt) = HtmlBodyStyleRule(st.html);
+        var body = HtmlBodyStyle(st.html);
+        var (bodyFamily, bodyPt) = (body.Family, body.SizePt);
         UaFace? given = null;
-        var givenFont = ts?.Font ?? DefaultTextStateFace(st.hl.page);
-        if (givenFont is not null)
+        // (a text state nobody gave a font names none: its default face is not a choice)
+        var givenFont = ts?.ExplicitFont ?? DefaultTextStateFace(st.hl.page);
+        if (givenFont is not null && UaFace.FromFont(givenFont, "FUa" + (st.faceCount + 1)) is { } program)
         {
-            given = UaFace.FromFont(givenFont, "FUa" + (st.faceCount + 1));
-            if (given is null) return false;
+            given = program;
             st.faceCount++;
             st.baseFamily = givenFont.FontName;
+        }
+        else if (givenFont is not null)
+        {
+            // A built-in face carries no program to measure: its text sets in the face that stands
+            // in for it (probed: Helvetica draws as Arial); any other face without one keeps the
+            // calibrated engines.
+            if (BuiltInFaceTwin(givenFont.FontName) is not { } twin || TryLoadInlineFace(st, twin, false, false) is not { } twinFace) return false;
+            given = twinFace;
+            st.baseFamily = twin;
         }
         else if (bodyFamily is { Length: > 0 })
             st.baseFamily = bodyFamily;
@@ -100,6 +157,15 @@ public sealed partial class Document
         st.strut = strut;
         st.faces[st.baseFamily.ToLowerInvariant()] = strut;
         return true;
+    }
+
+    /// <summary>The installed family that stands in for a built-in face; null for any other name.</summary>
+    private static string? BuiltInFaceTwin(string? name)
+    {
+        var n = name ?? "";
+        if (n.StartsWith("Helvetica", StringComparison.OrdinalIgnoreCase)) return "Arial";
+        if (n.StartsWith("Times", StringComparison.OrdinalIgnoreCase)) return "Times New Roman";
+        return n.StartsWith("Courier", StringComparison.OrdinalIgnoreCase) ? "Courier New" : null;
     }
 
     /// <summary>Open a block under its collapsed margin, seat its lines and close its box (an
@@ -123,6 +189,8 @@ public sealed partial class Document
             Left = st.left + b.IndentPt, Width = st.width - b.IndentPt,
             Align = b.Align ?? st.hl.html.HorizontalAlignment, Marker = b.Marker,
             EndAtBaseline = anonymous && last && st.lastPiece, EndExtra = anonymous && b.HasElement ? st.endExtra : 0,
+            Strut = b.StrutFamily is { } strutFamily ? InlineFaceFor(st, strutFamily, false, false) : st.strut,
+            StrutPt = b.StrutFamily is null ? st.basePt : b.FontPt,
         };
         var startY = st.flow.CurrentY;
         for (var li = 0; li < lines.Count; li++)
@@ -157,11 +225,30 @@ public sealed partial class Document
                 continue;
             }
             foreach (Match tm in SafeRegex.Matches(HtmlFlowTokenRegex, item.Text))
-                PlaceInlineToken(st, lines, ref line, item, tm.Value, maxW);
+                foreach (var piece in IdeographPieces(tm.Value))
+                    PlaceInlineToken(st, lines, ref line, item, piece, maxW);
         }
         if (line.HasContent || lines.Count == 0) lines.Add(line);
         return lines;
     }
+
+    /// <summary>A wrap token broken before every ideograph: a line may break between any two CJK
+    /// characters, which no space separates. A token with none stays whole.</summary>
+    private static IEnumerable<string> IdeographPieces(string token)
+    {
+        var from = 0;
+        for (var i = 1; i < token.Length; i++)
+        {
+            if (!IsIdeograph(token[i]) && !IsIdeograph(token[i - 1])) continue;
+            yield return token[from..i];
+            from = i;
+        }
+        yield return token[from..];
+    }
+
+    /// <summary>A CJK ideograph, kana, hangul syllable or full-width form.</summary>
+    private static bool IsIdeograph(char c) =>
+        c is (>= '　' and <= '鿿') or (>= '가' and <= '힯') or (>= '豈' and <= '﫿') or (>= '＀' and <= '￯');
 
     /// <summary>A wrap token: leading spaces plus a word (which may open with hyphens), where a
     /// word also ends after a hyphen followed by a letter or digit (the UA breaks "well-known"
@@ -233,10 +320,10 @@ public sealed partial class Document
     /// <summary>The line's box: the strut's and every run's above/below on the shared
     /// baseline, a baseline-standing picture or control raising the above, a middle-aligned
     /// picture centred on the strut's x-height.</summary>
-    private static void MeasureInlineLine(HtmlInlineFlowState st, HtmlInlineLine line)
+    private static void MeasureInlineLine(HtmlInlineFlowState st, HtmlInlineLine line, UaFace strut, double strutPt)
     {
-        var above = st.strut.Above(st.basePt);
-        var below = st.strut.Below(st.basePt);
+        var above = strut.Above(strutPt);
+        var below = strut.Below(strutPt);
 #pragma warning disable S3267 // Select would read the member once, before calls in the body that can change it
         foreach (var c in line.Cells)
 #pragma warning restore S3267
@@ -273,7 +360,7 @@ public sealed partial class Document
     /// or on a baseline-ended block's last line to the baseline plus its closing descent.</summary>
     private void PlaceInlineLine(HtmlInlineFlowState st, HtmlInlineLine line, HtmlLinePlacement place, bool last)
     {
-        MeasureInlineLine(st, line);
+        MeasureInlineLine(st, line, place.Strut, place.StrutPt);
         var lineH = line.Above + line.Below;
         var flow = st.flow;
         if (flow.CurrentY - lineH < flow.BottomMargin && flow.CurrentY < flow.ContentTop)

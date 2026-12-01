@@ -70,8 +70,15 @@ internal sealed class FontFaceNames
     /// <summary>True when the face has no readable name.</summary>
     internal bool IsUnknown => Full == UnknownName;
 
-    /// <summary>The regular face of its family: its full name is the family itself.</summary>
-    internal bool IsRegular => string.Equals(Full, Family, StringComparison.OrdinalIgnoreCase);
+    /// <summary>The regular face of its family: its full name is the family itself, or the family
+    /// with the regular style spelled out ("Open Sans Regular", "Noto Sans Regular").</summary>
+    internal bool IsRegular =>
+        string.Equals(Full, Family, StringComparison.OrdinalIgnoreCase)
+        || (Full.Length > Family.Length + 1 && Full.StartsWith(Family + " ", StringComparison.OrdinalIgnoreCase)
+            && RegularStyleNames.Contains(Full.Substring(Family.Length + 1)));
+
+    private static readonly HashSet<string> RegularStyleNames =
+        new(StringComparer.OrdinalIgnoreCase) { "Regular", "Normal", "Book", "Roman", "Plain" };
 
     /// <summary>The names of the face whose sfnt (a whole font, or one holding only its name table)
     /// is <paramref name="sfnt"/>; <see cref="Unknown"/> when the name table cannot be read.</summary>

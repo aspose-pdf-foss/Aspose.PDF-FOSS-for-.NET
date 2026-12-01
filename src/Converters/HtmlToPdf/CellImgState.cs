@@ -26,6 +26,8 @@ private sealed class CellImgState
     public bool overDeclaredDraw;
     public double padSide;
     public bool liftNestedTables;
+    // The band (header, footer, fragment) table: a picture given one side takes the other from its aspect.
+    public bool authoredCellChrome;
     public double pad;
     public List<byte[]>? inlineSvgs;
     public byte[]? cellImgBytes;

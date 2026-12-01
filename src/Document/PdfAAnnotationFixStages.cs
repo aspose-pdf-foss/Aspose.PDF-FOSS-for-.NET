@@ -22,6 +22,21 @@ public sealed partial class Document
 
         fa.subtype = fa.annotDict.GetName("Subtype");
 
+        // An /Annots entry without /Subtype is no annotation at all (an outline item listed there
+        // by a faulty writer): flagging and keeping it leaves the page invalid, so it goes.
+        if (fa.subtype is null)
+        {
+            fa.options.ConversionLog.Add(new PdfAViolation
+            {
+                Rule = "AnnotationType",
+                Description = "An entry of the page's annotations has no annotation type",
+                PageNumber = fa.page.Number,
+                Convertable = true,
+            });
+            if (fa.strip) fa.indicesToRemove.Add(i);
+            return true;
+        }
+
         // Parts 3 and 4f admit embedded files of any kind: a file attachment stays, and under
         // part 3 its file becomes an associated file of the document (ISO 19005-3 6.8).
         fa.allowedByPart = fa.subtype == "FileAttachment" && fa.options.Format is PdfFormat.PDF_A_4F
@@ -73,8 +88,11 @@ public sealed partial class Document
         }
 
         fa.isPdfXTarget = fa.options.Format is PdfFormat.PDF_X_1A or PdfFormat.PDF_X_3 or PdfFormat.PDF_X_4;
-        if (fa.fix && fa.subtype == "Widget" && !fa.isPdfXTarget)
-            GenerateMissingWidgetAppearance(fa.annotDict);
+        if (fa.fix && !fa.isPdfXTarget)
+        {
+            if (fa.subtype == "Widget") GenerateMissingWidgetAppearance(fa.annotDict);
+            KeepNormalAppearanceOnly(fa.annotDict);
+        }
         fa.actionObj = _reader.ResolveDict(fa.annotDict.Get("A"));
         if (fa.actionObj is not null)
         {
@@ -99,10 +117,18 @@ public sealed partial class Document
         try { Field.Create(widget, _reader).GenerateAppearance(); }
         catch { /* a field the generator cannot draw is left as it was */ }
         if (_reader.ResolveDict(widget.Get("AP")) is not { } appearance) return;
-        // The same clause admits the normal appearance alone; a button is generated with a
-        // pressed one beside it.
-        foreach (var key in appearance.Keys.Where(key => key != "N").ToList()) appearance.Remove(key);
+        // A button is generated with a pressed appearance beside the normal one.
+        KeepNormalAppearanceOnly(widget);
         ShareGeneratedAppearanceFonts(appearance.Get("N"));
+    }
+
+    /// <summary>ISO 19005-1 clause 6.5.3 and 19005-2 clause 6.3.3 admit the normal appearance alone: an
+    /// annotation's appearance dictionary keeps its /N, and its rollover (/R) and down (/D) appearances go -
+    /// the file's own as well as the ones the conversion generates.</summary>
+    private void KeepNormalAppearanceOnly(PdfDictionary annot)
+    {
+        if (_reader.ResolveDict(annot.Get("AP")) is not { } appearance || !appearance.ContainsKey("N")) return;
+        foreach (var key in appearance.Keys.Where(key => key != "N").ToList()) appearance.Remove(key);
     }
 
     // The fonts the generated appearances name, each written once: the generator puts a

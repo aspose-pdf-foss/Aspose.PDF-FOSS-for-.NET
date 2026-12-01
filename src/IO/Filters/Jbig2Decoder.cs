@@ -354,7 +354,7 @@ internal static partial class Jbig2Decoder
         }
 
         /// <summary>Decode a strict-T.6 (Group 4) MMR bitmap of the given size from
-        /// <c>_data[p..p+len]</c> using the shared CCITT decoder (black = 1, no column shift).</summary>
+        /// <c>_data[p..p+len]</c> using the shared CCITT decoder (black = 1).</summary>
         private Jbig2Bitmap DecodeMmrG4(int width, int height, int p, int len)
         {
             var avail = Math.Max(0, Math.Min(len, _data.Length - p));

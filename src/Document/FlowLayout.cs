@@ -691,6 +691,15 @@ public sealed partial class Document : IDisposable
             _colDeepestY = _curY;
         }
 
+        /// <summary>Whether the flow is laying out in columns.</summary>
+        public bool InColumns => _colLefts is not null;
+
+        /// <summary>The left edge of the column the flow stands in.</summary>
+        public double ColumnLeft => _colLefts is not null ? _colLefts[_curCol] : _marginLeft;
+
+        /// <summary>The top every column of the current band starts from.</summary>
+        public double ColumnBandTop => _colBandTop;
+
         /// <summary>End multi-column layout and resume full-width flow just below
         /// the deepest point any column reached, so content after the box renders
         /// under it rather than overlapping.</summary>
@@ -875,7 +884,17 @@ public sealed partial class Document : IDisposable
             /// thick, the underline centred 0.1 em under the baseline, the strike
             /// 0.2588 em above it (probed on a bare del/ins fragment at 12 pt).</summary>
             public bool HtmlDeco;
+            /// <summary>The size a sub- or superscript run was given before it was reduced to
+            /// <see cref="Size"/>: positive for a superscript, negative for a subscript, zero for
+            /// a run that is neither. The run stands where a run of that size would, moved up or
+            /// down by <see cref="ScriptShiftEm"/> of it.</summary>
+            public double ScriptOf;
         }
+
+        /// <summary>How far a sub- or superscript run stands off the baseline of its unreduced
+        /// size, in em of that size (probed in the standard and in embedded faces at 8, 10, 14
+        /// and 20 pt: 0.333 either way).</summary>
+        internal const double ScriptShiftEm = 0.333;
 
         /// <summary>Thickness of an HTML-dialect underline or strike, in em.</summary>
         internal const double HtmlDecoThicknessEm = 0.1;

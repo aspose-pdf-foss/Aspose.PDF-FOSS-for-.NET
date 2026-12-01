@@ -16,6 +16,7 @@ public sealed partial class Page
     /// matrix the stream it goes into is drawn under.</summary>
     internal void FlushTextDecorations()
     {
+        FlushOptionCaptions();
         // The content's end matrix is read again for this flush, by the first decoration appended.
         _appendedBaseRead = false;
         FlushBgColorRectangles();
@@ -28,6 +29,23 @@ public sealed partial class Page
         FlushStrikeOutRectangles();
         _appendedBase = null;
         _appendedBaseRead = false;
+    }
+
+    // The radio groups Form.Add placed on this page whose options may carry captions: written at save,
+    // once the generator has laid out the options it owns (a table cell seats its own caption).
+    private List<Forms.RadioButtonField>? _pendingOptionCaptions;
+
+    internal void RegisterOptionCaptions(Forms.RadioButtonField radio)
+    {
+        _pendingOptionCaptions ??= new();
+        if (!_pendingOptionCaptions.Contains(radio)) _pendingOptionCaptions.Add(radio);
+    }
+
+    private void FlushOptionCaptions()
+    {
+        if (_pendingOptionCaptions is not { Count: > 0 } radios) return;
+        _pendingOptionCaptions = null;
+        foreach (var radio in radios) radio.PlaceOptionCaptions(this);
     }
 
     /// <summary>

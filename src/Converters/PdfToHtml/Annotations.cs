@@ -212,7 +212,7 @@ public sealed partial class PdfToHtmlConverter
         {
             for (var i = 0; i + 1 < leaf.Count; i += 2)
             {
-                if (reader.Resolve(leaf[i]) is PdfString key && key.ToText() == name)
+                if (reader.Resolve(leaf[i]) is PdfString key && key.TextIs(name))
                     return leaf[i + 1];
             }
         }
@@ -680,7 +680,10 @@ public sealed partial class PdfToHtmlConverter
             var (bx1, by1) = Dp(ct, box[2], box[3]);
             region = $"M{F(bx0)} {F(by0)}L{F(bx1)} {F(by0)}L{F(bx1)} {F(by1)}L{F(bx0)} {F(by1)}Z";
         }
-        svgPaths.Append($"<path d=\"{region}\" fill=\"url(#{id})\" stroke=\"none\"{stateAttrs} />");
+        // The inline dialect flips every path on its own element (see EmitSvgPath); the shading's region and
+        // its userSpaceOnUse gradient sit in that same flipped space, or the fill lands upside down.
+        var flip = ct.authoredPathShape ? $" transform=\"matrix(1 0 0 -1 0 {(int)ct.pageHeight})\"" : "";
+        svgPaths.Append($"<path{flip} d=\"{region}\" fill=\"url(#{id})\" stroke=\"none\"{stateAttrs} />");
     }
 
     /// <summary>Emit one collected path as an SVG &lt;path&gt; element.

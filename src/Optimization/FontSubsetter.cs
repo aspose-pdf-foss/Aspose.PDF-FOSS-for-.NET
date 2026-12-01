@@ -141,7 +141,7 @@ internal static partial class FontSubsetter
                 int fontObjNum = fontRef is PdfIndirectRef iref ? iref.ObjectNumber : 0;
                 var fontDict = reader.ResolveDict(fontRef);
                 if (fontDict is not null && (fontObjNum > 0 || directCodes is not null))
-                    fontMap[fontKey] = (fontDict, fontObjNum, fontDict.GetName("Subtype") == "Type0", CodeMapOf(fontDict));
+                    fontMap[fontKey] = (fontDict, fontObjNum, fontDict.GetName("Subtype") == "Type0", CodeMapOf(fontDict, reader));
             }
 
         var xobjRes = resources is not null ? reader.ResolveDict(resources.Get("XObject")) : null;
@@ -162,20 +162,18 @@ internal static partial class FontSubsetter
     /// <summary>The predefined CMap a composite font's show strings are coded in, when the
     /// library carries its table; null under Identity, an embedded CMap stream or a CMap
     /// without a table (those read as 2-byte codes).</summary>
-    private static PredefinedCMap? CodeMapOf(PdfDictionary fontDict) =>
-        fontDict.GetName("Encoding") is { } name && name is not ("Identity-H" or "Identity-V")
-            ? PredefinedCMap.TryGet(name)
-            : null;
+    private static PredefinedCMap? CodeMapOf(PdfDictionary fontDict, PdfReader reader) =>
+        PredefinedCMap.DeclaredBy(fontDict, reader);
 
     /// <summary>The CIDs a composite font's used codes select: the codes themselves under
     /// Identity or an embedded CMap stream, their table entries under a predefined CMap —
     /// and null under a predefined CMap the library has no table for, since its used
     /// glyphs cannot be told from the rest.</summary>
-    private static HashSet<int>? UsedCids(PdfDictionary fontDict, HashSet<int> charCodes)
+    private static HashSet<int>? UsedCids(PdfDictionary fontDict, HashSet<int> charCodes, PdfReader reader)
     {
-        if (fontDict.GetName("Encoding") is not { } name || name is "Identity-H" or "Identity-V") return charCodes;
-        var cmap = PredefinedCMap.TryGet(name);
-        if (cmap is null) return null;
+        var cmap = CodeMapOf(fontDict, reader);
+        if (cmap is null)
+            return fontDict.GetName("Encoding") is null or "Identity-H" or "Identity-V" ? charCodes : null;
         var cids = new HashSet<int>();
         foreach (var code in charCodes) cids.Add(cmap.Cid(code));
         return cids;
@@ -190,6 +188,29 @@ internal static partial class FontSubsetter
         var usedCodes = CollectUsedGlyphs(reader, directCodes);
         if (usedCodes.Count == 0 && directCodes.Count == 0) return;
         SubsetCidFonts(reader, usedCodes, directCodes, resolveNewStream, newlyEmbeddedOnly: true);
+    }
+
+    /// <summary>Cut the programs of <paramref name="fonts"/> - simple TrueType fonts this
+    /// session embedded whole, each with the descriptor it was embedded with (the reader
+    /// does not resolve a descriptor that is not written yet) - to the glyphs the document
+    /// shows in them. Every other font keeps its program as it is.</summary>
+    public static void SubsetSimpleFonts(PdfReader reader, Func<int, PdfStream?> resolveNewStream,
+        IReadOnlyDictionary<PdfDictionary, PdfDictionary> fonts)
+    {
+        var su = new FontSubsetState { reader = reader, resolveNewStream = resolveNewStream, newlyEmbeddedOnly = true };
+        su.directCodes = new Dictionary<PdfDictionary, HashSet<int>>();
+        su.usedCodes = CollectUsedGlyphs(su.reader, su.directCodes);
+        if (su.usedCodes.Count == 0 && su.directCodes.Count == 0) return;
+        su.byProgram = new Dictionary<PdfStream,
+            (HashSet<int> subsetCodes, List<(PdfDictionary fontDict, PdfDictionary descriptor, string baseFont, HashSet<int> ownCodes)> fonts, bool isPending)>();
+        foreach (var (fontObjNum, charCodes) in su.usedCodes)
+            if (su.reader.Resolve(new PdfIndirectRef(fontObjNum, 0)) is PdfDictionary fontDict)
+                CollectFontSubsetCodes(su, fontDict, charCodes, fonts.GetValueOrDefault(fontDict));
+        foreach (var (fontDict, charCodes) in su.directCodes)
+            CollectFontSubsetCodes(su, fontDict, charCodes, fonts.GetValueOrDefault(fontDict));
+        foreach (var (fontFileStream, entry) in su.byProgram)
+            if (entry.fonts.TrueForAll(user => fonts.ContainsKey(user.fontDict)))
+                SubsetFontProgram(su, fontFileStream, entry);
     }
 
     /// <summary>

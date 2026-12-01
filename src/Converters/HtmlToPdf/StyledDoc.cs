@@ -687,9 +687,22 @@ internal static partial class HtmlToPdfConverter
     /// non-encodable char resolves to the first fallback face covering it, and adjacent
     /// chars resolving to the same face merge into one segment. A single space between two
     /// same-face non-Latin words stays inside the segment so words don't flap fonts.</summary>
-    private static List<(string Text, Text.Font? Font)> SegmentByFont(string s)
+    /// <summary>The text cut into runs of one face: WinAnsi text (no face: the block's resource draws it),
+    /// then each stretch of characters outside WinAnsi in the face that covers them - the block's
+    /// own face where it has the glyph, else the first fallback that does.</summary>
+    private static List<(string Text, Text.Font? Font)> SegmentByFont(string s, (Text.Font? font, Dictionary<int, int>? cmap) own = default)
     {
         static bool IsAnsi(char c) => c <= 0x7F || Text.Cp1252.TryGetByte(c) is not null;
+        // (a variation selector or a joiner draws nothing: it leaves the text, where it stood as a question mark)
+        if (s.Any(IsSymbolJoinerOrSelector)) s = string.Concat(s.Where(c => !IsSymbolJoinerOrSelector(c)));
+        // (a surrogate pair is one character: it takes its face, and stays whole, as its code point)
+        int UnitsAt(int at) => char.IsSurrogatePair(s, at) ? 2 : 1;
+        Text.Font? FaceAt(int at)
+        {
+            var cp = char.IsSurrogatePair(s, at) ? char.ConvertToUtf32(s, at) : s[at];
+            return own.font?.SourceFontData is not null && own.cmap is { } map && map.TryGetValue(cp, out var gid) && gid != 0
+                ? own.font : ResolveUnicodeFont(s.Substring(at, UnitsAt(at)));
+        }
         var result = new List<(string, Text.Font?)>();
         int i = 0;
         while (i < s.Length)
@@ -701,18 +714,18 @@ internal static partial class HtmlToPdfConverter
                 result.Add((s[start..i], null));
                 continue;
             }
-            var font = ResolveUnicodeFont(s[i].ToString());
+            var font = FaceAt(i);
             while (i < s.Length)
             {
                 var c = s[i];
                 if (IsAnsi(c))
                 {
                     if (c == ' ' && i + 1 < s.Length && !IsAnsi(s[i + 1])
-                        && ReferenceEquals(ResolveUnicodeFont(s[i + 1].ToString()), font)) { i++; continue; }
+                        && ReferenceEquals(FaceAt(i + 1), font)) { i++; continue; }
                     break;
                 }
-                if (!ReferenceEquals(ResolveUnicodeFont(c.ToString()), font)) break;
-                i++;
+                if (!ReferenceEquals(FaceAt(i), font)) break;
+                i += UnitsAt(i);
             }
             result.Add((s[start..i], font));
         }

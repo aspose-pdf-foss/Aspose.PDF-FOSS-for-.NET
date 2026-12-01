@@ -19,6 +19,30 @@ internal static partial class HtmlToPdfConverter
     private static bool IsRuleSelector(string selector)
         => SafeRegex.IsMatch(selector.Trim(), @"^hr(?:\[[^\]]*\]|[.#][\w-]+|:[\w-]+)*(?:\s*,\s*hr(?:\[[^\]]*\]|[.#][\w-]+|:[\w-]+)*)*$", RegexOptions.IgnoreCase);
 
+    /// <summary>A one-class selector (`.name`) whose class the markup carries, and on table cells alone.</summary>
+    private static bool ClassStandsOnCellsOnly(string markup, string selector)
+    {
+        var name = selector.Trim();
+        if (!SafeRegex.IsMatch(name, @"^\.[\w-]+$")) return false;
+        var carriers = SafeRegex.Matches(markup,
+            @"<(?<tag>[a-zA-Z][\w-]*)\b[^>]*\bclass\s*=\s*(?:""[^""]*|'[^']*|[^\s>""']*)(?<![\w-])" + Regex.Escape(name[1..]) + @"(?![\w-])",
+            RegexOptions.IgnoreCase);
+        return carriers.Count > 0
+            && carriers.All(m => m.Groups["tag"].Value.Equals("td", StringComparison.OrdinalIgnoreCase)
+                || m.Groups["tag"].Value.Equals("th", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The selector is one class and every element that carries it stands inside a table.</summary>
+    private static bool ClassStandsInsideTablesOnly(string markup, string selector)
+    {
+        var name = selector.Trim();
+        if (!SafeRegex.IsMatch(name, @"^\.[\w-]+$")) return false;
+        var carrier = @"\bclass\s*=\s*(?:""[^""]*|'[^']*|[^\s>""']*)(?<![\w-])" + Regex.Escape(name[1..]) + @"(?![\w-])";
+        if (!SafeRegex.IsMatch(markup, carrier, RegexOptions.IgnoreCase)) return false;
+        var outside = SafeRegex.Replace(markup, @"<table\b[\s\S]*</table\s*>", "", RegexOptions.IgnoreCase);
+        return !SafeRegex.IsMatch(outside, carrier, RegexOptions.IgnoreCase);
+    }
+
     /// <summary>A selector addressing a form control only (input, textarea, select, button).</summary>
     private static bool IsControlSelector(string selector)
         => SafeRegex.IsMatch(selector.Trim(), @"^(?:input|textarea|select|button)(?:\[[^\]]*\]|\.[\w-]+|:[\w-]+)*(?:\s*,\s*(?:input|textarea|select|button)(?:\[[^\]]*\]|\.[\w-]+|:[\w-]+)*)*$", RegexOptions.IgnoreCase);
@@ -297,7 +321,7 @@ internal static partial class HtmlToPdfConverter
     private static (double asc, double sum)? WinMetricsFor(string family)
     {
         if (string.IsNullOrEmpty(family)) return null;
-        if (_winMetricsCache.TryGetValue(family, out var cached)) return cached;
+        if (Text.FontRepository.FaceCache(_winMetricsCache, family).TryGetValue(family, out var cached)) return cached;
         (double, double)? m = null;
         try
         {
@@ -312,7 +336,7 @@ internal static partial class HtmlToPdfConverter
             }
         }
         catch { /* face without usable metrics: stay on the legacy model */ }
-        _winMetricsCache[family] = m;
+        Text.FontRepository.FaceCache(_winMetricsCache, family)[family] = m;
         return m;
     }
 
@@ -320,13 +344,24 @@ internal static partial class HtmlToPdfConverter
     /// shorthand first, then longhands override — with em lengths resolved against
     /// <paramref name="emPt"/> (an inline body margin's em is the body's own font
     /// size, not the converter's 11 pt default that TryParseLength assumes).</summary>
+    private static readonly Regex MarginEmRx = new(@"^(-?(?:\d+(?:\.\d+)?|\.\d+))\s*em$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout);
+
+    private static readonly Regex MarginShorthandRx = new(@"(?<![-\w])margin\s*:\s*([^;]+)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout);
+
+    /// <summary>Each margin longhand's declaration, by side.</summary>
+    private static readonly (Regex Rx, int Side)[] MarginLonghandRx = new[] { "margin-top", "margin-right", "margin-bottom", "margin-left" }
+        .Select((name, side) => (new Regex(@"(?<![-\w])" + name + @"\s*:\s*([^;]+)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout), side)).ToArray();
+
     private static (double top, double right, double bottom, double left) ParseInlineMarginBox(
         string decl, double emPt)
     {
         double Len(string v)
         {
             v = v.Trim();
-            var em = SafeRegex.Match(v, @"^(-?(?:\d+(?:\.\d+)?|\.\d+))\s*em$", RegexOptions.IgnoreCase);
+            var em = SafeRegex.Match(MarginEmRx, v);
             if (em.Success)
                 return double.Parse(em.Groups[1].Value,
                     System.Globalization.CultureInfo.InvariantCulture) * emPt;
@@ -335,7 +370,7 @@ internal static partial class HtmlToPdfConverter
             return 0;
         }
         double top = 0, right = 0, bottom = 0, left = 0;
-        var sh = SafeRegex.Match(decl, @"(?<![-\w])margin\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
+        var sh = SafeRegex.Match(MarginShorthandRx, decl);
         if (sh.Success)
         {
             var parts = sh.Groups[1].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -352,15 +387,18 @@ internal static partial class HtmlToPdfConverter
                 };
             }
         }
-        foreach (var (name, set) in new (string, Action<double>)[]
-                 {
-                     ("margin-top", x => top = x), ("margin-right", x => right = x),
-                     ("margin-bottom", x => bottom = x), ("margin-left", x => left = x),
-                 })
+        foreach (var (rx, side) in MarginLonghandRx)
         {
-            var m = SafeRegex.Match(decl, @"(?<![-\w])" + name + @"\s*:\s*([^;]+)",
-                RegexOptions.IgnoreCase);
-            if (m.Success) set(Len(m.Groups[1].Value));
+            var m = SafeRegex.Match(rx, decl);
+            if (!m.Success) continue;
+            var len = Len(m.Groups[1].Value);
+            switch (side)
+            {
+                case 0: top = len; break;
+                case 1: right = len; break;
+                case 2: bottom = len; break;
+                default: left = len; break;
+            }
         }
         return (top, right, bottom, left);
     }
@@ -750,6 +788,12 @@ internal static partial class HtmlToPdfConverter
     private static double? ImgRuleMaxWidthPt(IReadOnlyDictionary<string, Dictionary<string, string>>? css)
         => css is not null && css.TryGetValue("img", out var imgRule)
             && imgRule.TryGetValue("max-width", out var mw) ? TryParseLength(mw.Trim()) : null;
+
+    /// <summary>Whether the sheet's `img` rule states <paramref name="side"/> (width or height) as auto: the
+    /// rule outranks the tag's attribute, so the picture keeps its own size on that side.</summary>
+    private static bool ImgRuleSideAuto(IReadOnlyDictionary<string, Dictionary<string, string>>? css, string side)
+        => css is not null && css.TryGetValue("img", out var imgRule)
+            && imgRule.TryGetValue(side, out var v) && v.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase);
 
 
     /// <summary>The family a width-variant name falls back to when the variant is not

@@ -62,7 +62,19 @@ internal static partial class TaggedContentRenderer
                 var objr = new PdfDictionary();
                 objr.Set("Type", new PdfName("OBJR"));
                 objr.Set("Obj", annotRef);
-                if (link._dict.Get("K") is PdfArray linkK) linkK.Add(objr);
+                // (a link drawn in one piece holds a bare MCID: it becomes the array the OBJR joins)
+                switch (link._dict.Get("K"))
+                {
+                    case PdfArray linkK:
+                        linkK.Add(objr);
+                        break;
+                    case null:
+                        link._dict.Set("K", objr);
+                        break;
+                    case var single:
+                        link._dict.Set("K", new PdfArray { single, objr });
+                        break;
+                }
             }
             return nextKey;
         }

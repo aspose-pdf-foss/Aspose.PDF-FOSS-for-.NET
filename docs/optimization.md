@@ -64,9 +64,10 @@ doc.Save("optimized.pdf");
 program; `UnembedFonts` drops the embedded programs of fonts a viewer can
 supply itself (the Standard 14 and installed system faces).
 
-Some options are stored for API compatibility only: `CompressObjects`,
-`AllowReusePageContent`,
-`RemovePrivateInfo`, `ImageCompressionOptions.Encoding` / `ImageEncoding`
+`CompressObjects` packs the saved objects into object streams, and
+`RemovePrivateInfo` removes the private application data (`/PieceInfo`) that
+pages and forms carry. Some options are stored for API compatibility only:
+`AllowReusePageContent`, `ImageCompressionOptions.Encoding` / `ImageEncoding`
 (values `Unchanged`, `Jpeg`, `Flate`, `Jpeg2000`; the original encoding is
 kept) and `ImageCompressionOptions.Version`. `CompressAllContentStreams` is
 always in effect: every stream written without a filter is Flate-compressed
@@ -230,6 +231,19 @@ Further options: `LogStream` (instead of a file), `IccProfileFileName` /
 `FontEmbeddingOptions`, `AlignText`, `AutoTaggingSettings` (for the `A`
 levels), `OptimizeFileSize` and `IsTransferInfo`.
 
+A `PDF_X_1A` or `PDF_X_3` conversion restates what the document paints in RGB -
+content, forms, patterns, annotation appearances, images and shadings - in the
+four process inks: through the press profile `IccProfileFileName` names, which
+becomes the output intent, or without one through a built-in table that
+approximates the registered condition (CGATS TR 001) the output intent then names.
+A JPEG stays a JPEG, and an image with a partly clear soft mask is made opaque
+over what lies beneath it. `Document.FlattenTransparency()` restates a document's
+transparency in opaque graphics outside any conversion: what was painted through
+constant alpha, a blend mode or a soft mask leaves the content (text stays,
+invisible, so it is still found and extracted), and wherever the page would then
+look different its former look is drawn over it as an opaque 300 DPI picture cut
+to the pixels that changed.
+
 Conversion is refused in four cases:
 
 - **A signed document.** Conformance conversion rewrites the file and would
@@ -300,7 +314,8 @@ standard `AttributeName` singletons such as `AttributeName.BlockAlign_Middle` an
 Two things only the caller knows, and PDF/UA requires both:
 
 - **The language.** Set it before converting:
-  `doc.TaggedContent.SetLanguage("en-US")`.
+  `doc.TaggedContent.SetLanguage("en-US")`. A conversion that tags a document
+  stating no language states `en-US`, which is right only for English text.
 - **Alternative text for figures.** After the conversion, every image that is
   content is a `FigureElement`; describe each one before saving:
 

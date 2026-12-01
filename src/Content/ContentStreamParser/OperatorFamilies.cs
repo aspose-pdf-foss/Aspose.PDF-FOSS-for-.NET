@@ -138,13 +138,22 @@ internal sealed partial class ContentStreamParser
     {
         _currentFontKey = fontName;
         if (fonts is null || !fonts.TryGetValue(fontName, out var fontDict)) return;
-        _currentToUnicode = Text.TextAbsorber.ParseToUnicodeFromDict(fontDict, _reader)
-            ?? BuildEncodingToUnicode(fontDict, _reader);
-        try { _currentMetrics = Text.FontMetrics.FromFontDict(fontDict, _reader); }
-        catch { _currentMetrics = null; }
-        try { _currentCidInfo = Text.CidFontInfo.TryBuild(fontDict, _reader); }
-        catch { _currentCidInfo = null; }
+        // (a font the content selects again and again - every line of a page sets its own - is read once for the parser)
+        if (!_fontReads.TryGetValue(fontDict, out var read))
+        {
+            read.ToUnicode = Text.TextAbsorber.ParseToUnicodeFromDict(fontDict, _reader)
+                ?? BuildEncodingToUnicode(fontDict, _reader);
+            try { read.Metrics = Text.FontMetrics.FromFontDict(fontDict, _reader); }
+            catch { read.Metrics = null; }
+            try { read.CidInfo = Text.CidFontInfo.TryBuild(fontDict, _reader); }
+            catch { read.CidInfo = null; }
+            _fontReads[fontDict] = read;
+        }
+        (_currentToUnicode, _currentMetrics, _currentCidInfo) = read;
     }
+
+    // How each font dictionary the content has selected reads: its codes' text, its advances and its CID layout.
+    private readonly Dictionary<PdfDictionary, (Dictionary<int, string>? ToUnicode, Text.FontMetrics? Metrics, Text.CidFontInfo? CidInfo)> _fontReads = new();
 
     /// <summary>The font is part of the graphics state (PDF 32000 §8.4.1): restoring the state restores the font text was
     /// shown in before it was saved - a header drawn in its own font inside q/Q leaves the text after it in the font it had.</summary>

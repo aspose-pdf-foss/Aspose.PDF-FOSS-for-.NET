@@ -43,6 +43,7 @@ public sealed partial class PdfToHtmlConverter
         ct.wordSpacing = 0;
         ct.pendingTjNum = 0;
         ct.groupTjNum = 0;
+        ct.groupSqueezePt = 0;
         ct.groupChars = 0;
 
         ct.tlm = new CtmState();

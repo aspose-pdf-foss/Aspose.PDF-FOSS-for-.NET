@@ -100,10 +100,9 @@ public sealed partial class Document : IDisposable
         pc.pendingFlows = new List<(FlowLayout flow, int slotStart, int slotEnd)>();
         pc.pendingTocEmits = new List<(Page tocPage, string fontName, List<Page> contPages,
             System.Collections.Generic.List<(int slot, byte[] preLeader, double textEnd, double lastY,
-                double entrySize, string entryFace, Text.TabLeaderType leader, double rightStop,
+                double entrySize, TocEntryFace entryFace, Text.TabLeaderType leader, double rightStop,
                 bool showNumbers, bool underline, string prefix, double x0, Page? destPage, int fallbackIdx,
-                Rectangle linkRect, Heading heading, string lastLine, double lastX,
-                System.Func<string, double>? measure)> entries)>();
+                Rectangle linkRect, Heading heading, string lastLine, double lastX)> entries)>();
         pc.pagesSnapshot = Pages.ToList();
         pc.headingAutoCounters = new Dictionary<int, int>();
         foreach (var page in pc.pagesSnapshot.Where(page => laysOut is null || laysOut(page)))
@@ -160,6 +159,9 @@ public sealed partial class Document : IDisposable
         // it were inserted, which puts it after pages it precedes.
         for (var i = 1; i < slotOwner.Length; i++)
             slotOwner[i] ??= slotOwner[i - 1];
+        // One with no claimed slot before it belongs with the slot after it.
+        for (var i = slotOwner.Length - 2; i >= 0; i--)
+            slotOwner[i] ??= slotOwner[i + 1];
         // Keyed by the owner's PAGE NUMBER, not the Page object: two flows can carry
         // different Page instances for the same page, and keying on the object then counts
         // each one's insertions separately — both land at the same slot and the later one
@@ -203,6 +205,8 @@ public sealed partial class Document : IDisposable
             {
                 MergePageFontResources(owner, newPage);
                 newPage.InheritDeferredStamps(owner);
+                // It shows what its owner shows: the content was laid out inside the owner's crop box.
+                if (owner.RotateDegrees % 360 == 0 && owner.StatedCropBox is { } shown) newPage.CropBox = shown;
             }
             var defaultFont = Table.RegisterFont(newPage);
             if (owner is not null)
@@ -343,10 +347,9 @@ public sealed partial class Document : IDisposable
     private void EmitDeferredTocLeaders(
         List<(Page tocPage, string fontName, List<Page> contPages,
         System.Collections.Generic.List<(int slot, byte[] preLeader, double textEnd, double lastY,
-            double entrySize, string entryFace, Text.TabLeaderType leader, double rightStop,
+            double entrySize, TocEntryFace entryFace, Text.TabLeaderType leader, double rightStop,
             bool showNumbers, bool underline, string prefix, double x0, Page? destPage, int fallbackIdx,
-            Rectangle linkRect, Heading heading, string lastLine, double lastX,
-            System.Func<string, double>? measure)> entries)> pendingTocEmits,
+            Rectangle linkRect, Heading heading, string lastLine, double lastX)> entries)> pendingTocEmits,
         List<(FlowLayout flow, int slotStart, int slotEnd)> pendingFlows,
         List<Page> overflowPageRefs)
     {

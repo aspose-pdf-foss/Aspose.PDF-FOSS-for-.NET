@@ -20,6 +20,36 @@ internal static partial class HtmlToPdfConverter
         "text", "password", "email", "tel", "url", "number", "search", "date", "datetime-local", "month", "week", "time",
     };
 
+    /// <summary>The radio groups a document's styled-flow cells have opened, by the name their buttons share.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Document, Dictionary<string, (Forms.RadioButtonField Field, HashSet<string> Values)>> MetricRadioGroups = new();
+
+    /// <summary>A cell's radio button joins the group its name makes (a nameless one is a group of its own): the
+    /// option is named by the button's value - else by the group and its place - drawn as a circle with a visible
+    /// border, and the last button marked checked is the group's choice.</summary>
+    private static void AddMetricRadioOption(Document doc, Page page, Rectangle rect, string group, string value, bool isChecked)
+    {
+        var groups = MetricRadioGroups.GetOrCreateValue(doc);
+        var key = group.Length > 0 ? group : "__cellradio" + groups.Count;
+        if (!groups.TryGetValue(key, out var entry))
+        {
+            var field = new Forms.RadioButtonField(page);
+            if (group.Length > 0) field.PartialName = group;
+            doc.Form.Add(field, page.Number);
+            entry = (field, new HashSet<string>(StringComparer.Ordinal) { RadioOffState });
+            groups[key] = entry;
+        }
+        var place = entry.Values.Count - 1;
+        var option = new Forms.RadioButtonOptionField(page, rect)
+        {
+            Style = Forms.BoxStyle.Circle,
+            OptionName = value.Length > 0 && entry.Values.Add(value) ? value : key + "_" + place,
+        };
+        if (!entry.Values.Contains(option.OptionName)) entry.Values.Add(option.OptionName);
+        option.Characteristics.Border = System.Drawing.Color.Black;
+        entry.Field.Add(option);
+        if (isChecked) entry.Field.Selected = entry.Values.Count - 1;
+    }
+
     /// <summary>An input in a cell. A checkbox that opens the cell is an inline REPLACED box: a
     /// 13 px box on the line's baseline, its AcroForm widget one point inside it, and nothing
     /// drawn in the page content - only a checkbox that opens the cell is modelled, the corpus
@@ -30,9 +60,11 @@ internal static partial class HtmlToPdfConverter
     {
         if (mt.mps.cell is not { } cell || tok.Attributes is not { } attrs) return;
         var type = attrs.TryGetValue("type", out var t) && t is not null ? t.Trim().ToLowerInvariant() : "text";
-        if (type == "checkbox")
+        if (type == "checkbox" || (type == "radio" && mt.stdSerif))
         {
             if (cell.LeadCheckboxName is not null || !MetricTextIsBlank(mt.text)) return;
+            cell.LeadIsRadio = type == "radio";
+            cell.LeadRadioValue = attrs.TryGetValue("value", out var rbValue) && rbValue is not null ? rbValue.Trim() : "";
             cell.LeadCheckboxName = attrs.TryGetValue("name", out var cbName) && cbName.Trim().Length > 0 ? cbName.Trim() : "";
             cell.LeadCheckboxChecked = attrs.ContainsKey("checked");
             if (mt.mps.uaFormCells && attrs.TryGetValue("style", out var cbSt) && cbSt is not null
@@ -79,9 +111,12 @@ internal static partial class HtmlToPdfConverter
         if (!mt.mps.uaFormCells || mt.mps.cell is not { } cell || tok.Attributes is not { } attrs) return;
         var box = new MetricInputBox
         {
-            Name = attrs.TryGetValue("name", out var n) && n is not null ? n.Trim() : "",
+            Name = ControlNameOrId(attrs),
             AfterText = !MetricTextIsBlank(mt.text),
             Multiline = true,
+            // (the text between its tags is what the control holds)
+            Value = tok.IsSelfClosing ? "" : DecodeEntities(ControlBodyMarkup(mt.tokenMarkup, tok, "textarea")).Trim(),
+            ReadOnly = attrs.ContainsKey("readonly"),
         };
         var bag = MetricControlStyleBag(mt, "textarea", attrs);
         ReadMetricControlWidth(box, bag);
@@ -97,6 +132,7 @@ internal static partial class HtmlToPdfConverter
     /// a `width:140px` class select lays out 110.25 x 12.656 in an 8 pt Tahoma cell; 106.5 unclassed).</summary>
     private static void OpenMetricSelect(MetricTableState mt, Token tok)
     {
+        if (mt.mps.uaFormCells && !mt.mps.ptFormCells) { OpenUaFormSelect(mt, tok); return; }
         if (!mt.mps.ptFormCells || mt.mps.cell is not { } cell || tok.Attributes is not { } attrs) return;
         var box = new MetricInputBox
         {
@@ -118,6 +154,101 @@ internal static partial class HtmlToPdfConverter
         (cell.InputBoxes ??= new List<MetricInputBox>()).Add(box);
         // the options between the tags are the control's, never the cell's text
         if (!tok.IsSelfClosing) { mt.mps.hiddenTag = "select"; mt.mps.hiddenDepth = 1; }
+    }
+
+    /// <summary>A select in a UA form cell: a replaced box like a text input whose widget is a combo box of its
+    /// options, the chosen one its value - as wide as its style says, else as its longest option and its arrow.</summary>
+    private static void OpenUaFormSelect(MetricTableState mt, Token tok)
+    {
+        if (mt.mps.cell is not { } cell || tok.Attributes is not { } attrs) return;
+        var box = new MetricInputBox { Name = ControlNameOrId(attrs), AfterText = !MetricTextIsBlank(mt.text), Options = new List<string>() };
+        string? chosen = null;
+        if (!tok.IsSelfClosing)
+            foreach (Match option in SafeRegex.Matches(ControlBodyMarkup(mt.tokenMarkup, tok, "select"), @"<option\b(?<a>[^>]*)>(?<t>[^<]*)", RegexOptions.IgnoreCase))
+            {
+                var text = CollapseWs(DecodeEntities(option.Groups["t"].Value)).Trim();
+                box.Options.Add(text);
+                if (chosen is null && SafeRegex.IsMatch(option.Groups["a"].Value, @"\bselected\b", RegexOptions.IgnoreCase)) chosen = text;
+            }
+        box.Value = chosen ?? (box.Options.Count > 0 ? box.Options[0] : "");
+        var bag = MetricControlStyleBag(mt, "select", attrs);
+        ReadMetricControlWidth(box, bag);
+        var declared = box.WidthPt > 0 || box.WidthFrac > 0;
+        SizeMetricControlBox(box, bag, attrs, cell.Face ?? mt.face);
+        if (!declared)
+        {
+            double widest = 0;
+            foreach (var option in box.Options) widest = Math.Max(widest, MeasureFaceText(box.Face ?? mt.face, option, box.FontSize));
+            box.WidthPt = box.IntrinsicWidthPt = widest + UaSelectArrowPt;
+        }
+        (cell.InputBoxes ??= new List<MetricInputBox>()).Add(box);
+        // the options between the tags are the control's, never the cell's text
+        if (!tok.IsSelfClosing) { mt.mps.hiddenTag = "select"; mt.mps.hiddenDepth = 1; }
+    }
+
+    /// <summary>What a select's box holds beside its longest option: its drop-down arrow and its chrome (24 px).</summary>
+    private const double UaSelectArrowPt = 18.0;
+    /// <summary>A combo box's widget stands a quarter point inside its select's box on every side.</summary>
+    private const double UaSelectWidgetInsetPt = 0.25;
+
+    /// <summary>The clip box a div's own style states: an absolute height and an overflow (of both axes, or of
+    /// either) other than visible; null otherwise.</summary>
+    private static ClipBox? ReadClipBox(Token tok)
+    {
+        if (tok.Attributes is not { } attrs || !attrs.TryGetValue("style", out var style) || style is null) return null;
+        var bag = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var groups in SafeRegex.Matches(StyleDeclRx, style).Select(d => d.Groups)) bag[groups[1].Value.Trim()] = groups[2].Value.Trim();
+        string? Flow(string prop) => bag.TryGetValue(prop, out var v) ? v.ToLowerInvariant() : null;
+        var y = Flow("overflow-y") ?? Flow("overflow");
+        var x = Flow("overflow-x") ?? Flow("overflow");
+        bool Clips(string? v) => v is "hidden" or "clip" or "scroll" or "auto";
+        if (!Clips(y) && !Clips(x)) return null;
+        if (!bag.TryGetValue("height", out var height) || TryParseLength(height) is not { } heightPt || heightPt <= 0) return null;
+        var box = new ClipBox { HeightPt = heightPt, Scrolls = y is "scroll" or "auto" };
+        if (bag.TryGetValue("width", out var width)) box.WidthFrac = PercentFraction(width);
+        if (bag.TryGetValue("background-color", out var fill) && ParseCssColor(fill) is { } fillCol) box.Fill = fillCol;
+        var solid = bag.TryGetValue("border-style", out var borderStyle) && borderStyle.Contains("solid", StringComparison.OrdinalIgnoreCase);
+        if (solid && bag.TryGetValue("border-width", out var borderWidth) && TryParseLength(borderWidth) is > 0 and var borderPt) box.BorderPt = borderPt;
+        if (bag.TryGetValue("border", out var border) && CssBorderShorthand(border) is { } side) { box.BorderPt = side.W; }
+        if (bag.TryGetValue("border-color", out var borderColor) && ParseCssColor(borderColor) is { } borderCol) box.BorderCol = borderCol;
+        return box;
+    }
+
+    /// <summary>While a clip box's grids are drawn: the page and the height its foot stands at. A control whose box
+    /// reaches under that foot is not made (a field cannot be clipped). Per conversion, so per thread.</summary>
+    [ThreadStatic]
+    private static (Page Page, double FootY)? _controlClipFoot;
+
+    private static bool UnderClipFoot(Page page, double bottomY)
+        => _controlClipFoot is { } clip && (!ReferenceEquals(clip.Page, page) || bottomY < clip.FootY - 0.01);
+
+    /// <summary>The scroll bar of a box that scrolls: a 15 px track down its right edge and the thumb at its head,
+    /// as long as the share of the content the box shows.</summary>
+    private static void DrawClipScrollBar(Page page, double right, double top, double height, double contentH)
+    {
+        const double TrackPt = 11.25, ThumbInsetPt = 2.25, MinThumbPt = 12.0;
+        DrawBox(page, right - TrackPt, top - height, TrackPt, height, border: null, borderWidth: 0, fill: Color.FromArgb(241, 241, 241));
+        if (contentH <= height) return;
+        var thumb = Math.Max(MinThumbPt, (height - 2 * TrackPt) * height / contentH);
+        DrawBox(page, right - TrackPt + ThumbInsetPt, top - TrackPt - thumb, TrackPt - 2 * ThumbInsetPt, thumb,
+            border: null, borderWidth: 0, fill: Color.FromArgb(193, 193, 193));
+    }
+
+    /// <summary>A control's field name: its name attribute, else its id.</summary>
+    private static string ControlNameOrId(Dictionary<string, string> attrs)
+    {
+        if (attrs.TryGetValue("name", out var name) && !string.IsNullOrWhiteSpace(name)) return name.Trim();
+        return attrs.TryGetValue("id", out var id) && id is not null ? id.Trim() : "";
+    }
+
+    /// <summary>The markup between a control's opening tag and its closing one, read off the table's source at the
+    /// token's own span; empty where the span is not this table's.</summary>
+    private static string ControlBodyMarkup(string tableHtml, Token tok, string tag)
+    {
+        if (tok.SrcEnd <= tok.SrcIndex || tok.SrcEnd > tableHtml.Length
+            || string.Compare(tableHtml, tok.SrcIndex, "<" + tag, 0, tag.Length + 1, StringComparison.OrdinalIgnoreCase) != 0) return "";
+        var close = tableHtml.IndexOf("</" + tag, tok.SrcEnd, StringComparison.OrdinalIgnoreCase);
+        return close < 0 ? "" : tableHtml.Substring(tok.SrcEnd, close - tok.SrcEnd);
     }
 
     /// <summary>The select's box past its unrounded line: 1 px border and 1 px padding above and below.</summary>
@@ -402,17 +533,75 @@ internal static partial class HtmlToPdfConverter
                 x += w + box.AdvanceExtraPt;
                 continue;
             }
-            var field = new Forms.TextBoxField(page, new Rectangle(bx, top - h, bx + w, top));
-            if (box.Name.Length > 0) field.PartialName = box.Name;
-            if (box.Multiline) field.Multiline = true;
-            if (box.Value.Length > 0) field.Value = box.Value;
-            mr.doc.Form.Add(field, page.Number);
-            // the value sets in the control's own font at its own size
-            if (box.FontSize > 0)
-                field.DefaultAppearance = new Annotations.DefaultAppearance(box.Face ?? mr.mFace, box.FontSize, System.Drawing.Color.Black);
-            DrawBox(page, bx + UaInputBorderPt / 2, top - h + UaInputBorderPt / 2,
-                w - UaInputBorderPt, h - UaInputBorderPt,
-                border: Color.Black, borderWidth: UaInputBorderPt, fill: null);
+            AddControlBoxField(mr.doc, page, box, bx, top, w, h, mr.mFace);
+            x += w + box.AdvanceExtraPt;
+        }
+    }
+
+    /// <summary>A control box's field on the form at its place: a combo box of a select's options, a quarter point
+    /// inside the box, or a text field (a text area's of many lines) in the 1 pt black rule the flow draws round it.</summary>
+    private static void AddControlBoxField(Document doc, Page page, MetricInputBox box, double bx, double top, double w, double h, string cellFace)
+    {
+        if (UnderClipFoot(page, top - h)) return;
+        if (box.Options is { } options)
+        {
+            var combo = NewComboBox(page, new Rectangle(bx + UaSelectWidgetInsetPt, top - h + UaSelectWidgetInsetPt,
+                bx + w - UaSelectWidgetInsetPt, top - UaSelectWidgetInsetPt), options, box.Name.Length > 0 ? box.Name : null);
+            if (box.Value.Length > 0) combo.Value = box.Value;
+            doc.Form.Add(combo, page.Number);
+            return;
+        }
+        var field = new Forms.TextBoxField(page, new Rectangle(bx, top - h, bx + w, top));
+        if (box.Name.Length > 0) field.PartialName = box.Name;
+        if (box.Multiline) field.Multiline = true;
+        if (box.Value.Length > 0) field.Value = box.Value;
+        if (box.ReadOnly) field.ReadOnly = true;
+        doc.Form.Add(field, page.Number);
+        // the value sets in the control's own font at its own size
+        if (box.FontSize > 0)
+            field.DefaultAppearance = new Annotations.DefaultAppearance(box.Face ?? cellFace, box.FontSize, System.Drawing.Color.Black);
+        DrawBox(page, bx + UaInputBorderPt / 2, top - h + UaInputBorderPt / 2,
+            w - UaInputBorderPt, h - UaInputBorderPt,
+            border: Color.Black, borderWidth: UaInputBorderPt, fill: null);
+    }
+
+    /// <summary>The grey of a check box's square (Chrome's control border, #767676).</summary>
+    private static readonly Color UaCheckboxSquareGray = Color.FromRgb(0x76 / 255.0, 0x76 / 255.0, 0x76 / 255.0);
+
+    /// <summary>A bordered grid's cell of a UA form page: its leading check box and its control boxes, each a field
+    /// centred on the cell's box, side by side from the cell's content left (or about its middle, or against its
+    /// right, as the cell aligns) - after the last line's text where text precedes them.</summary>
+    private static void RenderGridCellControls(Document doc, Page page, MetricCell mc, double cellX, double cellTop, double boxW, double boxH, double pad, string cellFace, double cellFs)
+    {
+        var contentW = boxW - 2 * pad;
+        double total = mc.LeadCheckboxName is not null ? Table.UaCheckboxWidgetPt + Table.UaCheckboxLeadPt : 0;
+        if (mc.InputBoxes is { } sized)
+            foreach (var box in sized) total += (box.WidthFrac > 0 ? box.WidthFrac * contentW : box.WidthPt) + box.AdvanceExtraPt;
+        var x = cellX + pad;
+        if (mc.Align == HorizontalAlignment.Right) x = cellX + boxW - pad - total;
+        else if (mc.Align == HorizontalAlignment.Center) x = cellX + (boxW - total) / 2;
+        else if (mc.Lines.Length > 0) x += MeasureFaceText(cellFace, mc.Lines[^1] + " ", cellFs);
+        var mid = cellTop - boxH / 2;
+        if (mc.LeadCheckboxName is { } checkName)
+        {
+            var rect = new Rectangle(x, mid - Table.UaCheckboxWidgetPt / 2, x + Table.UaCheckboxWidgetPt, mid + Table.UaCheckboxWidgetPt / 2);
+            if (mc.LeadIsRadio) AddMetricRadioOption(doc, page, rect, checkName, mc.LeadRadioValue, mc.LeadCheckboxChecked);
+            else
+            {
+                var check = new Aspose.Pdf.Forms.CheckboxField(page, rect) { Checked = mc.LeadCheckboxChecked };
+                if (checkName.Length > 0) check.PartialName = checkName;
+                doc.Form.Add(check, page.Number);
+                // (the control's square stands under its field, as Chrome draws it: an unchecked field shows nothing)
+                DrawBox(page, rect.LLX + UaInputBorderPt / 2, rect.LLY + UaInputBorderPt / 2, rect.Width - UaInputBorderPt,
+                    rect.Height - UaInputBorderPt, border: UaCheckboxSquareGray, borderWidth: UaInputBorderPt, fill: null);
+            }
+            x += Table.UaCheckboxWidgetPt + Table.UaCheckboxLeadPt;
+        }
+        if (mc.InputBoxes is not { } boxes) return;
+        foreach (var box in boxes)
+        {
+            var w = box.WidthFrac > 0 ? box.WidthFrac * contentW : box.WidthPt;
+            AddControlBoxField(doc, page, box, x, mid + box.WidgetHPt / 2, w, box.WidgetHPt, cellFace);
             x += w + box.AdvanceExtraPt;
         }
     }
@@ -537,6 +726,10 @@ internal static partial class HtmlToPdfConverter
         public bool AfterText;
         /// <summary>A textarea: a multi-line text field.</summary>
         public bool Multiline;
+        /// <summary>The control may not be edited.</summary>
+        public bool ReadOnly;
+        /// <summary>A select of a UA form cell: its options, the widget a combo box of them.</summary>
+        public List<string>? Options;
         /// <summary>A select: a white box with its chosen option drawn as page text (pt form grids).</summary>
         public bool Select;
         /// <summary>The control's box in its line, pt (0 = the calibrated em box), and the

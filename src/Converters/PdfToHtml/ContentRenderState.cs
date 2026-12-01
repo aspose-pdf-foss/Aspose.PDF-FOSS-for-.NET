@@ -22,6 +22,14 @@ private sealed class ContentRenderState
     public double wordSpacing;
     public double pendingTjNum;
     public double groupTjNum;
+    // How much wider the open line's glyphs are drawn on the page than a browser draws them at the font size
+    // (Tz and a sideways-scaled text matrix), in points: spread over its characters as letter-spacing.
+    public double groupSqueezePt;
+    // Where the open line starts along its baseline (a turned line's pen is an offset from here).
+    public double groupAlong;
+    // The spaces the line's join wrote between shows placed apart, and the gaps they stand for (points).
+    public int groupGapSpaces;
+    public double groupGapPt;
     public int groupChars;
     public Converters.PdfToHtmlConverter.CtmState tlm = null!;
     public Converters.PdfToHtmlConverter.CtmState tm = null!;
@@ -62,8 +70,8 @@ private sealed class ContentRenderState
     // Named colour spaces (cs/CS): a Separation/DeviceN space maps its tint
     // operand through the tint transform into the alternate space; null while a
     // plain component space is selected (component-count mapping applies).
-    public Func<double, (double r, double g, double b)>? fillTintMap;
-    public Func<double, (double r, double g, double b)>? strokeTintMap;
+    public Func<double[], (double r, double g, double b)>? fillTintMap;
+    public Func<double[], (double r, double g, double b)>? strokeTintMap;
     public double cpx;
     public double cpy;
     // The clip a `sh` paints inside: `W`/`W*` mark the path just built as the new
@@ -182,6 +190,9 @@ private sealed class ContentRenderState
     // How many layer boxes each open marked-content region opened, so EMC closes
     // exactly its own.
     public Stack<int> ocDepth = null!;
+    // Per open layer div: the page's SVG buffer set aside while the layer's own graphics are collected, or null
+    // for a layer whose graphics stay on the page (no sidecar to write them to).
+    public Stack<System.Text.StringBuilder?> layerSvgs = new();
     // Text of the line's last merged show, for the overstrike drop. Line state:
     // parked and resumed with the rest.
     public string groupLastShowText = null!;

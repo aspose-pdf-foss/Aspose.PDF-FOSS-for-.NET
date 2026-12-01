@@ -35,6 +35,8 @@ public sealed partial class Document
         public Color? BorderColor;
         public Color? Back;
         public double WidthPt;
+        /// <summary>No width is declared: the table is as wide as its content, at most the content box.</summary>
+        public bool AutoWidth;
         public double[] ColW = System.Array.Empty<double>();
         public double[] RowH = System.Array.Empty<double>();
     }
@@ -48,18 +50,19 @@ public sealed partial class Document
     /// bands and background frame the cell grid; cells sit 2 px apart with their CSS padding;
     /// a cell's line box is its face's hhea line rounded to pixels (Tahoma 11 px = 13 px), the
     /// row as tall as its tallest cell, shorter cells centred; a no-wrap column takes its
-    /// content width, a width:100 % column the rest). False when the table holds anything the
-    /// model has no rule for - the calibrated engines keep it.</summary>
+    /// content width, a width:100 % column the rest; a table that declares no width is as wide
+    /// as its content). False when the table holds anything the model has no rule for - the
+    /// calibrated engines keep it.</summary>
     private bool TryLayoutUaCssTable(HtmlFragmentLayoutState hl, string chunk)
     {
         if (!hl.uaFlowProse) return false;
-        var sheet = TableSheetForChunk(hl.htmlContent, chunk);
-        if (sheet is null) return false;
+        var sheet = TableSheetForChunk(hl.htmlContent, chunk) ?? new Dictionary<string, Dictionary<string, string>>();
         var open = SafeRegex.Match(chunk, @"<table\b([^>]*)>", RegexOptions.IgnoreCase);
         var tableClasses = InlineAttr(open.Groups[0].Value, "class");
-        // The sheet must style THIS table (an element or class rule); a plain table keeps the calibrated engines.
+        // The sheet styles THIS table (an element or class rule), or the table is a bare grid of
+        // text cells; any other table keeps the calibrated engines.
         sheet.TryGetValue("table", out var tableDecls);
-        if (tableDecls is null && !HasClassRule(sheet, "table", tableClasses)) return false;
+        if (tableDecls is null && !HasClassRule(sheet, "table", tableClasses) && !IsBareUaTable(chunk)) return false;
         // A nested table, a spanning cell, a picture or a control: no rule here yet.
         if (SafeRegex.Matches(chunk, @"<\s*table\b", RegexOptions.IgnoreCase).Count > 1
             || SafeRegex.IsMatch(chunk, @"\b(colspan|rowspan)\s*=|<\s*(img|input)\b", RegexOptions.IgnoreCase))
@@ -77,12 +80,56 @@ public sealed partial class Document
         var padAttr = InlineAttr(open.Groups[0].Value, "cellpadding");
         var defaultPad = padAttr is { Length: > 0 } && double.TryParse(padAttr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var padPx)
             ? padPx * CssPxToPt : UaTableCellPaddingPx * CssPxToPt;
-        if (!ParseUaCssTableCells(hl, st, sheet, chunk, t, defaultPad)) return false;
+        if (!ParseUaCssTableCells(hl, st, sheet, chunk, t, defaultPad, decls)) return false;
         ApplyUaTableBox(t, decls, open.Groups[1].Value, st.basePt, st.flow.CurWidth);
         MeasureUaCssColumns(st, t);
         MeasureUaCssRows(st, t);
         EmitUaCssTable(st, t);
         return true;
+    }
+
+    /// <summary>The attributes a bare grid's tags may carry: the ones the UA table model reads.</summary>
+    private static readonly Regex UaBareTableTags = new(
+        @"<\s*(table|thead|tbody|tfoot|tr|td|th)\b(?<attrs>[^>]*)>",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexLimits.Timeout);
+    private static readonly Regex UaBareTableAttr = new(
+        @"([\w-]+)\s*=\s*(?:""[^""]*""|'[^']*'|[^\s>]+)|([\w-]+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexLimits.Timeout);
+
+    /// <summary>The declarations a bare grid's tags may make: the text and box rules the UA table model reads.</summary>
+    private static readonly HashSet<string> UaBareTableCss = new(StringComparer.Ordinal)
+    {
+        "color", "font-family", "font-size", "font-weight", "font-style", "text-decoration", "text-align", "vertical-align",
+        "padding", "padding-top", "padding-bottom", "padding-left", "padding-right", "background", "background-color", "white-space",
+    };
+
+    /// <summary>A table the UA model lays out with no sheet rule of its own: its tags carry only a
+    /// style, a class, an id, the cell padding and spacing or a no-wrap mark - no border, width,
+    /// alignment or colour attribute - and every cell holds content the UA flow sets.</summary>
+    private static bool IsBareUaTable(string chunk)
+    {
+        foreach (var attrs in SafeRegex.Matches(UaBareTableTags, chunk).Select(m => m.Groups["attrs"].Value))
+            foreach (var name in SafeRegex.Matches(UaBareTableAttr, attrs.TrimEnd('/')).Select(a => (a.Groups[1].Success ? a.Groups[1].Value : a.Groups[2].Value).ToLowerInvariant()))
+                if (name is not ("style" or "class" or "id" or "cellpadding" or "cellspacing" or "nowrap")) return false;
+        // (a declaration the model has no rule for - a fixed layout, a width, a border, word breaking - keeps the calibrated engines)
+        foreach (var style in SafeRegex.Matches(UaBareTableTags, chunk).Select(m => InlineAttr(m.Value, "style") ?? ""))
+            foreach (var prop in SafeRegex.Matches(style, @"([-\w]+)\s*:").Select(d => d.Groups[1].Value.ToLowerInvariant()))
+                if (!UaBareTableCss.Contains(prop)) return false;
+        var cells = SafeRegex.Matches(chunk, @"<t([dh])\b[^>]*>(.*?)</t\1\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        return cells.Count > 0 && cells.All(c => string.IsNullOrWhiteSpace(c.Groups[2].Value) || IsUaFlowHtml(c.Groups[2].Value));
+    }
+
+    /// <summary>The properties a cell's text inherits from the table and takes from the cell, as the
+    /// style of an element around the cell's content.</summary>
+    private static string CellTextStyle(Dictionary<string, string> tableDecls, Dictionary<string, string> cellDecls)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var prop in new[] { "color", "font-family", "font-size", "font-weight", "font-style", "text-decoration" })
+        {
+            if (!cellDecls.TryGetValue(prop, out var v) && !tableDecls.TryGetValue(prop, out v)) continue;
+            sb.Append(prop).Append(':').Append(v.Replace('"', '\'')).Append(';');
+        }
+        return sb.ToString();
     }
 
     /// <summary>The table's face: the first family of its font-family list that loads (else
@@ -137,7 +184,8 @@ public sealed partial class Document
     /// <summary>Rows and cells: each cell's inline pieces in the table face (bold when its
     /// rules say so), its padding, wrap, width and alignment rules. A cell rule declaring a
     /// border keeps the calibrated engines.</summary>
-    private static bool ParseUaCssTableCells(HtmlFragmentLayoutState hl, HtmlInlineFlowState st, IReadOnlyDictionary<string, Dictionary<string, string>> sheet, string chunk, UaCssTable t, double defaultPad)
+    private static bool ParseUaCssTableCells(HtmlFragmentLayoutState hl, HtmlInlineFlowState st, IReadOnlyDictionary<string, Dictionary<string, string>> sheet, string chunk, UaCssTable t, double defaultPad,
+        Dictionary<string, string> tableDecls)
     {
         sheet.TryGetValue("td", out var tdRule);
         foreach (Match rm in SafeRegex.Matches(chunk, @"<tr\b[^>]*>(.*?)</tr\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline))
@@ -153,7 +201,9 @@ public sealed partial class Document
                 var cell = new UaCssCell();
                 var isHeader = groups[1].Value.Equals("h", StringComparison.OrdinalIgnoreCase);
                 var bold = isHeader || SafeRegex.IsMatch(decls.TryGetValue("font-weight", out var fw) ? fw : "", @"bold|[6-9]00", RegexOptions.IgnoreCase);
-                foreach (var b in ParseHtmlFlowBlocks(groups[3].Value, hl, st.basePt, out _, out _))
+                var textStyle = CellTextStyle(tableDecls, decls);
+                var content = textStyle.Length > 0 ? "<span style=\"" + textStyle + "\">" + groups[3].Value + "</span>" : groups[3].Value;
+                foreach (var b in ParseHtmlFlowBlocks(content, hl, st.basePt, out _, out _))
                     foreach (var it in b.Items) { if (bold) { it.Bold = true; } cell.Items.Add(it); }
                 cell.NoWrap = SafeRegex.IsMatch(tag, @"\bnowrap\b", RegexOptions.IgnoreCase)
                     || (decls.TryGetValue("white-space", out var ws) && ws.Contains("nowrap", StringComparison.OrdinalIgnoreCase));
@@ -203,6 +253,7 @@ public sealed partial class Document
         t.WidthPt = contentWidth;
         var wAttr = InlineAttr("<table " + openAttrs + ">", "width");
         if (decls.TryGetValue("width", out var cssW)) wAttr = cssW;
+        t.AutoWidth = wAttr is not { Length: > 0 };
         if (wAttr is { Length: > 0 })
         {
             var pm = SafeRegex.Match(wAttr, @"^\s*([\d.]+)\s*(%|px|pt)?");
@@ -275,6 +326,11 @@ public sealed partial class Document
             for (var i = 0; i < n; i++) if (i != fullIndex) { w[i] = max[i]; others += max[i]; }
             w[fullIndex] = System.Math.Max(min[fullIndex], avail - others);
         }
+        else if (t.AutoWidth && max.Sum() <= avail)
+        {
+            for (var i = 0; i < n; i++) w[i] = max[i];
+            t.WidthPt -= avail - max.Sum();
+        }
         else if (max.Sum() <= avail)
         {
             var sum = max.Sum();
@@ -314,7 +370,7 @@ public sealed partial class Document
                 if (c.Items.Count == 0) c.Lines = new List<HtmlInlineLine>();
                 else c.Lines = BuildInlineLines(st, c.Items, c.NoWrap ? double.MaxValue / 4 : t.ColW[i] - c.PadLeft - c.PadRight);
                 c.ContentH = 0;
-                foreach (var line in c.Lines) { MeasureInlineLine(st, line); c.ContentH += line.Above + line.Below; }
+                foreach (var line in c.Lines) { MeasureInlineLine(st, line, st.strut, st.basePt); c.ContentH += line.Above + line.Below; }
                 t.RowH[r] = System.Math.Max(t.RowH[r], c.ContentH + c.PadTop + c.PadBottom);
             }
     }

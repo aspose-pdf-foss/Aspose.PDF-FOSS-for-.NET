@@ -320,10 +320,16 @@ public sealed partial class TextFragmentAbsorber
         var segX = run.X + run.TmA * advance * run.HScaling;
         var segY = run.Y + run.TmB * advance * run.HScaling;
         var scaledSegW = segW * run.HScaling;
+        // All four corners of the glyph box: a turned run's box is the one that encloses them, not the
+        // box of two opposite corners, which cuts the turned box's other two corners off.
         var (x1, y1) = ApplyCtm(segX + run.TmC * descentOff, segY + run.TmD * descentOff, run.Ctm);
         var (x2, y2) = ApplyCtm(segX + run.TmA * scaledSegW + run.TmC * segAscentH,
                                  segY + run.TmB * scaledSegW + run.TmD * segAscentH, run.Ctm);
-        return new Rectangle(Math.Min(x1, x2), Math.Min(y1, y2), Math.Max(x1, x2), Math.Max(y1, y2));
+        var (x3, y3) = ApplyCtm(segX + run.TmA * scaledSegW + run.TmC * descentOff,
+                                 segY + run.TmB * scaledSegW + run.TmD * descentOff, run.Ctm);
+        var (x4, y4) = ApplyCtm(segX + run.TmC * segAscentH, segY + run.TmD * segAscentH, run.Ctm);
+        return new Rectangle(Math.Min(Math.Min(x1, x2), Math.Min(x3, x4)), Math.Min(Math.Min(y1, y2), Math.Min(y3, y4)),
+            Math.Max(Math.Max(x1, x2), Math.Max(x3, x4)), Math.Max(Math.Max(y1, y2), Math.Max(y3, y4)));
     }
 
     /// <summary>

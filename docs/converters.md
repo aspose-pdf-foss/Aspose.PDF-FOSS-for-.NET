@@ -83,23 +83,35 @@ selectable text layer and everything is inlined as `data:` URIs.
 
 ### `HtmlSaveOptions`
 
-The HTML writer emits absolute-positioned text and keeps link annotations as
-anchor tags. The string-returning converter methods apply all styling inline
-on the elements and inline images as base64 `data:` URIs; the file save
-writes a stylesheet and externalises images as described above. Of the
-configuration fields, the writer consults `ExplicitListOfSavedPages`,
+By default (`FixedLayout = true`) the HTML writer emits absolute-positioned text
+over the page graphics and keeps link annotations as anchor tags; every
+annotation with an appearance shows on the page as a viewer draws it.
+`FixedLayout = false` writes a flow document instead: paragraphs that wrap with
+the window, each run in the font, size and colour the page sets it in, pictures
+as images, ruled grids as tables and nothing positioned absolutely. The
+string-returning converter methods apply all styling inline on the elements and
+inline images as base64 `data:` URIs; the file save writes a stylesheet and
+externalises images as described above, and `Save(stream, HtmlSaveOptions)`
+writes the same document with its graphics, images and stylesheet inlined
+unless the custom strategies take them. Of the configuration fields, the writer
+consults `FixedLayout`, `ExplicitListOfSavedPages`,
 `SplitIntoPages`, `SplitCssIntoPages`, `DocumentType`, `Title`,
 `RasterImagesSavingMode`, `PartsEmbeddingMode`, `ImageResolution` (the DPI of
 page-background rasters), `FontSavingMode`, `DefaultFontName`,
-`ExcludeFontNameList`, `FontEncodingStrategy`, `CssClassNamesPrefix`,
-`SpecialFolderForAllImages`, `LettersPositioningMethod`,
+`ExcludeFontNameList`, `FontEncodingStrategy`, `SaveFullFont` (an installed face
+a page names without embedding it ships whole instead of cut to the characters
+the font uses), `CssClassNamesPrefix`,
+`SpecialFolderForAllImages`, `LettersPositioningMethod`, `PreventGlyphsGrouping`,
 `HtmlMarkupGenerationMode`, `SaveTransparentTexts`,
+`SaveShadowedTextsAsTransparentTexts`,
 `TrySaveTextUnderliningAndStrikeoutingInCss`, `UseZOrder`,
+`PageMarginIfAny`, `PageBorderIfAny`, `AdditionalMarginWidthInPoints`,
+`RemoveEmptyAreasOnTopAndBottom`,
 `ConvertMarkedContentToLayers` (optional-content layers as nested boxes) and
 the callbacks `CustomResourceSavingStrategy`, `CustomHtmlSavingStrategy`,
 `CustomCssSavingStrategy`, `CustomStrategyOfCssUrlCreation` and
-`CustomProgressHandler`. The remaining fields (`FixedLayout`,
-`RenderTextAsImage`, `SaveFullFont`, `PageMarginIfAny`, etc.) are accepted for
+`CustomProgressHandler`. The remaining fields (`RenderTextAsImage`,
+`CompressSvgGraphicsIfAny`, `MinimalLineWidth`, etc.) are accepted for
 API compatibility but are not consulted.
 
 ```csharp
@@ -131,10 +143,13 @@ doc.Save("from-html.pdf");
 
 Relative resources (images, stylesheets, fonts) resolve against
 `HtmlLoadOptions.BasePath`. When you load from a file path the base path is
-derived from the file's directory; when you load from a stream, pass it
-explicitly with `new HtmlLoadOptions(basePath)`. `http:` / `https:` image
-references are fetched (an unreachable URL falls back to the `alt` text), and
-`file:` URIs are accepted. A page authored on Windows that references its assets
+derived from the file's directory, and a relative picture the base path you name
+does not hold is still found beside the page; when you load from a stream, pass it
+explicitly with `new HtmlLoadOptions(basePath)`. A `<base href>` or a web-address
+base path resolves relative links and resources as a browser resolves them.
+`http:` / `https:` image references are fetched once per conversion (a picture
+that cannot be fetched or decoded draws a broken-image icon, with its
+`alt` text when it has one), and `file:` URIs are accepted. A page authored on Windows that references its assets
 with backslash separators (`Images\logo.png`) is resolved correctly on Linux
 and macOS as well. Further options: `PageInfo` (page size and margins),
 `IsRenderToSinglePage`, `IsEmbedFonts`, `InputEncoding`, `HtmlMediaType`
@@ -142,7 +157,21 @@ and macOS as well. Further options: `PageInfo` (page size and margins),
 `PageLayoutOption` and `CustomLoaderOfExternalResources`.
 `CreateLogicalStructure = true` also builds a structure tree that mirrors the
 HTML elements (headings, paragraphs, lists, figures, links).
-`ExternalResourcesCredentials` is accepted but not consulted.
+The page is laid out from its style sheets as a browser prints it: rules reach
+their elements through descendant, child and attribute selectors, print media
+queries and `@page` rules apply, blocks are framed, filled and padded as their
+box model states (rounded, dotted and dashed borders, borders on some sides only),
+`display: grid` seats items in its template columns, flex rows, CSS columns and
+tables (with their head repeated on each sheet) flow across pages, absolutely and
+relatively positioned boxes stand at their offsets with `transform`, `opacity`,
+`clip` and `box-shadow`, a page wider than its sheet is scaled onto it, and a
+family the sheet declares with `@font-face` (a file beside the page, a `data:`
+URI or a WOFF) draws in its own program.
+`ExternalResourcesCredentials` are sent with the requests for `http:` / `https:`
+resources. `WithoutExternalResources = true` converts the page without asking a
+web server for anything: a picture or stylesheet that lives there is left
+unloaded, as one that did not answer. `DisableUseOfScripts` is accepted and
+changes nothing - the converter never runs or fetches a page's scripts.
 
 ## PDF to Markdown
 
@@ -303,16 +332,20 @@ doc.Save("figure.pdf");
 `FontsFolders` names the folders searched for the font programs the source asks
 for: a face among the Standard 14 is referenced by name, any other face is
 outlined from the program found in those folders, and a face that cannot be
-found paints no text. A PostScript error ends the program, and the page keeps
-whatever it had painted up to that point. `SuppressErrors` and
+found paints no text. A PostScript error the program does not catch with
+`stopped` ends the program, and the page keeps whatever it had painted up to
+that point. `SuppressErrors` and
 `ConvertFontsToTTF` are accepted for API compatibility but are not currently
 consulted.
 
 The interpreter covers the language core, paths, clipping, transformations,
 colour and tint transforms, sampled images, user paths, forms, tiling
 patterns, character paths, Type 3 fonts, composite fonts (escape and 8/8
-mapping), and text in both the standard faces and any face supplied through
-`FontsFolders`. Smooth shading through `shfill` paints nothing, and the
+mapping), eexec-encrypted font programs, and text in the standard faces, in any
+face supplied through `FontsFolders`, and in the TrueType (Type 42) and CID-keyed
+TrueType fonts a job downloads itself, glyph by glyph included, which are
+embedded with their text readable. Every job of a spool file is converted.
+Smooth shading through `shfill` paints nothing, and the
 raster-device controls (halftones, screens, transfer functions) are accepted
 and ignored.
 

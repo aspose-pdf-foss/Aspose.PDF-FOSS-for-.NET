@@ -104,7 +104,17 @@ public abstract partial class CommonFigureAnnotation : MarkupAnnotation
             if (dash is not null) { b.SetLineCap(1); b.SetDashPattern(dash); }
         }
 
-        if (Dict.GetName("Subtype") == "Circle")
+        var cloud = CloudyBorderIntensity();
+        var reach = CloudyBorder.Reach(cloud);
+        if (cloud > 0 && w > 2 * reach && h > 2 * reach)
+        {
+            // The scallops rise outside the path they follow, so the path is drawn that far in.
+            double cx = x + reach, cy = y + reach, cw = w - 2 * reach, ch = h - 2 * reach;
+            CloudyBorder.AppendPath(b, Dict.GetName("Subtype") == "Circle"
+                ? CloudyBorder.Ellipse(cx, cy, cw, ch)
+                : new List<(double X, double Y)> { (cx, cy), (cx + cw, cy), (cx + cw, cy + ch), (cx, cy + ch) }, cloud);
+        }
+        else if (Dict.GetName("Subtype") == "Circle")
         {
             // Ellipse approximated by four cubic Béziers (kappa = 4/3·(√2−1)).
             const double k = 0.5522847498;

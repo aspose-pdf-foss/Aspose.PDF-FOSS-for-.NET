@@ -103,7 +103,15 @@ public sealed class XFA
     }
 
     /// <summary>The XFA Datasets node, or null when the document has no XFA datasets.</summary>
-    public XmlNode? Datasets => LoadAsNode(_form.GetXfaDatasetsXml());
+    public XmlNode? Datasets
+    {
+        get
+        {
+            // The values set on the AcroForm fields are in the datasets handed out, as a save writes them.
+            _form.SyncAcroFormToXfa();
+            return LoadAsNode(_form.GetXfaDatasetsXml());
+        }
+    }
 
     // Live XDP DOM handed to callers: ONE document carries every packet, and
     // Template is the <template> element INSIDE it — so a node created through
@@ -197,7 +205,12 @@ public sealed class XFA
     /// <summary>Read / write an XFA field by full name (dotted path).</summary>
     public string this[string fieldName]
     {
-        get => _form.GetXfaFieldValueOrWidget(fieldName) ?? string.Empty;
+        get
+        {
+            // A value set on the AcroForm field reads back here before any save.
+            _form.SyncAcroFieldToXfa(fieldName);
+            return _form.GetXfaFieldValueOrWidget(fieldName) ?? string.Empty;
+        }
         set
         {
             _form.SetXfaFieldValue(fieldName, value);

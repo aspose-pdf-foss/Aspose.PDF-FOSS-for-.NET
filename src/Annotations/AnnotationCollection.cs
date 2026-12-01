@@ -277,7 +277,40 @@ public sealed partial class AnnotationCollection : IReadOnlyList<Annotation>
         // has no NormalAppearance to walk.
         if (annotation is HighlightAnnotation hl && _reader.ResolveDict(hl.Dict.Get("AP")) is null)
             hl.UpdateAppearances();
+        if (TryAddFromAnotherDocument(annotation)) return;
         AddDict(annotation.Dict);
+    }
+
+    /// <summary>The objects already brought over from each other document whose annotations
+    /// were added to this page, so an annotation and its popup arrive as one pair.</summary>
+    private Dictionary<PdfReader, Dictionary<int, int>>? _importedFrom;
+
+    /// <summary>An annotation read from another document is added as a copy that belongs to
+    /// this one: its dictionary and everything it refers to - appearance streams, popup,
+    /// the annotation it replies to - are imported, and the page it stood on is read as
+    /// this page. Added by its own dictionary, it would name objects this document does
+    /// not hold. Returns false for an annotation made here or read from this document.</summary>
+    private bool TryAddFromAnotherDocument(Annotation annotation)
+    {
+        var source = annotation.InternalReader;
+        if (source is null || ReferenceEquals(source, _reader) || ReferenceEquals(source, PdfReader.Empty)) return false;
+        if (_reader.OwnerDocument is not { } document || source.OwnerDocument is null) return false;
+
+        _importedFrom ??= new Dictionary<PdfReader, Dictionary<int, int>>();
+        if (!_importedFrom.TryGetValue(source, out var map))
+            _importedFrom[source] = map = new Dictionary<int, int>();
+        var here = document.FindObjectNumber(_pageDict);
+        if (here >= 0 && annotation.Dict.Get("P") is PdfIndirectRef there) map[there.ObjectNumber] = here;
+
+        var number = annotation.ObjectNumber;
+        if (number >= 0 && document.ImportObject(new PdfIndirectRef(number, 0), source, map) is PdfIndirectRef reference
+            && _reader.ResolveDict(reference) is { } numbered)
+        {
+            AddImportedObject(reference, numbered);
+            return true;
+        }
+        AddDict(document.ImportDict(annotation.Dict, source, map));
+        return true;
     }
 
     /// <summary>Add an annotation. When <paramref name="considerRotation"/> is true and the

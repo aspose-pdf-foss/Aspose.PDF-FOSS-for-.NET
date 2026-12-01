@@ -54,10 +54,12 @@ internal static partial class PdfAValidator
         CheckUaFonts(document, report, forConversion);
         CheckUaAnnotations(document, report);
         var structure = ReadStructureTree(document);
+        CheckUaRoleMap(document, structure, report);
         CheckUaParentTree(document, structure, report);
         CheckUaInlineStructureElements(document, structure, report);
         CheckUaTables(document, structure, report);
         CheckUaContent(document, report);
+        CheckUaNaturalLanguage(document, structure, report);
 
         // Colour contrast can never be settled mechanically, so every UA log carries the
         // note. Reading order is listed the same way, but only for a document that draws
@@ -150,7 +152,8 @@ internal static partial class PdfAValidator
     }
 
     /// <summary>The content requirements: ISO 14289-1 §7.1 (14.8 in ISO 32000) — all real
-    /// content shall be tagged.</summary>
+    /// content shall be tagged. Each page names the kinds of object it leaves untagged, so
+    /// the log says where the content is.</summary>
     /// <remarks>A document THIS instance just UA-converted is exempt: the conversion's
     /// auto-tagger repairs the structure level while content-stream MCIDs are not yet
     /// emitted, and its own post-validation treats the repaired dimension as fixed (the
@@ -159,9 +162,8 @@ internal static partial class PdfAValidator
     private static void CheckUaContent(Document document, UaReport report)
     {
         if (document.LastConvertedFormat == PdfFormat.PDF_UA_1 && document.HasStructTree) return;
-        var reportedUntagged = new HashSet<string>(StringComparer.Ordinal);
         foreach (var page in document.Pages)
-            CheckUaUntaggedContent(page, report, reportedUntagged);
+            CheckUaUntaggedContent(page, report, new HashSet<string>(StringComparer.Ordinal));
     }
 
     /// <summary>True when any page draws text. Stops at the first show-text operator —

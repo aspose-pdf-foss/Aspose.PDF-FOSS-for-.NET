@@ -193,6 +193,7 @@ internal static partial class HtmlToPdfConverter
     {
         mt.cbFrameTopY = mt.cursor.y;
         mt.cbFramePage = mt.cursor.page;
+        DropLastRowRule(mt);
         if (Environment.GetEnvironmentVariable("ASPOSE_TRACE_MROW") == "1")
             Console.WriteLine("[mpaint] top=" + (mt.pageHeight - mt.cursor.y).ToString("0.##") + " collapseBoxW=" + mt.collapseBoxW + " frameW=" + mt.frameW + " s=" + mt.s + " rows=" + mt.rows.Count);
         if (mt.collapseBoxW > 0) mt.cursor.y -= mt.collapseBoxW;
@@ -207,6 +208,9 @@ internal static partial class HtmlToPdfConverter
             foreach (var w in mt.colW) formBoxW += w + 2 * mt.p;
             mt.tableX = Math.Max(mt.marginLeft, (mt.pageWidth - formBoxW) / 2);
         }
+        // (the sheet's `margin-left: auto; margin-right: auto` stands the box midway in the body's width)
+        if (mt.sheetCentred && mt.nCols > 0 && !mt.mps.bordered)
+            mt.tableX = Math.Max(mt.tableX, mt.tableX + (mt.contentWidth - mt.indent - mt.symInsetPt - MetricTableBoxWidth(mt)) / 2);
         PaintMetricCaption(mt);
         ComputeRowSpanBands(mt);
         mt.mps.rtlParagraph = mt.rtl;
@@ -220,13 +224,16 @@ internal static partial class HtmlToPdfConverter
             mt.cursor.y -= mt.frameW;
             if (ReferenceEquals(mt.cbFramePage, mt.cursor.page))
             {
-                double frBoxW = 2 * mt.frameW + (mt.nCols + 1) * mt.s;
-                foreach (var w in mt.colW) frBoxW += w + 2 * mt.p;
+                var frBoxW = MetricTableBoxWidth(mt);
                 var frHalf = mt.frameW / 2;
-                mt.cursor.page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(mt.invc,
-                    $"q {mt.frameColor.R / 255.0:0.###} {mt.frameColor.G / 255.0:0.###} {mt.frameColor.B / 255.0:0.###} RG {mt.frameW:0.##} w ")
-                    + RoundedRectPath(mt.tableX + frHalf, mt.cursor.y + frHalf, frBoxW - mt.frameW,
-                        mt.cbFrameTopY - mt.cursor.y - mt.frameW, mt.frameRadius - frHalf, mt.invc) + " S Q\n"));
+                if (mt.frameBevel != 0)
+                    mt.cursor.page.AddContentStream(Encoding.ASCII.GetBytes(
+                        BevelFramePath(mt.tableX, mt.cursor.y, frBoxW, mt.cbFrameTopY - mt.cursor.y, mt.frameW, mt.frameColor, mt.frameBevel > 0, mt.invc)));
+                else
+                    mt.cursor.page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(mt.invc,
+                        $"q {mt.frameColor.R / 255.0:0.###} {mt.frameColor.G / 255.0:0.###} {mt.frameColor.B / 255.0:0.###} RG {mt.frameW:0.##} w ")
+                        + RoundedRectPath(mt.tableX + frHalf, mt.cursor.y + frHalf, frBoxW - mt.frameW,
+                            mt.cbFrameTopY - mt.cursor.y - mt.frameW, mt.frameRadius - frHalf, mt.invc) + " S Q\n"));
             }
         }
         // the sheet's table margin-bottom paces stacked grids (measured: 20px
@@ -417,7 +424,8 @@ internal static partial class HtmlToPdfConverter
     private static void ParseMetricTokens(MetricTableState mt)
     {
 #pragma warning disable S3267 // a step loop: each call does the work and returns false to stop - as a LINQ predicate the side effects would hide in a query
-        foreach (var tok in Tokenize(StripNonContent(mt.tableHtml)))
+        mt.tokenMarkup = StripNonContent(mt.tableHtml);
+        foreach (var tok in Tokenize(mt.tokenMarkup))
 #pragma warning restore S3267
         {
             if (!ParseMetricToken(mt, tok)) break;
@@ -447,6 +455,7 @@ internal static partial class HtmlToPdfConverter
             //  that box's own padding and border, widens the grid - probed on the e-mail cards)
             if (mt.stdSerif) mt.nestedDeclaredFloorPt = InCellDeclaredTableIntrinsicPt(mt.tableHtml, mt.css, selfInCell: mt.symInsetPt == 0 && mt.wrapperStacks);
             (mt.tableHtml, mt.mps.nestedTables, mt.mps.nestedTableHostClasses) = ExtractNestedTablesWithHosts(mt.tableHtml);
+            if (mt.stdSerif) HandTableClassesDown(mt.tableHtml, mt.mps.nestedTables);
         }
         mt.mps.cell = null;
         mt.mps.row = null;
@@ -570,8 +579,12 @@ internal static partial class HtmlToPdfConverter
         if (mt.collapseBoxW > 0) mt.s = 0;                  // collapse zeroes the spacing
         // (…and so does a sheet's `table { border-spacing: 0 }`: such a sheet authors its cell boxes -
         //  the change-control page's th/td paddings and rules - which the grid then reads whole)
-        if (mt.stdSerif && mt.css.TryGetValue("table", out var bsRule) && bsRule.TryGetValue("border-spacing", out var bsV)
-            && IsZeroLength(bsV.Trim()))
+        // (…and a collapsed grid has no spacing at all: `table { border-collapse: collapse }` authors the same boxes;
+        //  a sheet whose cell rule borders every cell is the collapsed element grid, drawn by its own stage)
+        if (mt.stdSerif && mt.css.TryGetValue("table", out var bsRule)
+            && ((bsRule.TryGetValue("border-spacing", out var bsV) && IsZeroLength(bsV.Trim()))
+                || (bsRule.TryGetValue("border-collapse", out var bcV) && bcV.Trim().Equals("collapse", StringComparison.OrdinalIgnoreCase)
+                    && !(ElementRule(mt.css, "td") is { } bcTd && bcTd.ContainsKey("border")))))
         { mt.s = 0; mt.mps.sheetSpacingZero = true; }
         mt.elemCollapseGrid = false;
         InitMetricInlineFrame(mt);
@@ -587,19 +600,31 @@ internal static partial class HtmlToPdfConverter
     {
         mt.frameW = 0;
         mt.frameRadius = 0;
+        mt.frameBevel = 0;
         if (mt.collapseBoxW > 0) return;
         var tag = SafeRegex.Match(mt.tableHtml, @"<table\b[^>]*>", RegexOptions.IgnoreCase);
         if (!tag.Success) return;
         // (the attribute may stand unquoted: `style=border-style:Solid;border-collapse:collapse`)
         var sm = SafeRegex.Match(tag.Value, @"\bstyle\s*=\s*(?:[""'](?<s>[^""']*)[""']|(?<s>[^\s>""']+))", RegexOptions.IgnoreCase);
-        if (!sm.Success) return;
+        // (the sheet's own `table` rule frames the box the same way; the tag's style is read over it)
+        var sheetFrame = SheetFramesTableBox(mt, tag.Value);
+        if (!sm.Success && !sheetFrame) return;
         var decl = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var groups in SafeRegex.Matches(StyleDeclRx, sm.Groups["s"].Value).Select(d => d.Groups))
-            decl[groups[1].Value.Trim()] = groups[2].Value.Trim();
+        if (sheetFrame)
+            foreach (var kv in mt.css["table"].Where(kv => kv.Key.StartsWith("border", StringComparison.OrdinalIgnoreCase)))
+                decl[kv.Key] = kv.Value;
+        if (sm.Success)
+            foreach (var groups in SafeRegex.Matches(StyleDeclRx, sm.Groups["s"].Value).Select(d => d.Groups))
+            {
+                if (groups[1].Value.Trim().Equals("border", StringComparison.OrdinalIgnoreCase)) decl.Remove("border-style");
+                decl[groups[1].Value.Trim()] = groups[2].Value.Trim();
+            }
         // (the `border: 1px solid rgb(204, 204, 204)` shorthand states the same three longhands)
         if (!decl.ContainsKey("border-style") && decl.TryGetValue("border", out var shorthand))
             ExpandBorderShorthand(shorthand, decl);
         if (!decl.TryGetValue("border-style", out var bs) || SafeRegex.IsMatch(bs, "none|hidden", RegexOptions.IgnoreCase)) return;
+        mt.frameBevel = bs.Contains("inset", StringComparison.OrdinalIgnoreCase) ? 1
+            : bs.Contains("outset", StringComparison.OrdinalIgnoreCase) ? -1 : 0;
         // (a collapsed inline frame is the collapse box: one outer rule, no spacing - measured on the
         // enterprise summary's `cellspacing=5 ... border-style:Solid; border-collapse:collapse` grids,
         // framed 0.75 with their rows 10.5 apart)
@@ -654,6 +679,49 @@ internal static partial class HtmlToPdfConverter
         return (wS, wP, wBw, wBg);
     }
 
+    /// <summary>A wrapper of one cell paints its band in that cell's background - its bgcolor (a mail's tan and red value
+    /// bands round the banner floats they hold), else the background its style or its class rule states (a loan page's
+    /// `<td class=darkgraybg>` grey header round its label grid); null when the wrapper has more cells or its cell no
+    /// background.</summary>
+    private static Color? OneCellWrapperBand(string tableHtml, List<(string Html, bool NewCell)> children,
+        IReadOnlyDictionary<string, Dictionary<string, string>> css)
+    {
+        if (OneCellWrapperCellAttrs(tableHtml, children) is not { } attrs) return null;
+        if (SafeRegex.Match(attrs, @"\bbgcolor\s*=\s*[""']?(#?[0-9a-zA-Z]+)", RegexOptions.IgnoreCase) is { Success: true } bg)
+            return ParseCssColor(bg.Groups[1].Value.StartsWith('#') ? bg.Groups[1].Value : "#" + bg.Groups[1].Value);
+        if (SafeRegex.Match(DivStyleOf("<td" + attrs + ">"), @"(?<![-\w])background(?:-color)?\s*:\s*([^;]+)", RegexOptions.IgnoreCase) is { Success: true } styleBg
+            && ParseCssColor(styleBg.Groups[1].Value) is { } styleFill)
+            return styleFill;
+        if (SafeRegex.Match(attrs, @"\bclass\s*=\s*(?:[""']([^""']*)[""']|([^\s>""']+))", RegexOptions.IgnoreCase) is not { Success: true } cls) return null;
+        foreach (var name in (cls.Groups[1].Success ? cls.Groups[1].Value : cls.Groups[2].Value).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var key in new[] { "td." + name, "." + name })
+                if (css.TryGetValue(key, out var rule)
+                    && (rule.TryGetValue("background-color", out var fill) || rule.TryGetValue("background", out fill))
+                    && ParseCssColor(fill) is { } classFill)
+                    return classFill;
+        return null;
+    }
+
+    /// <summary>The attributes of a one-cell wrapper's cell; null when the wrapper has more cells.</summary>
+    private static string? OneCellWrapperCellAttrs(string tableHtml, List<(string Html, bool NewCell)> children)
+    {
+        if (children.Skip(1).Any(c => c.NewCell)) return null;
+        var cell = SafeRegex.Match(tableHtml, @"^\s*<table\b[^>]*>\s*(?:<tbody\b[^>]*>\s*)?<tr\b[^>]*>\s*<td\b([^>]*)>", RegexOptions.IgnoreCase);
+        return cell.Success ? cell.Groups[1].Value : null;
+    }
+
+    /// <summary>The padding a one-cell wrapper's cell states inline (a mail's `<td style="padding-top:5px;
+    /// padding-right:3px; padding-left:3px">` round each value band): its children stand inside it, so two
+    /// such bands stand 5 px apart. Zero when the wrapper has more cells or its cell no padding.</summary>
+    private static (double T, double R, double B, double L) OneCellWrapperPadding(string tableHtml,
+        List<(string Html, bool NewCell)> children, double fontPt)
+    {
+        if (OneCellWrapperCellAttrs(tableHtml, children) is not { } attrs) return default;
+        var style = DivStyleOf("<td" + attrs + ">");
+        if (style.IndexOf("padding", StringComparison.OrdinalIgnoreCase) < 0) return default;
+        return ChainPadSidesPt(SheetRuleDeclarations(style, NoCssVars), fontPt, readLonghands: true);
+    }
+
     /// <summary>A wrapper-stacks document renders its table through the stacked-wrapper path; false when that path drew it.</summary>
     private static bool TryRenderStackedWrapper(bool wrapperStacks, Document doc, FlowPosition cursor, string tableHtml, IReadOnlyDictionary<string, Dictionary<string, string>> css, string face, Core.PdfDictionary docFontDict, HtmlLoadOptions? loadOptions, bool serifReportCells, double symInsetPt, double marginLeft, double contentWidth, double pageWidth, double pageHeight, double marginTop, double marginBottom, (double asc, double sum) fm, bool stdSerif, double baseFontSize, bool paragraphCells, List<CssSiblingCellRule>? siblingCellRules, bool uaBlockCells = false, bool uaFormCells = false, (double x, double y)? pageMargin = null, string[]? hostBlockClasses = null, bool ptFormCells = false)
     {
@@ -661,6 +729,8 @@ internal static partial class HtmlToPdfConverter
             || TrySplitWrapperStack(tableHtml) is not (var wAttrs, var wChildren)) return true;
 
         var (wS, wP, wBw, wBg) = WrapperAttrChrome(wAttrs);
+        if (stdSerif) wBg ??= OneCellWrapperBand(tableHtml, wChildren, css);
+        var wPad = stdSerif ? OneCellWrapperPadding(tableHtml, wChildren, baseFontSize) : default;
         var wCentred = WrapperCellCentred(tableHtml);
 
         var wInset = 2 * wBw + wS + wP;
@@ -673,7 +743,7 @@ internal static partial class HtmlToPdfConverter
         var wChrome = WrapperCssChrome(tableHtml, wAttrs);
         var wChromeL = wChrome.table[3].W + wChrome.cell[3].W;
         var wChromeR = wChrome.table[1].W + wChrome.cell[1].W;
-        cursor.y -= wInset + wChrome.table[0].W + wChrome.cell[0].W;
+        cursor.y -= wInset + wChrome.table[0].W + wChrome.cell[0].W + wPad.T;
         var wAvail = contentWidth - symInsetPt;
         // (a wrapper declaring its own px width is that box, not its host's: its children lay
         // out inside it, and a wider child overflows it at its left edge, uncentred - measured
@@ -685,6 +755,8 @@ internal static partial class HtmlToPdfConverter
         var wFirst = true;
         var wPrevRendered = false;
         var wPrevBordered = false;
+        // (children floated left or right share a line of the wrapper while they fit - see SubTableFloatLine)
+        var wFloats = new SubTableFloatLine();
         foreach (var (childHtml, childNewCell) in wChildren)
         {
             // Each wrapper ROW pads its cell (bottom + top cellpadding); SAME-CELL
@@ -703,7 +775,7 @@ internal static partial class HtmlToPdfConverter
             wFirst = false;
             if (childRenders) { wPrevRendered = true; wPrevBordered = childBordered; }
             cursor.lastTableX0 = double.NaN;
-            var wChildAvail = wAvail - 2 * wInset - wChromeL - wChromeR;
+            var wChildAvail = wAvail - 2 * wInset - wChromeL - wChromeR - wPad.L - wPad.R;
             var wChildInset = WrapperChildInset(childHtml, wCentred, wChildAvail);
             var wChildW = wChildAvail - wChildInset;
             // (a child centring ITSELF - `align=center` on its own tag - stands centred at the
@@ -712,20 +784,30 @@ internal static partial class HtmlToPdfConverter
             //  775 px body)
             if (stdSerif && wChildInset == 0 && CentredSubTableBox(childHtml, css, 0, wChildAvail) is var (selfInset, selfW) && selfInset > 0)
             { wChildInset = selfInset; wChildW = selfW; }
-            RenderMetricTable(doc, cursor, childHtml, css,
-                wX0 + wInset + wChromeL + wChildInset, wChildW, pageWidth, pageHeight,
+            var wAt = cursor;
+            var wChildX = wX0 + wInset + wChromeL + wPad.L + wChildInset;
+            if (stdSerif && SubTableFloat(childHtml, loadOptions) is { } wFloat && wFloat.WidthPt <= wChildAvail + 1e-6)
+            {
+                (wAt, wChildX) = wFloats.Seat(cursor, wFloat.Left, wFloat.WidthPt, wX0 + wInset + wChromeL + wPad.L, wChildAvail);
+                wChildW = wFloat.WidthPt;
+            }
+            else wFloats.Close(cursor);
+            RenderMetricTable(doc, wAt, childHtml, css,
+                wChildX, wChildW, pageWidth, pageHeight,
                 marginTop, marginBottom, face, fm, docFontDict,
                 stdSerif, baseFontSize, wrapperStacks: true, symInsetPt: 0,
                 paragraphCells: paragraphCells, serifReportCells: serifReportCells,
                 loadOptions: loadOptions, siblingCellRules: siblingCellRules, uaBlockCells: uaBlockCells,
                 uaFormCells: uaFormCells, pageMargin: pageMargin, hostCellPadPt: wP, hostBlockClasses: hostBlockClasses, ptFormCells: ptFormCells);
-            if (!double.IsNaN(cursor.lastTableX0))
+            wFloats.Placed(wAt);
+            if (!double.IsNaN(wAt.lastTableX0))
             {
-                wKidX0 = double.IsNaN(wKidX0) ? cursor.lastTableX0 : Math.Min(wKidX0, cursor.lastTableX0);
-                wKidX1 = double.IsNaN(wKidX1) ? cursor.lastTableX1 : Math.Max(wKidX1, cursor.lastTableX1);
+                wKidX0 = double.IsNaN(wKidX0) ? wAt.lastTableX0 : Math.Min(wKidX0, wAt.lastTableX0);
+                wKidX1 = double.IsNaN(wKidX1) ? wAt.lastTableX1 : Math.Max(wKidX1, wAt.lastTableX1);
             }
         }
-        cursor.y -= wInset + wChrome.table[2].W + wChrome.cell[2].W;
+        wFloats.Close(cursor);
+        cursor.y -= wInset + wChrome.table[2].W + wChrome.cell[2].W + wPad.B;
         var wBotTd = pageHeight - cursor.y;
         if (!double.IsNaN(wKidX0) && ReferenceEquals(cursor.page, wPage0))
         {
@@ -797,6 +879,7 @@ internal static partial class HtmlToPdfConverter
         if (tag is "span" or "font" or "a")
             mt.mps.inlineWrapDepth = Math.Max(0, mt.mps.inlineWrapDepth + (tok.IsClose ? -1 : 1));
         if (tok.IsClose) { CloseMetricTag(mt, tag); return true; }
+        if (tag == "div" && mt.stdSerif && mt.mps.cell is { GridClip: null } clipCell) clipCell.GridClip = ReadClipBox(tok);
         OpenMetricTokenTag(mt, tok, tag);
         return true;
     }
@@ -813,7 +896,7 @@ internal static partial class HtmlToPdfConverter
             }
             return true;
         }
-        if (!tok.IsClose && IsHiddenElement(tag, tok.Attributes, mt.css))
+        if (!tok.IsClose && IsHiddenElement(tag, tok.Attributes, mt.css) || MetricHiddenUnderOpenAncestor(mt, tok, tag))
         {
             if (!tok.IsSelfClosing && !VoidTags.Contains(tag))
             {

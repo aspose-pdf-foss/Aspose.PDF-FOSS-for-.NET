@@ -62,7 +62,7 @@ public sealed partial class SoftwarePageRenderer
         // been corrected the same way; this is the shading half of it.
         var patMatrix = pdict.Get("Matrix") as PdfArray;
         var savedCtm = state.Ctm;
-        var pageCtm = ctx.PageCtm ?? new double[] { 1, 0, 0, 1, 0, 0 };
+        var pageCtm = ctx.PatternCtm ?? ctx.PageCtm ?? new double[] { 1, 0, 0, 1, 0, 0 };
         if (patMatrix is { Count: >= 6 })
         {
             var m = new double[6];

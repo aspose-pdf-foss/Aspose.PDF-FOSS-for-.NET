@@ -19,7 +19,7 @@ public partial class TextStamp
     {
         var fontDict = GetPageFontDict(page);
         var wrapping = WordWrap || WordWrapMode != TextFormattingOptions.WordWrapMode.NoWrap;
-        var x0 = XIndent > 0 ? XIndent : LeftMargin;
+        var x0 = XIndent != 0 ? XIndent : LeftMargin;
 
         // Wrap budget: the stamp Width when declared, else the page's own width
         // (probed: a wrapped stamp with no Width fills 49 × 12 pt rows in a 595 page).
@@ -151,8 +151,8 @@ public partial class TextStamp
         cb.wrapVertical = cb.stampDeg % 180 == 90;
         cb.mb = cb.page.ShownFrame;
         cb.advanceDim = cb.wrapVertical ? cb.mb.Height : cb.mb.Width;
-        if (cb.wrapVertical) cb.wrapLead = YIndent > 0 ? YIndent : BottomMargin;
-        else cb.wrapLead = XIndent > 0 ? XIndent : LeftMargin;
+        if (cb.wrapVertical) cb.wrapLead = YIndent != 0 ? YIndent : BottomMargin;
+        else cb.wrapLead = XIndent != 0 ? XIndent : LeftMargin;
         cb.wrapTrail = cb.wrapVertical ? TopMargin : RightMargin;
         LayoutRows(cb);
         cb.rotQuarter = ((int)Math.Round(Math.Abs(cb.rotateDeg))) % 360;

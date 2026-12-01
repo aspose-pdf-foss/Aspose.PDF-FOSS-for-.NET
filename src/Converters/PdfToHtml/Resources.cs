@@ -86,7 +86,7 @@ public sealed partial class PdfToHtmlConverter
             if (!req.CustomProcessingCancelled && !string.IsNullOrEmpty(template))
                 return string.Format(template, part == 0 ? "" : part.ToString(CultureInfo.InvariantCulture));
         }
-        return part == 0 ? $"{filesUrl}/style.css" : $"{filesUrl}/style{part}.css";
+        return Ref(filesUrl, part == 0 ? "style.css" : $"style{part}.css");
     }
 
     /// <summary>Write one stylesheet part: handed to the caller's
@@ -315,9 +315,9 @@ public sealed partial class PdfToHtmlConverter
             saveTransparentTexts: true,
             substitutors: _substitutors,
             resources: PageResources(page.Dict, reader));
-        if (WidgetLayer(page.Dict, reader) is { } widgets)
-            RenderContentToHtml(widgets.Content, fonts, imageXObjects, reader, sb, height, width,
-                saveTransparentTexts: true, substitutors: _substitutors, resources: widgets.Resources);
+        if (AnnotationLayer(page.Dict, reader) is { } annots)
+            RenderContentToHtml(annots.Content, fonts, imageXObjects, reader, sb, height, width,
+                saveTransparentTexts: true, substitutors: _substitutors, resources: annots.Resources);
 
         // Render link annotations
         RenderLinkAnnotations(page.Dict, reader, sb, height);
@@ -328,12 +328,13 @@ public sealed partial class PdfToHtmlConverter
 
     // ── Infrastructure ──────────────────────────────────────────────────
 
-    /// <summary>Naive CMYK→RGB (the same additive mapping the render devices use
-    /// for k/K without an ICC profile).</summary>
-    private static (double, double, double) CmykToRgb(double c, double m, double y, double k) =>
-        ((1 - Compat.Clamp(c, 0, 1)) * (1 - Compat.Clamp(k, 0, 1)),
-         (1 - Compat.Clamp(m, 0, 1)) * (1 - Compat.Clamp(k, 0, 1)),
-         (1 - Compat.Clamp(y, 0, 1)) * (1 - Compat.Clamp(k, 0, 1)));
+    /// <summary>CMYK→RGB through the profile table the renderers and the content parser use for k/K
+    /// (<see cref="Devices.CmykToRgbLut"/>), so a page exported paints the process colours it renders in.</summary>
+    private static (double, double, double) CmykToRgb(double c, double m, double y, double k)
+    {
+        var (r, g, b) = Devices.CmykToRgbLut.Convert(c, m, y, k);
+        return (r / 255.0, g / 255.0, b / 255.0);
+    }
 
     /// <summary>
     /// Registry of rotated-text CSS classes for one HTML document. Each distinct
@@ -371,6 +372,7 @@ public sealed partial class PdfToHtmlConverter
         public double Ascent = 1.0, LineHeight;
         public int Z, McSeq, Seq;
         public double TjNum;
+        public double SqueezePt;
         public int Chars;
         /// <summary>Text of the line's last merged show — an overstrike re-strokes
         /// its tail, so the drop test is a suffix match against this.</summary>
@@ -637,67 +639,19 @@ public sealed partial class PdfToHtmlConverter
 
     private static string F(double v) => v.ToString("G6", CultureInfo.InvariantCulture);
 
-    /// <summary>Tint→RGB map for a named /ColorSpace resource. Separation (and
-    /// single-input DeviceN) spaces with an exponential (Type 2) tint transform map
-    /// the scn tint through C0 + t^N·(C1−C0) into the alternate space (gray, RGB or
-    /// CMYK by component count — ICCBased behaves as its /N says). Anything else —
-    /// plain component spaces, sampled/calculator transforms — returns null and the
-    /// component-count mapping applies.</summary>
-    private static Func<double, (double r, double g, double b)>? TryBuildTintMap(
+    /// <summary>The colour map of a named /ColorSpace resource: components → RGB exactly as the renderers paint them
+    /// (the content parser's `scn`) - a Separation or DeviceN tint through its transform of any function type into
+    /// its alternate space, Lab, an Indexed entry, ICC and process colour. A pattern space names its paint, not a
+    /// colour (null), as does a name the resources do not hold, which keeps the component-count mapping.</summary>
+    private static Func<double[], (double r, double g, double b)>? TryBuildTintMap(
         PdfDictionary? resources, string csName, PdfReader reader)
     {
         var csDict = resources is not null ? reader.ResolveDict(resources.Get("ColorSpace")) : null;
-        if (csDict is null || reader.Resolve(csDict.Get(csName)) is not PdfArray arr || arr.Count < 4)
+        if (csDict is null || reader.Resolve(csDict.Get(csName)) is not PdfArray arr || arr.Count < 1)
             return null;
-        var kind = (reader.Resolve(arr[0]) as PdfName)?.Value;
-        if (kind != "Separation" && kind != "DeviceN") return null;
-
-        // Alternate-space component count.
-        var alt = reader.Resolve(arr[2]);
-        var comps = 3;
-        var altName = (alt as PdfName)?.Value
-            ?? (alt is PdfArray aa && aa.Count > 0 ? (reader.Resolve(aa[0]) as PdfName)?.Value : null);
-        if (altName is "DeviceGray" or "CalGray") comps = 1;
-        else if (altName == "DeviceCMYK") comps = 4;
-        else if (altName == "ICCBased" && alt is PdfArray icc && icc.Count > 1
-                 && reader.ResolveStream(icc[1]) is { } iccStream
-                 && reader.Resolve(iccStream.Dict.Get("N")) is PdfInteger iccN)
-            comps = (int)iccN.Value;
-
-        // Exponential tint transform only (the common Separation shape).
-        var fn = reader.Resolve(arr[3]);
-        var fnDict = fn as PdfDictionary ?? (fn as PdfStream)?.Dict;
-        if (fnDict is null || reader.Resolve(fnDict.Get("FunctionType")) is not PdfInteger ft
-            || ft.Value != 2)
-            return null;
-        double[] ReadArr(string k, double dflt)
-        {
-            if (reader.Resolve(fnDict.Get(k)) is PdfArray pa)
-            {
-                var vals = new double[pa.Count];
-                for (var i = 0; i < pa.Count; i++) vals[i] = Num(reader.Resolve(pa[i])!);
-                return vals;
-            }
-            var d = new double[comps];
-            Compat.Fill(d, dflt);
-            return d;
-        }
-        var c0 = ReadArr("C0", 0.0);
-        var c1 = ReadArr("C1", 1.0);
-        var n = reader.Resolve(fnDict.Get("N")) is { } nObj ? Num(nObj) : 1.0;
-        if (c0.Length < comps || c1.Length < comps) return null;
-
-        return t =>
-        {
-            var f = Math.Pow(Compat.Clamp(t, 0, 1), n);
-            double C(int i) => c0[i] + f * (c1[i] - c0[i]);
-            return comps switch
-            {
-                1 => (C(0), C(0), C(0)),
-                4 => CmykToRgb(C(0), C(1), C(2), C(3)),
-                _ => (C(0), C(1), C(2)),
-            };
-        };
+        if ((reader.Resolve(arr[0]) as PdfName)?.Value == "Pattern") return null;
+        var resolver = new Content.ContentStreamParser(reader);
+        return components => resolver.ColorIn(csDict, csName, components);
     }
 
     /// <summary>RGB from an sc/scn/SC/SCN operand list: 1 numeric = gray,

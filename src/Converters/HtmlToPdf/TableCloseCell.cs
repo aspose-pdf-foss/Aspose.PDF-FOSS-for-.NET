@@ -121,7 +121,7 @@ internal static partial class HtmlToPdfConverter
         cc.tf.TextState.FontSize = (float)(cc.ps.cellClassPt > 0 ? cc.ps.cellClassPt : cc.cellFontSize);
         ResolveCellLineFaceAndPitch(cc, spec);
         StyleCellLineColorAndMargins(cc, spec);
-        cc.famForFont = spec.Family ?? cc.ps.cellFamily;
+        cc.famForFont = spec.Family ?? (cc.ps.sheetTypographyGrid ? cc.ps.cellClassFamily : null) ?? cc.ps.cellFamily;
         if (cc.famForFont is not null && cc.ln.Length > 0)
         {
             try

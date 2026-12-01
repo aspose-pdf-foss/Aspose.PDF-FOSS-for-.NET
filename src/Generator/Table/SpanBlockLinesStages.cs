@@ -13,6 +13,7 @@ public partial class Table
     /// <summary>The stages of the span-block lines: one paragraph.</summary>
     private bool BuildSpanBlockParagraph(SpanBlockLinesState sk, BaseParagraph paragraph)
     {
+        if (BookSpanBlockObject(sk, paragraph)) return true;
         sk.text = null;
         sk.fragFontSize = sk.defaultFontSize;
         sk.color = null;
@@ -87,6 +88,80 @@ public partial class Table
         if (paragraph.Margin is { Top: > 0 } fm && sk.block.Lines.Count > sk.fragFirstLine)
             sk.block.Lines[sk.fragFirstLine].TopGap = fm.Top;
         return true;
+    }
+
+    /// <summary>A picture, a nested grid or a graph in a spanning cell is booked on blank lines
+    /// that reserve its height in the block - whole lines of the cell's normal pitch, each
+    /// carrying an equal share of that height, as a grid cell reserves them - and the content
+    /// pass draws it there. False for any other paragraph, and for one that has no box.</summary>
+    private bool BookSpanBlockObject(SpanBlockLinesState sk, BaseParagraph paragraph)
+    {
+        var obj = paragraph switch
+        {
+            Image picture => SpanBlockPicture(sk, picture),
+            Table grid => SpanBlockGrid(sk, grid),
+            Graph graph => new SpanObject { Graph = graph, Width = graph.Width, Height = graph.Height, Align = sk.cellAlign },
+            _ => null,
+        };
+        if (obj is null) return false;
+        obj.LineIndex = sk.block.Lines.Count;
+        // (every row the box covers bills its rule band on the block's height, as a grid cell's row bills
+        //  it on the row's: a 40 pt picture over two rows of 0.5 pt rules stands in a 42 pt block)
+        var rows = Math.Max(1, Math.Min(sk.block.EndRow, Rows.Count) - sk.block.StartRow);
+        var band = SpanBlockRuleBand(sk.cell, sk.row, sk.colWidths.Length);
+        var booked = obj.Height + rows * band;
+        obj.RuleInset = band / 2;
+        var count = Math.Max(1, (int)Math.Ceiling(booked / (sk.defaultFontSize * CssNormalLineHeight)));
+        var share = booked / count;
+        for (var k = 0; k < count; k++)
+            sk.block.Lines.Add(new CellLine { Text = "", FontSize = share, ImgReserve = true });
+        if (share > sk.maxLine) { sk.maxLine = share; sk.tight = share; }
+        if (ParagraphMargin(paragraph) is { Top: > 0 } margin) sk.block.Lines[obj.LineIndex].TopGap = margin.Top;
+        (sk.block.Objects ??= new List<SpanObject>()).Add(obj);
+        return true;
+    }
+
+    /// <summary>The rule band a spanning cell's box bills on its height: its top and bottom rules, billed
+    /// as a grid cell bills them on its row (one shared stroke where the grid's rules collapse).</summary>
+    private double SpanBlockRuleBand(Cell cell, Row row, int gridCols)
+    {
+        if (CollapsedCellSides(cell, gridCols) is { } resolved) return (resolved.Top + resolved.Bottom) / 2;
+        var band = BorderTopBottom(cell.Border ?? row.DefaultCellBorder ?? row.Border ?? DefaultCellBorder);
+        return HtmlWrapInsetsCellMargins || IsBordersCollapsed ? band / 2 : band;
+    }
+
+    /// <summary>A picture's box in a spanning cell: its Fix box, else its natural size, else the cell's
+    /// width square; one wider than the cell draws the cell's width with its height kept, as in a grid cell.</summary>
+    private static SpanObject? SpanBlockPicture(SpanBlockLinesState sk, Image picture)
+    {
+        if (ReadImageBytes(picture) is not { Length: > 0 } bytes) return null;
+        double w, h;
+        if (picture.FixWidth > 0 && picture.FixHeight > 0) (w, h) = (picture.FixWidth, picture.FixHeight);
+        else if (TryGetCellImageSizePt(bytes) is (var natW, var natH) && natW > 0 && natH > 0) (w, h) = (natW, natH);
+        else if (sk.availWidth > 0) (w, h) = (sk.availWidth, sk.availWidth);
+        else return null;
+        if (sk.availWidth > 0 && w > sk.availWidth) w = sk.availWidth;
+        var align = picture.HorizontalAlignment == HorizontalAlignment.None ? sk.cellAlign : picture.HorizontalAlignment;
+        return new SpanObject { Picture = bytes, Width = w, Height = h, Align = align };
+    }
+
+    /// <summary>A top far above any page: a grid measured against it never breaks.</summary>
+    private const double MeasureGridTop = 1_000_000;
+
+    /// <summary>A nested grid's box in a spanning cell: measured at the cell's content width.</summary>
+    private SpanObject? SpanBlockGrid(SpanBlockLinesState sk, Table grid)
+    {
+        if (_buildPage is null) return null;
+        double h;
+        try
+        {
+            grid.FlowLeftOffset = 0;
+            grid.UsableWidthOverride = sk.availWidth;
+            grid.BuildMultiPage(_buildPage, MeasureGridTop, 0, 0, measureOnly: true);
+            h = grid.LastRenderedHeight;
+        }
+        catch { h = 0; }
+        return h > 0 ? new SpanObject { Grid = grid, Width = sk.availWidth, Height = h, Align = HorizontalAlignment.Left } : null;
     }
 
     /// <summary>Record the leading and the line box this paragraph declared on

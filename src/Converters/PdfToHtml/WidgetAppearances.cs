@@ -7,29 +7,30 @@ namespace Aspose.Pdf.Converters;
 
 public sealed partial class PdfToHtmlConverter
 {
-    // Each page's widget layer, built once per conversion: the font passes and the page render draw
-    // the same one instead of each building the appearances again.
-    private readonly Dictionary<PdfDictionary, (byte[] Content, PdfDictionary Resources)?> _widgetLayers = new(ReferenceEqualityComparer.Instance);
+    // Each page's annotation layer, built once per conversion: the font passes and the page render
+    // draw the same one instead of each building the appearances again.
+    private readonly Dictionary<PdfDictionary, (byte[] Content, PdfDictionary Resources)?> _annotationLayers = new(ReferenceEqualityComparer.Instance);
 
-    /// <summary>The page's widget layer (see <see cref="WidgetAppearanceContent"/>), built on first use.</summary>
-    private (byte[] Content, PdfDictionary Resources)? WidgetLayer(PdfDictionary pageDict, PdfReader reader)
+    /// <summary>The page's annotation layer (see <see cref="AnnotationAppearanceContent"/>), built on first use.</summary>
+    private (byte[] Content, PdfDictionary Resources)? AnnotationLayer(PdfDictionary pageDict, PdfReader reader)
     {
-        if (!_widgetLayers.TryGetValue(pageDict, out var layer))
+        if (!_annotationLayers.TryGetValue(pageDict, out var layer))
         {
-            layer = WidgetAppearanceContent(pageDict, reader);
-            _widgetLayers[pageDict] = layer;
+            layer = AnnotationAppearanceContent(pageDict, reader);
+            _annotationLayers[pageDict] = layer;
         }
         return layer;
     }
 
     /// <summary>
-    /// The page's form widgets as content: a stream that invokes each widget's appearance as a
-    /// form XObject fitted into its rectangle (PDF 32000-1 §12.5.5), with the resources naming
-    /// those forms, so the widgets go through the same rendering as the page's own forms. A
-    /// field whose file carries no usable appearance is laid out from its value, as a viewer
-    /// does. Null when the page shows no widget.
+    /// The page's annotations as content: a stream that invokes each annotation's normal appearance
+    /// as a form XObject fitted into its rectangle (PDF 32000-1 §12.5.5), in the order the page
+    /// lists them, with the resources naming those forms, so the annotations go through the same
+    /// rendering as the page's own forms. A form widget whose file carries no usable appearance is
+    /// laid out from its value, as a viewer does. A link is a click surface of its own and a popup
+    /// is a viewer's window, so neither is drawn. Null when the page shows no annotation.
     /// </summary>
-    private static (byte[] Content, PdfDictionary Resources)? WidgetAppearanceContent(PdfDictionary pageDict, PdfReader reader)
+    private static (byte[] Content, PdfDictionary Resources)? AnnotationAppearanceContent(PdfDictionary pageDict, PdfReader reader)
     {
         if (reader.Resolve(pageDict.Get("Annots")) is not PdfArray annots) return null;
         var forms = new PdfDictionary();
@@ -38,16 +39,25 @@ public sealed partial class PdfToHtmlConverter
         foreach (var item in annots)
         {
             var annot = reader.ResolveDict(item);
-            if (annot is null || annot.GetName("Subtype") != "Widget") continue;
+            var subtype = annot?.GetName("Subtype");
+            if (annot is null || subtype is null or "Link" or "Popup") continue;
             var flags = (AnnotationFlags)annot.GetInt("F");
             if ((flags & (AnnotationFlags.Hidden | AnnotationFlags.NoView)) != 0) continue;
-            needsAppearances ??= Forms.WidgetRenderAppearance.FormNeedsAppearances(reader);
-            var form = Forms.WidgetRenderAppearance.Build(annot, reader, needsAppearances.Value)
-                ?? AppearanceStreams.Normal(annot, reader);
+            PdfStream? form;
+            if (subtype == "Widget")
+            {
+                needsAppearances ??= Forms.WidgetRenderAppearance.FormNeedsAppearances(reader);
+                form = Forms.WidgetRenderAppearance.Build(annot, reader, needsAppearances.Value)
+                    ?? AppearanceStreams.Normal(annot, reader);
+            }
+            else
+            {
+                form = AppearanceStreams.Normal(annot, reader);
+            }
             if (form is null) continue;
             var toRect = AppearanceStreams.FitToRect(annot, form, reader);
             if (toRect is null) continue;
-            var name = $"Widget{forms.Count + 1}";
+            var name = $"Annot{forms.Count + 1}";
             forms.Set(name, form);
             content.Append("q ").Append(string.Join(" ", toRect.Select(F))).Append(" cm /").Append(name).Append(" Do Q\n");
         }

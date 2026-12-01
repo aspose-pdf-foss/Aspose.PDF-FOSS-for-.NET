@@ -219,26 +219,21 @@ public sealed partial class Document
     /// its content with a single DeviceCMYK image resource named <c>Im0</c> drawn over
     /// the full page box. Text, vectors and the transparency they used all bake into
     /// the raster; the page keeps no fonts and no /Group.</summary>
-    private void FlattenPageToCmykImage(Page page)
+    private void FlattenPageToCmykImage(Page page, Devices.ProcessInks inks)
     {
         // Raster density for flattened pages: matches the harness render DPI, and at
         // A4 sizes stays well under the PDF/A-1 implementation limits.
         const int flattenDpi = 150;
         var rgba = new Devices.SoftwarePageRenderer().RenderPage(page, flattenDpi);
 
-        // RGB -> naive DeviceCMYK (K = 1-max, remaining channels scaled by 1-K):
-        // the standard device conversion; X-1a only requires the DATA be CMYK.
-        var cmyk = new byte[rgba.Width * rgba.Height * 4];
-        for (int i = 0, o = 0; o < cmyk.Length; i += 4, o += 4)
+        // Each pixel in the inks that print its colour.
+        var pixels = rgba.Width * rgba.Height;
+        var rgb = new byte[pixels * 3];
+        for (int i = 0, o = 0; o < rgb.Length; i += 4, o += 3)
         {
-            double r = rgba.Data[i] / 255.0, g = rgba.Data[i + 1] / 255.0, b = rgba.Data[i + 2] / 255.0;
-            double k = 1 - Math.Max(r, Math.Max(g, b));
-            double denom = 1 - k;
-            cmyk[o] = (byte)Math.Round(255 * (denom <= 0 ? 0 : (1 - r - k) / denom));
-            cmyk[o + 1] = (byte)Math.Round(255 * (denom <= 0 ? 0 : (1 - g - k) / denom));
-            cmyk[o + 2] = (byte)Math.Round(255 * (denom <= 0 ? 0 : (1 - b - k) / denom));
-            cmyk[o + 3] = (byte)Math.Round(255 * k);
+            rgb[o] = rgba.Data[i]; rgb[o + 1] = rgba.Data[i + 1]; rgb[o + 2] = rgba.Data[i + 2];
         }
+        var cmyk = inks.ConvertRaster(rgb, pixels);
 
         var imgDict = new PdfDictionary();
         imgDict.Set("Type", new PdfName("XObject"));

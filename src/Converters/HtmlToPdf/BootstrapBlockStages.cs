@@ -27,9 +27,20 @@ internal static partial class HtmlToPdfConverter
         if (tok.Kind == TokenKind.Text)
         {
             if (bb.textTarget is not null) bb.text.Append(tok.Value);
+            // (words standing directly in a block this screen does not model - a heading of another
+            //  level, a bare div - would be lost: such a page is the general flow's)
+            else if (bb.openTags.Count > 0 && bb.openTags[^1] is "h1" or "h3" or "h4" or "h5" or "h6" or "div"
+                && !string.IsNullOrWhiteSpace(DecodeEntities(tok.Value))) bb.unmodelledText = true;
             return;
         }
         var tag = tok.Tag!.ToLowerInvariant();
+        if (tok.IsClose)
+        {
+            var opened = bb.openTags.LastIndexOf(tag);
+            if (opened >= 0) bb.openTags.RemoveRange(opened, bb.openTags.Count - opened);
+        }
+        else if (!tok.IsSelfClosing && tag is not ("br" or "hr" or "img" or "input" or "meta" or "link"))
+            bb.openTags.Add(tag);
         if (tok.IsClose)
         {
             switch (tag)

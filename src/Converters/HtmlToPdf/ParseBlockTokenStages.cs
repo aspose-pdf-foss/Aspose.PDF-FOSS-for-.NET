@@ -90,7 +90,7 @@ internal static partial class HtmlToPdfConverter
             if (pb.controlBoxes && trailWs && pb.blocks.Count > nBefore)
                 pb.blocks[^1].Text += " ";
             pb.inSelect = true; pb.inSelectedOption = false; pb.selectedText.Clear();
-            pb.selectOptions.Clear(); pb.curOptionText.Clear();
+            pb.selectOptions.Clear(); pb.curOptionText.Clear(); pb.optionOpen = false; pb.selectHasChosen = false;
             string? selNm = null, selId = null;
             tok.Attributes?.TryGetValue("name", out selNm);
             tok.Attributes?.TryGetValue("id", out selId);
@@ -102,16 +102,31 @@ internal static partial class HtmlToPdfConverter
         }
         if (pb.inSelect && pb.tag.Equals("option", StringComparison.OrdinalIgnoreCase))
         {
-            if (pb.curOptionText.Length > 0)
-            {
-                pb.selectOptions.Add(CollapseWs(pb.curOptionText.ToString()));
-                pb.curOptionText.Clear();
-            }
+            FlushSelectOption(pb);
+            pb.optionOpen = true;
             pb.inSelectedOption = tok.Attributes is not null
-                && tok.Attributes.ContainsKey("selected") && pb.selectedText.Length == 0;
+                && tok.Attributes.ContainsKey("selected") && !pb.selectHasChosen;
+            pb.selectHasChosen |= pb.inSelectedOption;
             return false;
         }
         return true;
+    }
+
+    /// <summary>The styled flow's framed wrapper: its paddings (the shorthand, then each side's longhand), the height it
+    /// states and whether its width and height are the border box's.</summary>
+    private static void ReadStyledFrameBox(Block marker, string style)
+    {
+        var pads = new double[4];
+        if (SafeRegex.Matches(style, @"(?<![-\w])padding\s*:\s*([^;]+)", RegexOptions.IgnoreCase) is { Count: > 0 } all
+            && CssSideValues(all[^1].Groups[1].Value.Trim()) is { } sides)
+            for (var i = 0; i < 4; i++) pads[i] = TryParseLength(sides[i]) ?? 0;
+        string[] longhands = { "padding-top", "padding-right", "padding-bottom", "padding-left" };
+        for (var i = 0; i < 4; i++)
+            if (LastStyleLength(style, longhands[i]) is { } side) pads[i] = side;
+        marker.FramePads = pads;
+        marker.FrameMinH = LastStyleLength(style, "height") ?? 0;
+        marker.FrameBorderBox = SafeRegex.Matches(style, @"(?<![-\w])box-sizing\s*:\s*([\w-]+)", RegexOptions.IgnoreCase) is { Count: > 0 } bs
+            && bs[^1].Groups[1].Value.Equals("border-box", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Fieldset and legend boxes, the token's attributes and the center tag are handled; false when the token is done.</summary>
@@ -131,7 +146,9 @@ internal static partial class HtmlToPdfConverter
                     && TryParseLength(wm.Groups[1].Value.Trim()) is { } wPt) marker.FrameBoxW = wPt;
                 marker.FrameCentred = fa.TryGetValue("align", out var al) && al is not null
                     && al.Trim().Equals("center", StringComparison.OrdinalIgnoreCase);
+                if (pb.cv is { uaNoFontDoc: true }) ReadStyledFrameBox(marker, st);
             }
+            if (pb.cv is { uaNoFontDoc: true }) marker.FrameStyled = true;
             pb.blocks.Add(marker);
             return false;
         }
@@ -276,7 +293,6 @@ internal static partial class HtmlToPdfConverter
     /// the element's own selectors are IsHiddenElement's.</summary>
     private static bool HiddenUnderOpenBlocks(ParseBlocksState pb, Token tok)
     {
-        if (pb.divClassStack.Count == 0) return false;
         var hiding = HidingDescendantChains(pb.css);
         if (hiding.Count == 0 && pb.chainRules is null) return false;
         var classes = tok.Attributes is { } a && a.TryGetValue("class", out var cls) && cls is not null
@@ -381,9 +397,10 @@ internal static partial class HtmlToPdfConverter
         pb.rawItalics = new List<(int start, int end)>();
         pb.inlineItalicDepth = 0;
         pb.inlineItalicStart = -1;
-        // …and the sheet-typography flow draws its emphasis as runs in the sheet's face.
-        pb.trackBoldRuns = pb.browserUa || pb.inlineEmphasisRuns || pb.sheetElementTypography || pb.wordMail;
         pb.rawColorRuns = new List<(int start, int end, Color c)>();
+        pb.rawUnderColors = new List<(int start, int end, Color c)>();
+        pb.openUnderColors = new Stack<(int depth, int start, Color c)>();
+        pb.uaStrikeSpanDepths = new Stack<int>();
         pb.openColorRuns = new Stack<(int depth, int start, Color c, Color? prev)>();
         pb.rawSizeRuns = new List<(int start, int end, double pt)>();
         pb.openSizeRuns = new Stack<(int depth, int start, double pt)>();
@@ -398,6 +415,7 @@ internal static partial class HtmlToPdfConverter
         pb.divTagStack = new List<string>();
         pb.divIdStack = new List<string>();
         pb.divStyleStack = new List<string>();
+        pb.sectionStack = new List<(int Depth, CssElem Elem)>();
     }
 
     /// <summary>Comments, conditional comments, scripts, styles and a leading byte-order mark leave the markup before it is tokenised.</summary>
@@ -473,9 +491,9 @@ internal static partial class HtmlToPdfConverter
         // Drop trailing spacer-only hardbreaks so HTML that ends with close-tags
         // doesn't grow a blank tail page. Hardbreaks with an explicit CSS
         // height are intentional layout spacers — keep those.
-        // (a fieldset frame marker is not a break: it stays so the frame can close)
+        // (a fieldset frame marker is not a break: it stays so the frame can close - and so do a container's box markers)
         while (pb.blocks.Count > 0 && pb.blocks[^1].IsHardBreak && pb.blocks[^1].ExplicitHeight <= 0 && pb.blocks[^1].FsBox == 0
-               && pb.blocks[^1].BgSpan == 0)
+               && pb.blocks[^1].BgSpan == 0 && pb.blocks[^1].FrameSpan == 0)
             pb.blocks.RemoveAt(pb.blocks.Count - 1);
         // A page-break still pending at the segment boundary (the following content is a
         // <table> segment parsed separately): emit a break-carrier block so the table
@@ -520,13 +538,22 @@ internal static partial class HtmlToPdfConverter
                 // A sized span opening while a closed one's restore still waits
                 // (adjacent spans on one line) takes that waiting size as its own
                 // base, so the line between them keeps the size it was set.
-                if (pb.tagCmp == "span" && !tok.IsSelfClosing)
+                // A span that opens after the block's text has begun sizes its own extent instead, as a
+                // run: the words either side keep the block's size (probed: a 7 pt span in the middle of
+                // a 90-word paragraph leaves it 12 pt over ten lines, the one word 7 pt).
+                if (pb.tagCmp == "span" && !tok.IsSelfClosing && pb.uaSpanSizeRestorePt <= 0
+                    && pb.currentText.ToString().Trim().Length > 0)
+                    pb.openSizeRuns.Push((pb.spanDepth, pb.currentText.Length, uaSpFs));
+                else
                 {
-                    pb.uaSpanSizeSaves.Push((pb.spanDepth,
-                        pb.uaSpanSizeRestorePt > 0 ? pb.uaSpanSizeRestorePt : uaTop.FontSize));
-                    pb.uaSpanSizeRestorePt = 0;
+                    if (pb.tagCmp == "span" && !tok.IsSelfClosing)
+                    {
+                        pb.uaSpanSizeSaves.Push((pb.spanDepth,
+                            pb.uaSpanSizeRestorePt > 0 ? pb.uaSpanSizeRestorePt : uaTop.FontSize));
+                        pb.uaSpanSizeRestorePt = 0;
+                    }
+                    uaTop.FontSize = uaSpFs;
                 }
-                uaTop.FontSize = uaSpFs;
             }
             var lhM = SafeRegex.Match(uaSpSt, @"line-height\s*:\s*([\d.]+)\s*px", RegexOptions.IgnoreCase);
             if (lhM.Success && double.TryParse(lhM.Groups[1].Value,
@@ -551,11 +578,20 @@ internal static partial class HtmlToPdfConverter
             // text-decoration: underline on an inline span opens an
             // underline run over the span's extent (its </span> closes it).
             if (pb.tagCmp == "span" && !tok.IsSelfClosing
-                && SafeRegex.IsMatch(uaSpSt, @"text-decoration\s*:\s*[^;]*\bunderline",
-                    RegexOptions.IgnoreCase))
+                && SafeRegex.Match(uaSpSt, @"text-decoration\s*:\s*([^;]*\bunderline[^;]*)",
+                    RegexOptions.IgnoreCase) is { Success: true } uaDecM)
             {
                 if (pb.inlineUnderDepth++ == 0) pb.inlineUnderStart = pb.currentText.Length;
                 pb.uaUnderSpanDepths.Push(pb.spanDepth);
+                if (DecorationColour(uaSpSt, uaDecM.Groups[1].Value) is { } uaDecCol)
+                    pb.openUnderColors.Push((pb.spanDepth, pb.currentText.Length, uaDecCol));
+            }
+            // ...and text-decoration: line-through a strike run, as a <s> does.
+            if (pb.tagCmp == "span" && !tok.IsSelfClosing
+                && SafeRegex.IsMatch(uaSpSt, @"text-decoration\s*:\s*[^;]*\bline-through", RegexOptions.IgnoreCase))
+            {
+                if (pb.inlineStrikeDepth++ == 0) pb.inlineStrikeStart = pb.currentText.Length;
+                pb.uaStrikeSpanDepths.Push(pb.spanDepth);
             }
             var mlM = SafeRegex.Match(uaSpSt, @"margin-left\s*:\s*([\d.]+)\s*px", RegexOptions.IgnoreCase);
             if (mlM.Success && double.TryParse(mlM.Groups[1].Value,
@@ -642,6 +678,21 @@ internal static partial class HtmlToPdfConverter
         }
     }
 
+    /// <summary>The colour an inline style gives its underline: text-decoration-color, else the colour named in the
+    /// text-decoration shorthand (<paramref name="shorthand"/>); null when the line takes the text's colour.</summary>
+    internal static Color? DecorationColour(string style, string shorthand)
+    {
+        var own = SafeRegex.Match(style, @"text-decoration-color\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
+        if (own.Success && ParseCssColor(own.Groups[1].Value.Trim()) is { } ownColour) return ownColour;
+        foreach (Match token in SafeRegex.Matches(shorthand, @"(?:rgba?|hsla?)\([^)]*\)|#[0-9a-fA-F]+|[a-zA-Z-]+"))
+        {
+            if (token.Value.ToLowerInvariant() is "underline" or "overline" or "line-through" or "none"
+                or "solid" or "double" or "dotted" or "dashed" or "wavy" or "blink") continue;
+            if (ParseCssColor(token.Value) is { } colour) return colour;
+        }
+        return null;
+    }
+
     /// <summary>A span's class colour, decoration, inline colour and emphasis attributes open the runs the text extraction reads back.</summary>
     private static void TrackSpanColourAndEmphasisRuns(ParseBlocksState pb, Token tok)
     {
@@ -649,7 +700,7 @@ internal static partial class HtmlToPdfConverter
         OpenInlineClassTypographyRuns(pb, tok);
         // (…and on the browser-UA flow, whose span class rules already open size, face and weight runs:
         //  the class colour is a run of the same extent, as the browser inks it)
-        if (pb.trackBoldRuns && (pb.spanPtTypography || pb.sheetElementTypography || pb.browserUa) && pb.tagCmp == "span" && !tok.IsSelfClosing
+        if ((pb.spanPtTypography || pb.sheetElementTypography || pb.browserUa) && pb.tagCmp == "span" && !tok.IsSelfClosing
             && pb.css is not null && tok.Attributes is { } clsColAttrs
             && !(clsColAttrs.TryGetValue("style", out var clsInlSt) && clsInlSt is not null
                 && SafeRegex.IsMatch(clsInlSt, @"(?<![-\w])color\s*:", RegexOptions.IgnoreCase))
@@ -670,7 +721,7 @@ internal static partial class HtmlToPdfConverter
         // diff-marker class's border-bottom underline are ink runs
         // scoped to the span (strike bars, solid red and dotted blue
         // underlines of the review markers).
-        if (pb.trackBoldRuns && pb.spanPtTypography && pb.tagCmp == "span" && !tok.IsSelfClosing
+        if (pb.spanPtTypography && pb.tagCmp == "span" && !tok.IsSelfClosing
             && tok.Attributes is { } decAttrs)
         {
             void OpenDecor(int kind, Color? dcol) =>
@@ -680,8 +731,9 @@ internal static partial class HtmlToPdfConverter
                     RegexOptions.IgnoreCase) is { Success: true } tdm)
             {
                 var tdv = tdm.Groups[1].Value;
-                if (tdv.Contains("underline", StringComparison.OrdinalIgnoreCase)) OpenDecor(1, null);
-                if (tdv.Contains("line-through", StringComparison.OrdinalIgnoreCase)) OpenDecor(2, null);
+                var tdCol = DecorationColour(decSt, tdv);
+                if (tdv.Contains("underline", StringComparison.OrdinalIgnoreCase)) OpenDecor(1, tdCol);
+                if (tdv.Contains("line-through", StringComparison.OrdinalIgnoreCase)) OpenDecor(2, tdCol);
             }
             if (pb.css is not null && decAttrs.TryGetValue("class", out var decCls) && decCls is not null)
                 foreach (var sc in decCls.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
@@ -691,8 +743,9 @@ internal static partial class HtmlToPdfConverter
                     if (dcr is null) continue;
                     if (dcr.TryGetValue("text-decoration", out var dtd))
                     {
-                        if (dtd.Contains("underline", StringComparison.OrdinalIgnoreCase)) OpenDecor(1, null);
-                        if (dtd.Contains("line-through", StringComparison.OrdinalIgnoreCase)) OpenDecor(2, null);
+                        var dtdCol = DecorationColour(dcr.TryGetValue("text-decoration-color", out var dtc) ? "text-decoration-color:" + dtc : "", dtd);
+                        if (dtd.Contains("underline", StringComparison.OrdinalIgnoreCase)) OpenDecor(1, dtdCol);
+                        if (dtd.Contains("line-through", StringComparison.OrdinalIgnoreCase)) OpenDecor(2, dtdCol);
                     }
                     if (dcr.TryGetValue("border-bottom", out var dbb)
                         && !dbb.Contains("none", StringComparison.OrdinalIgnoreCase))
@@ -704,7 +757,7 @@ internal static partial class HtmlToPdfConverter
         // A span's own inline color opens a COLOUR RUN in the run-tracked
         // flows — scoped to the span, not styled onto
         // the rest of the block.
-        if (pb.trackBoldRuns && pb.tagCmp == "span" && !tok.IsSelfClosing
+        if (pb.tagCmp == "span" && !tok.IsSelfClosing
             && tok.Attributes is { } spanColAttrs
             && spanColAttrs.TryGetValue("style", out var spanColSt)
             && spanColSt is not null
@@ -717,7 +770,7 @@ internal static partial class HtmlToPdfConverter
         // exactly the span's extent — the same model as <b> and <i>, which is
         // what a browser applies. Without this the declaration is lost: the
         // whole-block promotion cannot express "these words only".
-        if (pb.trackBoldRuns && pb.tagCmp == "span" && !tok.IsSelfClosing
+        if (pb.tagCmp == "span" && !tok.IsSelfClosing
             && tok.Attributes is { } spanEmAttrs
             && spanEmAttrs.TryGetValue("style", out var spanEmSt)
             && spanEmSt is not null)
@@ -828,7 +881,7 @@ internal static partial class HtmlToPdfConverter
             // runs and the way an inline `font-weight` already does on this flow
             if (!bold && szr.TryGetValue("font-weight", out var szw)) bold = IsBoldFontWeight(StripImportant(szw));
         }
-        if (bold && pb.trackBoldRuns)
+        if (bold)
         {
             if (pb.inlineBoldDepth++ == 0) pb.inlineBoldStart = pb.currentText.Length;
             pb.styleBoldSpanDepths.Push(pb.spanDepth);
@@ -844,13 +897,15 @@ internal static partial class HtmlToPdfConverter
     /// `span` does - the reference makes no distinction between the two.</summary>
     private static void OpenInlineClassTypographyRuns(ParseBlocksState pb, Token tok)
     {
-        if (!pb.browserUa || tok.IsSelfClosing || pb.css is null
-            || pb.tagCmp is not ("span" or "label")) return;
+        if (tok.IsSelfClosing || pb.css is null || pb.tagCmp.ToLowerInvariant() is not ("span" or "label")) return;
         var clsNames = tok.Attributes is { } clsAttrs && clsAttrs.TryGetValue("class", out var cls) ? cls : null;
         double sizePt = 0;
         var bold = false;
         string? family = null;
-        foreach (var rule in InlineTypographyRules(pb, tok, clsNames))
+        // (the other flows read a span's own class and type rules their own way; the rules that reach it
+        // through the elements above it - `#invoice ul li span { font-weight: bold }` - style its extent on
+        // every flow)
+        foreach (var rule in InlineTypographyRules(pb, tok, clsNames, contextOnly: !pb.browserUa))
         {
             // (…and its resolvable family: the enterprise summary's `.title { Arial }` lines draw
             // Arial bold in the UA serif flow)
@@ -869,7 +924,7 @@ internal static partial class HtmlToPdfConverter
             pb.openSizeRuns.Push((pb.spanDepth, pb.currentText.Length, sizePt));
         if (family is not null)
             pb.openFamilyRuns.Push((pb.spanDepth, pb.currentText.Length, family));
-        if (bold && pb.trackBoldRuns)
+        if (bold)
         {
             if (pb.inlineBoldDepth++ == 0) pb.inlineBoldStart = pb.currentText.Length;
             pb.styleBoldSpanDepths.Push(pb.spanDepth);
@@ -879,36 +934,32 @@ internal static partial class HtmlToPdfConverter
     /// <summary>The sheet rules addressing an inline span or label, least specific first so a later one's value
     /// stands: its type rule, the two-part rules the open blocks hook (`li span`), its class rules (the first
     /// class LAST - it decides, as it always has), then the longer chains it ends.</summary>
-    private static List<Dictionary<string, string>> InlineTypographyRules(ParseBlocksState pb, Token tok, string? clsNames)
+    private static List<Dictionary<string, string>> InlineTypographyRules(ParseBlocksState pb, Token tok, string? clsNames, bool contextOnly = false)
     {
         var rules = new List<Dictionary<string, string>>();
         var classes = clsNames?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? Array.Empty<string>();
-        if (pb.css!.TryGetValue(pb.tagCmp, out var typeRule)) rules.Add(typeRule);
+        var tag = pb.tagCmp.ToLowerInvariant();
+        if (!contextOnly && pb.css!.TryGetValue(tag, out var typeRule)) rules.Add(typeRule);
         var ancestors = OpenAncestors(pb);
         foreach (var anc in ancestors)
-        {
-            var hooks = new List<string> { anc.Tag };
-            if (anc.Classes is not null)
-                foreach (var ac in anc.Classes) { hooks.Add("." + ac); hooks.Add(anc.Tag + "." + ac); }
-            if (anc.Id is { Length: > 0 }) hooks.Add("#" + anc.Id);
-            foreach (var hook in hooks)
+            foreach (var hook in AncestorHookKeys(anc, pb.css))
             {
-                if (pb.css.TryGetValue(hook + " " + pb.tagCmp, out var descRule)) rules.Add(descRule);
+                if (pb.css!.TryGetValue(hook + " " + tag, out var descRule)) rules.Add(descRule);
                 foreach (var c in classes)
                     if (pb.css.TryGetValue(hook + " ." + c, out var descClassRule)) rules.Add(descClassRule);
             }
-        }
-        foreach (var sc in classes.Reverse())
-        {
-            if (!pb.css.TryGetValue("." + sc, out var rule))
-                pb.css.TryGetValue(pb.tagCmp + "." + sc, out rule);
-            if (rule is not null) rules.Add(rule);
-        }
+        if (!contextOnly)
+            foreach (var sc in classes.Reverse())
+            {
+                if (!pb.css!.TryGetValue("." + sc, out var rule))
+                    pb.css.TryGetValue(tag + "." + sc, out rule);
+                if (rule is not null) rules.Add(rule);
+            }
         if (pb.chainRules is not null)
         {
             string? id = null;
             tok.Attributes?.TryGetValue("id", out id);
-            ancestors.Add(new CssElem { Tag = pb.tagCmp, Id = id, Classes = classes });
+            ancestors.Add(new CssElem { Tag = tag, Id = id, Classes = classes });
             if (MatchedChainRules(pb.chainRules, ancestors) is { } chained) rules.AddRange(chained.Select(r => r.Decls));
         }
         return rules;

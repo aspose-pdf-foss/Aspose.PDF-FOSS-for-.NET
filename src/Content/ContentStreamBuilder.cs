@@ -424,6 +424,7 @@ public sealed class ContentStreamBuilder
                 Compat.Latin1.GetBytes(one, oneB);
                 ch = (char)oneB[0];
             }
+            if (AppendLineBreakEscape(ch)) continue;
             if (ch is '(' or ')' or '\\')
                 _sb.Append('\\');
             _sb.Append(ch);
@@ -431,6 +432,15 @@ public sealed class ContentStreamBuilder
         _sb.Append(") Tj\n");
         RecordShow(text.Length > 0);
         return this;
+    }
+
+    // A raw end-of-line inside a literal string reads back as a single LF (PDF 7.3.4.2): CR and
+    // LF are written as their escapes so the code they stand for survives the round trip.
+    private bool AppendLineBreakEscape(char ch)
+    {
+        if (ch == '\r') { _sb.Append("\\r"); return true; }
+        if (ch == '\n') { _sb.Append("\\n"); return true; }
+        return false;
     }
 
     /// <summary>Map a Unicode char to its Windows-1252 (WinAnsi) code point so Build()'s
@@ -466,6 +476,7 @@ public sealed class ContentStreamBuilder
         _sb.Append('(');
         foreach (var b in bytes)
         {
+            if (AppendLineBreakEscape((char)b)) continue;
             if (b is (byte)'(' or (byte)')' or (byte)'\\')
                 _sb.Append('\\');
             _sb.Append((char)b);

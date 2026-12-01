@@ -99,6 +99,10 @@ internal static partial class PdfAValidator
         // 1. Must have XMP metadata
         CheckMetadata(document, issues, violations);
 
+        // 1a. An output intent's profile states its own colour space; the /N beside it must count
+        // that space's channels (ISO 19005-1 6.2.2) - an RGB profile declared /N 4 is invalid.
+        CheckOutputIntentProfileChannels(document, issues, violations);
+
         // 1b. ZUGFeRD: the invoice profile requires the ZUGFeRD XMP extension schema
         // (zf:DocumentType/DocumentFileName/... in urn:ferd:pdfa:CrossIndustryDocument).
         // A PDF/A-3 file without that block is not a ZUGFeRD invoice.
@@ -127,6 +131,18 @@ internal static partial class PdfAValidator
                 Rule = "Encryption",
                 Description = "Document is encrypted (not allowed in PDF/A).",
             });
+        }
+    }
+
+    /// <summary>Each output intent whose DestOutputProfile's /N differs from the channel count of
+    /// the colour space its ICC header names.</summary>
+    private static void CheckOutputIntentProfileChannels(Document document, List<string> issues, List<PdfAViolation> violations)
+    {
+        foreach (var _ in document.MislabelledOutputProfiles())
+        {
+            const string message = "The number of channels in DestOutputProfile mismatches its colour space.";
+            issues.Add(message);
+            violations.Add(new PdfAViolation { Rule = "OutputIntent", Description = message, Clause = "6.2.2" });
         }
     }
 

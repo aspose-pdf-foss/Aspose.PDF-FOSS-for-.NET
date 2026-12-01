@@ -105,6 +105,18 @@ internal static partial class HtmlToPdfConverter
             var ubRight = cv.pageWidth - cv.marginLeft;
             var ubTop = rb.metrics.yBeforeBlockLines;          // border box top (bottom-up)
             var ubBot = cv.flow.y - ubw;
+            // The styled flow's box: the frame stands round the PADDING box - the padding's left edge, the content
+            // width and both paddings across, the top padding above the first line and the bottom one under the last
+            // (Chrome: a 200 px frame padded 8 px is 162.75 pt wide between its stroke centres, 6 pt clear of its text).
+            var boxPadBottom = 0.0;
+            if (UaBoxFramePt(block) > 0)
+            {
+                ubLeft -= block.BgPadLeftPt;
+                ubRight = ubLeft + 2 * ubw + block.BgPadLeftPt + block.UaPadBoxContentWPt + block.BgPadRightPt;
+                ubTop += block.BgPadTopPt;
+                boxPadBottom = block.UaPadBoxCloses ? block.BgPadBottomPt : 0;
+                ubBot -= boxPadBottom;
+            }
             // border-top-only divider: one rule above the content, no frame
             // and no bottom width to spend.
             var ubStroke = block.BorderTopOnly
@@ -123,7 +135,8 @@ internal static partial class HtmlToPdfConverter
                   + Compat.Format(invc,
                     $"{ubRight - ubw / 2:0.##} {ubTop:0.##} m {ubRight - ubw / 2:0.##} {ubBot:0.##} l S Q\n");
             cv.flow.page.AddContentStream(Encoding.ASCII.GetBytes(ubStroke));
-            if (!block.BorderTopOnly) cv.flow.y = ubBot;
+            // (the box's bottom padding is spent after the block, with its PadBottomPt)
+            if (!block.BorderTopOnly) cv.flow.y = ubBot + boxPadBottom;
             cv.flow.contentPage = cv.flow.page;
         }
         // Print-grid heading band: the ".cls h4" border-bottom paints as a filled
@@ -198,7 +211,7 @@ internal static partial class HtmlToPdfConverter
         rb.metrics.firstLineOfBlock = true;
         WriteBlockTextLines(block, cv.flow, cv.profile, rb.metrics, cv.doc, cv.docFontDict, cv.sb, cv.anchorTargets,
             cv.pendingLinks, cv.embeddedFonts, cv.fontFileCache, cv.bandStack, cv.articleFlow, cv.uaFlow,
-            cv.marginBottom, cv.marginLeft, cv.marginRight, cv.marginTop, cv.pageHeight, cv.pageWidth);
+            cv.marginBottom, cv.marginLeft, cv.marginRight, cv.marginTop, cv.pageHeight, cv.pageWidth, UaFlowTextInsetPt(cv));
     }
 
     /// <summary>Seat the block box (its UA border boxes), pick the band measure face and find the lines level with the floats beside it.</summary>
@@ -421,7 +434,7 @@ internal static partial class HtmlToPdfConverter
         // (a dialect whose page margins already mirror the body inset - the pt-styled
         // fragment's 96/96 - wraps at the content box itself: probed, its 401.7 pt line fits)
         if (cv.profile.uaStdSerif && !cv.marginsExplicit && !cv.profile.bodyZeroMargin && !block.IsTable
-            && !cv.profile.msoFilteredDoc && cv.flow.declaredBoxDepth == 0
+            && !cv.profile.msoFilteredDoc && cv.flow.declaredBoxDepth == 0 && !cv.profile.wrapperBoxDoc
             && !(cv.profile.ptStyledFragment || cv.profile.redlineDiffDoc || cv.profile.floatBothSidesDoc))
             rb.availWidth -= UaBodyMarginPt;
         // Browser-UA flow: an enclosing div's width:N% narrows the wrap box.
@@ -461,6 +474,44 @@ internal static partial class HtmlToPdfConverter
         }
     }
 
+    /// <summary>The sheet-typography flow's seat of a text block's first line: by line boxes in a face it has metrics for,
+    /// and for any other face one line under a line-box block above.</summary>
+    private static void SeatSheetTextBlock(ConvertState cv, RenderBlockState rb, Block block)
+    {
+        // The sheet-typography flow steps by CSS line boxes: a block's first baseline sits
+        // its ascent side (ascent + half-leading) below the box above - the block above's
+        // descent side under ITS last baseline, or the content top on a fresh page
+        // (probed: a 14.235 pt title seats 15.36 under the top; a 9.75 pt paragraph 25.1
+        // under a subtitle's baseline = 2.45 descent side + 9.75 margin + 11.84).
+        if (cv.profile.sheetBoxFlow && rb.metrics.blockFontSize > 0 && !string.IsNullOrEmpty(block.Text)
+            && block.FontFamily is { Length: > 0 } seatFace && WinMetricsFor(seatFace) is not null)
+        {
+            // The cursor is the box above's bottom edge (a text block leaves it there, see
+            // RenderBlockText); at the page top the block's own margin collapses through the
+            // body onto the canvas and is spent here (the drop stage skips it there).
+            var aboveThis = LineBoxAbove(seatFace, rb.metrics.blockFontSize, rb.metrics.lineHeight);
+            // (text seated on the cursor left it a line under its last baseline: its box bottom is that
+            //  line's ascent side back up)
+            if (cv.flow.sheetBaselineAbovePt > 0 && cv.flow.y < cv.pageHeight - cv.marginTop - 1e-3)
+                cv.flow.y += cv.flow.sheetBaselineAbovePt;
+            // (a line holding CJK text hangs from the taller of the strut's and the CJK face's ascent sides)
+            var cssBoxBody = cv.profile.cssBoxBody;
+            if (cssBoxBody && HasIdeograph(block.Text))
+                aboveThis = Math.Max(aboveThis, LineBoxAbove(CjkLineFaceName, rb.metrics.blockFontSize, rb.metrics.lineHeight));
+            // (…and a body that pads its own box opens on its first child's own margin, which the
+            //  markdown sheets zero with `body > h1:first-child { margin-top: 0 }`)
+            if (cv.flow.y >= cv.pageHeight - cv.marginTop - 1e-3)
+                cv.flow.y -= cssBoxBody && FirstChildMarginZeroed(cv.html) ? 0 : block.MarginTop;
+            cv.flow.y -= aboveThis;
+        }
+        // ...and text in a face it has no metrics for seats its baseline on the cursor: under a line-box
+        // block, whose cursor is its box bottom, it drops its own line's ascent side first, or its glyphs
+        // stand in the line above.
+        else if (cv.profile.sheetBoxFlow && cv.flow.sheetCursorOnBoxBottom && rb.metrics.blockFontSize > 0
+            && !string.IsNullOrWhiteSpace(block.Text))
+            cv.flow.y -= LineBoxAbove(block.FontFamily ?? "", rb.metrics.blockFontSize, rb.metrics.lineHeight);
+    }
+
     /// <summary>Spend the block's top padding and the profile-specific extra leads above its first line.</summary>
     private static void ApplyBlockTopSpacing(ConvertState cv, RenderBlockState rb, Block block)
     {
@@ -488,28 +539,7 @@ internal static partial class HtmlToPdfConverter
             rb.coverDrop = rb.metrics.lineHeight - rb.metrics.blockFontSize * SlideTextDescEm;
             cv.flow.y -= rb.coverDrop;
         }
-        // The sheet-typography flow steps by CSS line boxes: a block's first baseline sits
-        // its ascent side (ascent + half-leading) below the box above - the block above's
-        // descent side under ITS last baseline, or the content top on a fresh page
-        // (probed: a 14.235 pt title seats 15.36 under the top; a 9.75 pt paragraph 25.1
-        // under a subtitle's baseline = 2.45 descent side + 9.75 margin + 11.84).
-        if (cv.profile.sheetBoxFlow && rb.metrics.blockFontSize > 0 && !string.IsNullOrEmpty(block.Text)
-            && block.FontFamily is { Length: > 0 } seatFace && WinMetricsFor(seatFace) is not null)
-        {
-            // The cursor is the box above's bottom edge (a text block leaves it there, see
-            // RenderBlockText); at the page top the block's own margin collapses through the
-            // body onto the canvas and is spent here (the drop stage skips it there).
-            var aboveThis = LineBoxAbove(seatFace, rb.metrics.blockFontSize, rb.metrics.lineHeight);
-            // (a line holding CJK text hangs from the taller of the strut's and the CJK face's ascent sides)
-            var cssBoxBody = cv.profile.cssBoxBody;
-            if (cssBoxBody && HasIdeograph(block.Text))
-                aboveThis = Math.Max(aboveThis, LineBoxAbove(CjkLineFaceName, rb.metrics.blockFontSize, rb.metrics.lineHeight));
-            // (…and a body that pads its own box opens on its first child's own margin, which the
-            //  markdown sheets zero with `body > h1:first-child { margin-top: 0 }`)
-            if (cv.flow.y >= cv.pageHeight - cv.marginTop - 1e-3)
-                cv.flow.y -= cssBoxBody && FirstChildMarginZeroed(cv.html) ? 0 : block.MarginTop;
-            cv.flow.y -= aboveThis;
-        }
+        SeatSheetTextBlock(cv, rb, block);
 
         // Redline divider bar: a paragraph's solid border-top strokes above
         // its content across its own box (the measured 4.5 pt cover rule

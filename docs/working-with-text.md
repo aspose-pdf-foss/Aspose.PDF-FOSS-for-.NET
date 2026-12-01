@@ -268,7 +268,7 @@ new TextBuilder(doc.Pages[1]).AppendText(fragment);
 
 ## Notes on the absorbers
 
-- `TextAbsorber` produces line-sorted plain text per page (or across the document). Its `Text` property has trailing line breaks removed; Raw mode also strips leading whitespace, while Pure mode keeps a first line's leading column padding.
+- `TextAbsorber` produces line-sorted plain text per page (or across the document). Across a document every page boundary is one line break, a page without text included. Its `Text` property has trailing line breaks removed, except the one line break each text-less page after the last text adds; Raw mode also strips leading whitespace, while Pure mode keeps a first line's leading column padding.
 - `TextFragmentAbsorber` returns a `TextFragmentCollection` (`Count`, 1-based indexer) of `TextFragment` instances, each carrying `Text`, `Rectangle`, `Position`, `TextState`, `Page`, `Segments`. Best for find / replace flows. A `TextEditOptions` passed to the constructor controls what happens when the replacement text contains glyphs the original font lacks (`NoCharacterAction.ReplaceFonts` substitutes a covering face from the registered font sources).
 - `ParagraphAbsorber` groups text into sections and paragraphs based on layout.
 - `TableAbsorber` produces `AbsorbedTable` rows / cells from tabular content — see [Working with Tables](working-with-tables.md).

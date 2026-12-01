@@ -66,7 +66,6 @@ internal static partial class HtmlToPdfConverter
         ws.table.HtmlDeclaredBoxAbs = colModel.tableWidthDeclaredAbs;
         var fillBoxPt = ws.tableWidthAbsPt;
         SettleTableFillAndCapWidths(ws, colModel, fillBoxPt, declBoxPt);
-        AdoptHtmlSpaceClassWinner(ws);
         if (ws.wordMailCells) PinWordMailDeclaredColumns(ws);
         double minContent = (colModel.maxCols + 1) * colModel.tblCellSpacingPt;
         foreach (var w in colModel.colMinW) minContent += w;
@@ -115,29 +114,6 @@ internal static partial class HtmlToPdfConverter
         }
         if (first < 0) return true;
         return colModel.spanNoWrapStart <= first && colModel.spanNoWrapStart + colModel.spanNoWrapCols > last;
-    }
-
-    /// <summary>The first non-empty grid cell decides the space class every grid in the table
-    /// draws with: the winner is the first ordinary or non-breaking space found in cell text.</summary>
-    private static void AdoptHtmlSpaceClassWinner(TableWidthSolveState ws)
-    {
-        ws.grids = new List<Table>();
-        CollectGrids(ws.table, ws.grids);
-        foreach (var g in ws.grids)
-        {
-            foreach (var r in g.Rows)
-                foreach (Cell c in r.Cells)
-                    foreach (var p in c.Paragraphs)
-                        if (p is Text.TextFragment { Text: { Length: > 0 } t })
-#pragma warning disable S3267 // a first-match search over a value type - FirstOrDefault cannot tell no match from a default item
-                            foreach (var ch in t)
-#pragma warning restore S3267
-                                if (ch is ' ' or ' ')
-                                {
-                                    foreach (var gg in ws.grids) gg.HtmlSpaceClassFirst = ch;
-                                    return;
-                                }
-        }
     }
 
     /// <summary>Word mail (fixed table layout): a column with a declared width keeps exactly that width; the

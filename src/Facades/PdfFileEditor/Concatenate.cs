@@ -55,7 +55,8 @@ public sealed partial class PdfFileEditor
         {
             using (var output = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write))
             {
-                WriteConcatenation(output, inputFiles, allPageObjNums);
+                WriteConcatenation(output,
+                    inputFiles.Select<byte[], Func<PdfReader>>(data => () => PdfReader.FromBytes(data)).ToArray(), allPageObjNums);
             }
 
             // Read the result — use FileStream for chunk reading to avoid File.ReadAllBytes
@@ -73,9 +74,17 @@ public sealed partial class PdfFileEditor
     /// <summary>
     /// Concatenate multiple PDF files into one output file.
     /// </summary>
+    /// <remarks>
+    /// When the inputs together reach 64 MB they are not loaded into memory: each is read where it
+    /// lies and its content is copied from the file to the output, which is written directly and
+    /// may grow past 2 GB. The options that work on the finished result (size optimisation,
+    /// signature removal, an owner password, a format conversion) still take the result whole.
+    /// </remarks>
     public bool Concatenate(string[] inputFiles, string outputFile)
     {
         _corrupted.Clear();
+        if (ReadsInputsWhereTheyLie(inputFiles, outputFile))
+            return ConcatenateFilesInPlace(inputFiles, outputFile);
         List<(byte[], string?)> named;
         try
         {
@@ -92,6 +101,84 @@ public sealed partial class PdfFileEditor
         var result = Concatenate(inputs);
         File.WriteAllBytes(outputFile, result);
         return true;
+    }
+
+    /// <summary>True when a file concatenation reads its inputs in place: several existing files,
+    /// large together, an output that is none of them, and no option that needs the result whole.</summary>
+    private bool ReadsInputsWhereTheyLie(string[] inputFiles, string outputFile)
+    {
+        if (inputFiles.Length < 2 || OptimizeSize || RemoveSignatures
+            || !string.IsNullOrEmpty(OwnerPassword) || _convertToFormat is not null)
+            return false;
+        long total = 0;
+        var output = Path.GetFullPath(outputFile);
+        foreach (var file in inputFiles)
+        {
+            var info = new FileInfo(file);
+            if (!info.Exists || string.Equals(info.FullName, output, StringComparison.OrdinalIgnoreCase)) return false;
+            total += info.Length;
+        }
+        return PdfSource.IsLarge(total);
+    }
+
+    /// <summary>Concatenates files read where they lie into <paramref name="outputFile"/>, written directly.</summary>
+    private bool ConcatenateFilesInPlace(string[] inputFiles, string outputFile)
+    {
+        var opened = new List<PdfReader>();
+        try
+        {
+            var valid = new List<(PdfReader Reader, string File)>();
+            for (var i = 0; i < inputFiles.Length; i++)
+            {
+                try
+                {
+                    var reader = PdfReader.FromSource(OpenInput(inputFiles[i]), new PdfReaderOptions());
+                    opened.Add(reader);
+                    // The trailer, catalog and page tree are read here, so a broken file shows now, not mid-merge.
+                    if (reader.ResolveDict(reader.Catalog.Get("Pages")) is null) throw new PdfException("No page tree.");
+                    valid.Add((reader, inputFiles[i]));
+                }
+                catch (Exception ex) when (ex is not PdfException { InnerException: IOException })
+                {
+                    if (CorruptedFileAction == ConcatenateCorruptedFileAction.StopWithError)
+                        throw new ArgumentException($"Input at index {i} could not be parsed.", ex);
+                    _corrupted.Add(new CorruptedItem(inputFiles[i], i, ex));
+                }
+            }
+            if (valid.Count == 0)
+                throw new ArgumentException("At least one input file required", nameof(inputFiles));
+            if (valid.Count == 1)
+            {
+                // A lone input is handed back as it is, its bytes copied through streams.
+                using (var input = new FileStream(valid[0].File, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                using (var output = new FileStream(outputFile, FileMode.Create, FileAccess.Write))
+                    input.CopyTo(output);
+                return true;
+            }
+
+            var pageNumbers = new List<int>();
+            using (var output = new FileStream(outputFile, FileMode.Create, FileAccess.Write))
+                WriteConcatenation(output, valid.Select<(PdfReader Reader, string File), Func<PdfReader>>(v => () => v.Reader).ToArray(), pageNumbers);
+            AppendConversionLog($"Concatenated {valid.Count} inputs into {pageNumbers.Count} pages.");
+            return true;
+        }
+        finally
+        {
+            foreach (var reader in opened) reader.ReleaseBuffers();
+        }
+    }
+
+    private static PdfSource OpenInput(string file)
+    {
+        try
+        {
+            return PdfSource.OpenFile(file);
+        }
+        catch (IOException ex)
+        {
+            // An unreadable input surfaces as a PdfException wrapping the IO error, as when it is loaded whole.
+            throw new PdfException(ex.Message, ex);
+        }
     }
 
     /// <summary>
@@ -183,14 +270,25 @@ public sealed partial class PdfFileEditor
     {
         if (dest is null) throw new ArgumentNullException(nameof(dest));
         if (src is null) return false;
-        foreach (var s in src)
+        // The field policy the file overloads apply reaches the page import here: an explicit
+        // KeepFieldsUnique = false folds a colliding field into the one of its name, an explicit
+        // UniqueSuffix names the collision (PrimarySignature_X1); otherwise the import's plain number.
+        dest.Pages.ImportFieldNaming = _keepFieldsUnique == false ? (true, null)
+            : _uniqueSuffixSet ? (false, _uniqueSuffix) : null;
+        try
         {
-            if (s is null) continue;
-            var pagesBefore = dest.Pages.Count;
-            dest.Pages.Add(s.Pages);
-            if (!ReferenceEquals(s, dest)) AppendOutlines(s, dest, pagesBefore);
-            if (CopyLogicalStructure) dest.MergeLogicalStructure(s);
+            foreach (var s in src)
+            {
+                if (s is null) continue;
+                var pagesBefore = dest.Pages.Count;
+                dest.Pages.Add(s.Pages);
+                if (!ReferenceEquals(s, dest)) AppendOutlines(s, dest, pagesBefore);
+                // The pages bring their structure with them, or name none of it.
+                if (CopyLogicalStructure) dest.MergeLogicalStructure(s, pagesBefore);
+                else if (!ReferenceEquals(s, dest)) dest.DropImportedStructureKeys(pagesBefore);
+            }
         }
+        finally { dest.Pages.ImportFieldNaming = null; }
         return true;
     }
 
@@ -199,6 +297,9 @@ public sealed partial class PdfFileEditor
     /// — each flag triggers a follow-on Document open/operate/save.</summary>
     private byte[] ApplyPostConcatenateOptions(byte[] bytes)
     {
+        // OptimizeSize: the inputs' identical streams (the same fonts and images in two copies
+        // of one file) are linked to one object and what nothing reaches is dropped.
+        bytes = ApplySizeOptimization(bytes);
         if (RemoveSignatures)
         {
             using var doc = Document.Open(bytes);

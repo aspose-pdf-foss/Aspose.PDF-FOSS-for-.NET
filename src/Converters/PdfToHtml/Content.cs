@@ -407,8 +407,9 @@ public sealed partial class PdfToHtmlConverter
     /// column. Content other than line divs (overlays, anchors, layer wrappers)
     /// splits the layer into independently reordered runs, so nothing crosses it.</summary>
     private static string ReorderStlLineDivs(string layer, string lineDivCls, TextLayerModel? model = null,
-        double shiftTopEm = 0)
+        double shiftTopEm = 0, Func<string, string>? hideCovered = null)
     {
+        hideCovered ??= HideLineSpans;
         var divRx = new System.Text.RegularExpressions.Regex(
             "<div class=\"" + System.Text.RegularExpressions.Regex.Escape(lineDivCls)
             + "\" style=\"left:(?<l>-?[0-9.]+)em;top:(?<t>-?[0-9.]+)em;",
@@ -453,7 +454,7 @@ public sealed partial class PdfToHtmlConverter
                 // A line drawn beyond the page box is not on the page; one a later opaque fill
                 // painted over keeps its place in the layer with nothing of it showing.
                 if (model!.OffPage(b)) continue;
-                if (model.Covered(b)) div = HideLineSpans(div);
+                if (model.Covered(b)) div = hideCovered(div);
             }
             var top = double.Parse(m.Groups["t"].Value, System.Globalization.NumberStyles.Float,
                 CultureInfo.InvariantCulture);
@@ -484,6 +485,19 @@ public sealed partial class PdfToHtmlConverter
             : m.Value.Insert(m.Value.Length - 1, " style=\"" + HiddenSpanStyle + "\""));
 
     private const string HiddenSpanStyle = "visibility:hidden;";
+
+    /// <summary>The spans of a line div set in the transparent twin of their font class: the line a later fill
+    /// painted over keeps its place and its text as transparent text, which is what a save that asks for
+    /// shadowed texts as transparent texts writes for it.</summary>
+    private static string TransparentLineSpans(string div, ClassNamer namer, StyleRegistry styleReg)
+    {
+        var fontToken = new System.Text.RegularExpressions.Regex(
+            System.Text.RegularExpressions.Regex.Escape(namer.Stem) + @"(\d+)", System.Text.RegularExpressions.RegexOptions.None, RegexLimits.Timeout);
+        return SafeRegex.Replace(div, "<span\\b[^>]*>", span => fontToken.Replace(span.Value, token =>
+            styleReg.TransparentTwin(int.Parse(token.Groups[1].Value, CultureInfo.InvariantCulture)) is { } twin
+                ? namer.Token(twin)
+                : token.Value, 1));
+    }
 
     private static int BalancedDivEnd(string s, int start)
     {

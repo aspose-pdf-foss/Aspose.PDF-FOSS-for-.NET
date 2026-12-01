@@ -17,7 +17,7 @@ public enum Symbology
 /// an Acrobat paper-barcode field. The barcode parameters (symbology, module
 /// metrics, error correction) live in the /PMD entries.
 /// </summary>
-public sealed class BarcodeField : TextBoxField
+public sealed partial class BarcodeField : TextBoxField
 {
     internal BarcodeField(PdfDictionary dict, PdfReader reader) : base(dict, reader) { }
 

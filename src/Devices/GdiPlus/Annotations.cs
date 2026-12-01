@@ -51,7 +51,11 @@ public sealed partial class GdiPlusPageRenderer
                 SafeDraw(() => DrawAppearanceAnnotation(annot));
                 continue;
             }
-            if (subtype == "Square" || subtype == "Circle")
+            // A polygon or polyline, or a figure with a cloudy border: drawn as the
+            // appearance the library itself would paint for it.
+            if (Aspose.Pdf.Annotations.PolyAnnotation.RenderFallbackForm(annot, _reader) is { } shapeForm)
+                SafeDraw(() => DrawAppearanceForm(annot, shapeForm));
+            else if (subtype == "Square" || subtype == "Circle")
                 SafeDraw(() => DrawSquareCircleDefault(annot, subtype == "Circle"));
             else if (subtype == "Highlight")
                 SafeDraw(() => DrawHighlightDefault(annot));

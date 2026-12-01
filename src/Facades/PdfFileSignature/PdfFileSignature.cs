@@ -10,6 +10,14 @@ namespace Aspose.Pdf.Facades;
 public sealed partial class PdfFileSignature : IDisposable
 {
     private byte[]? _boundPdf;
+
+    // A bound document that is read where it lies: its file, standing in for _boundPdf until
+    // something needs the bytes as one array. Borrowed from the document, which keeps it open.
+    private IO.PdfSource? _boundFile;
+
+    // The revision a signature appended to _boundFile; the signed document is the two in a row.
+    private byte[]? _appended;
+
     private string? _outputFile;
     private Document? _document;
     // Password the bound document was opened with, when it is encrypted — the
@@ -19,7 +27,9 @@ public sealed partial class PdfFileSignature : IDisposable
 
     /// <summary>The bound document, lazily opened from the bound PDF bytes,
     /// for reading its fields / signatures.</summary>
-    public Document Document => _document ??= OpenDoc(RequireBound());
+    public Document Document => _document ??= _boundFile is not null && _appended is null
+        ? Document.OpenSharing(_boundFile, _password)
+        : OpenDoc(RequireBound());
 
     /// <summary>True when the bound document reports version 2.0 (header or
     /// catalog /Version override). Unopenable bytes are treated as non-2.0 so
@@ -60,7 +70,7 @@ public sealed partial class PdfFileSignature : IDisposable
     /// <summary>The bytes the facade is bound to.</summary>
     internal byte[] BoundBytes => RequireBound();
 
-    public void Dispose() { _document?.Dispose(); _document = null; _boundPdf = null; }
+    public void Dispose() { _document?.Dispose(); _document = null; _boundPdf = null; _boundFile = null; _appended = null; }
     /// <summary>Releases the bound document and its data; same as <c>Dispose</c>.</summary>
     public void Close() => Dispose();
 
@@ -72,9 +82,22 @@ public sealed partial class PdfFileSignature : IDisposable
     {
         // A DOM-level Sign may already have produced signed revisions for this
         // document; signing continues from those bytes, not the original source.
-        _boundPdf = document.PendingSignedBytes ?? document.Reader.RawData;
+        if (!BindFileOf(document))
+            _boundPdf = document.PendingSignedBytes ?? document.Reader.RawData;
         _password = document.Reader.Password;
         _sourceDocument = document;
+    }
+
+    /// <summary>Binds the file of a document that reads it where it lies, in place of the file's
+    /// bytes. False when the document holds its bytes, or already carries signed revisions.</summary>
+    private bool BindFileOf(Document document)
+    {
+        _boundFile = null;
+        _appended = null;
+        if (document.PendingSignedBytes is not null || document.Reader?.UntouchedSource is not { } file) return false;
+        _boundPdf = null;
+        _boundFile = file;
+        return true;
     }
 
     /// <summary>Creates a signature facade bound to the given document that <c>Save()</c> writes to <c>outputFile</c>.</summary>
@@ -134,7 +157,8 @@ public sealed partial class PdfFileSignature : IDisposable
         // matches the data and verification breaks. Fall back to ToArray only
         // for in-memory documents that were never read from a source. A DOM-level
         // Sign's accumulated revisions take precedence over both.
-        _boundPdf = document.PendingSignedBytes ?? document.Reader?.RawData ?? document.ToArray();
+        if (!BindFileOf(document))
+            _boundPdf = document.PendingSignedBytes ?? document.Reader?.RawData ?? document.ToArray();
         _password ??= document.Reader?.Password;
         _sourceDocument = document;
     }
@@ -436,6 +460,18 @@ public sealed partial class PdfFileSignature : IDisposable
     public void Save(string outputFile)
     {
         if (_deferredSignException is not null) throw _deferredSignException;
+        if (_appended is not null)
+        {
+            // Onto the very file the document reads, room is made for the new file and the old bytes read on.
+            if (_sourceDocument is not null)
+            {
+                _sourceDocument.WriteFile(outputFile, WriteAppendedTo);
+                return;
+            }
+            using var file = new FileStream(outputFile, FileMode.Create, FileAccess.Write);
+            WriteAppendedTo(file);
+            return;
+        }
         var input = RequireBound();
         File.WriteAllBytes(outputFile, input);
     }
@@ -444,6 +480,12 @@ public sealed partial class PdfFileSignature : IDisposable
     public void Save(Stream outputStream)
     {
         if (_deferredSignException is not null) throw _deferredSignException;
+        if (_appended is not null)
+        {
+            WriteAppendedTo(outputStream);
+            if (outputStream.CanSeek) outputStream.Position = 0;
+            return;
+        }
         var input = RequireBound();
         outputStream.Write(input, 0, input.Length);
         // A seekable output is left rewound so callers can read
@@ -495,8 +537,34 @@ public sealed partial class PdfFileSignature : IDisposable
 
     private byte[] RequireBound()
     {
+        if (_boundPdf is null && _boundFile is not null) LoadBoundFile();
         return _boundPdf ?? throw new InvalidOperationException(
             "No PDF is bound. Call BindPdf() first.");
+    }
+
+    /// <summary>The bound file - and the revision appended to it - loaded as one array, for the
+    /// work that reads the bound document's bytes.</summary>
+    private void LoadBoundFile()
+    {
+        var file = _boundFile!;
+        var appended = _appended ?? [];
+        if (file.Length + appended.Length > IO.PdfSource.LargestWholeFile)
+            throw new NotSupportedException(
+                "The file is larger than 2 GB; this operation needs the whole file in memory.");
+        var whole = new byte[file.Length + appended.Length];
+        if (file.Read(0, whole, 0, (int)file.Length) != file.Length)
+            throw new IOException("The bound file could not be read to its end.");
+        appended.CopyTo(whole, file.Length);
+        _boundPdf = whole;
+        _boundFile = null;
+        _appended = null;
+    }
+
+    /// <summary>Writes the bound file and the revision appended to it to <paramref name="output"/>, copying the file in pieces.</summary>
+    private void WriteAppendedTo(Stream output)
+    {
+        _boundFile!.CopyTo(output, 0, _boundFile.Length);
+        output.Write(_appended!, 0, _appended!.Length);
     }
 
     private Signature? FindSignature(string fieldName)

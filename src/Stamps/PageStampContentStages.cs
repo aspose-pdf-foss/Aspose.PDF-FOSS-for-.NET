@@ -57,11 +57,28 @@ public sealed partial class PdfPageStamp : Stamp
                 pageFonts = new PdfDictionary();
                 pg.targetResources.Set("Font", pageFonts);
             }
+            var collides = false;
             foreach (var (name, font) in _promotedFonts)
-                if (!pageFonts.ContainsKey(name))
-                    pageFonts.Set(name, font);
+            {
+                if (!pageFonts.ContainsKey(name)) pageFonts.Set(name, font);
+                else if (!SameObject(pageFonts.Get(name), font)) collides = true;
+            }
+            // A page font of the same name that is another font would stand in for the stamp's - its text drawn
+            // in the page's face, as gibberish. The stamp's form then keeps its own fonts, which it uses before
+            // the page's.
+            if (collides && pg.targetReader.ResolveStream(pg.formObject) is { } form
+                && (pg.targetReader.ResolveDict(form.Dict.Get("Resources")) ?? form.Dict.Get("Resources") as PdfDictionary) is { } formRes
+                && !formRes.ContainsKey("Font"))
+            {
+                var own = new PdfDictionary();
+                foreach (var (name, font) in _promotedFonts) own.Set(name, font);
+                formRes.Set("Font", own);
+            }
         }
     }
+
+    private static bool SameObject(PdfObject? a, PdfObject b) =>
+        ReferenceEquals(a, b) || (a is PdfIndirectRef ra && b is PdfIndirectRef rb && ra.ObjectNumber == rb.ObjectNumber);
 
     /// <summary>Builds the source page as a form XObject: its BBox, its resources imported into the target document (fonts pulled out under font promotion), the content stream, registered once per target document.</summary>
     private void ImportSourceForm(PageStampContentState pg)

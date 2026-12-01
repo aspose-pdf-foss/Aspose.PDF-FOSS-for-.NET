@@ -5,6 +5,9 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>A picture its style sized and the loader read is drawn: no alt text stands beside it.</summary>
+    private static bool StyledPictureIsDrawn(MetricCell cell) => cell.ImgStyleSized && cell.ImgBytes is not null;
+
     /// <summary>The stages of the metric &lt;img> open: the in-cell image, its source read and its absolute placement.</summary>
     private static void OpenMetricImgInCell(MetricParseState mps, Token tok, StringBuilder text, IReadOnlyDictionary<string, Dictionary<string, string>> css, bool stdSerif, bool reportCells, HtmlLoadOptions? loadOptions)
     {
@@ -33,7 +36,11 @@ internal static partial class HtmlToPdfConverter
             && double.TryParse(iwv.Trim().TrimEnd('p', 'x'),
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var iwn))
-            mi.mps.cell.ImgWPt = Math.Max(mi.mps.cell.ImgWPt, iwn * PxPt);
+        {
+            mi.imgW = iwn * PxPt;
+            mi.mps.cell.ImgWPt = Math.Max(mi.mps.cell.ImgWPt, mi.imgW);
+        }
+        ReadMetricImgStyleBox(mi);
         // A PERCENT style width is a share of the cell's content box, known only once the
         // columns are solved: the picture's natural box is read below for its aspect and the
         // share is resolved onto it then (see ResolveMetricImgFractions).
@@ -67,10 +74,11 @@ internal static partial class HtmlToPdfConverter
         // read sees a decodable picture. Truthful data URIs keep
         // the legacy calibrated paths (JPEG viewport clamp etc.).
         ReserveMetricImgNaturalBox(mi);
-        // A data-URI JPEG draws at its INTRINSIC aspect, ignoring
-        // the width/height attributes: an oversized photo clamps
-        // to the engine's image viewport and overflows its column
-        // (measured: a 1024×768 px photo lands 612×459 pt).
+        LoadMetricImgAtStyleBox(mi);
+        // A data-URI JPEG draws at the box its attributes declare (probed: a 1024×768 px photo
+        // declared 622×229 draws 466.5×171.8 pt, a 300×100 one declared 150×150 draws 112.5 square);
+        // one that declares none draws at its intrinsic aspect, an oversized photo clamped to the
+        // engine's image viewport and overflowing its column (measured: 1024×768 px lands 612×459 pt).
         ReadMetricImgJpegSource(mi);
         // A data-URI PNG inside an abs-positioned div (left:N%):
         // drawn at natural size at the offset, out of the flow.
@@ -82,7 +90,7 @@ internal static partial class HtmlToPdfConverter
         // image behaviour — the header logo draws its name)
         // ...and so does any image whose source cannot be loaded at all (the boleto's
         // barcode temp file names its alt in the expected render)
-        if (!mi.mps.cell.ImgPlaceholder && mi.tok.Attributes is { } iaAlt
+        if (!mi.mps.cell.ImgPlaceholder && !StyledPictureIsDrawn(mi.mps.cell) && mi.tok.Attributes is { } iaAlt
             && iaAlt.TryGetValue("alt", out var altT)
             && !string.IsNullOrWhiteSpace(altT)
             && iaAlt.TryGetValue("src", out var altSrc)

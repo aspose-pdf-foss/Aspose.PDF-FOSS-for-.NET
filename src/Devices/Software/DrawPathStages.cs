@@ -13,9 +13,9 @@ public sealed partial class SoftwarePageRenderer
     /// <summary>Strokes the path: the stroke colour and device line width, the dash pattern in device pixels with its phase, then every segment (lines, closes, cubics flattened, rectangles) through the dash-aware emitter.</summary>
     private static void StrokePath(DrawPathState dp)
     {
-        dp.r = (byte)(dp.state.StrokeR * 255);
-        dp.g = (byte)(dp.state.StrokeG * 255);
-        dp.b = (byte)(dp.state.StrokeB * 255);
+        dp.r = ColorByte.Of(dp.state.StrokeR);
+        dp.g = ColorByte.Of(dp.state.StrokeG);
+        dp.b = ColorByte.Of(dp.state.StrokeB);
         // The stroking constant alpha (ExtGState /CA, PDF 32000 §11.6.4.4) applies to every
         // stroke. The per-segment emitter used to paint at 255 whatever the state said, so a
         // chart frame set at CA 0.2 came out as a solid gray rule.
@@ -134,7 +134,7 @@ public sealed partial class SoftwarePageRenderer
         et.AddLine(lx, ly + bh, lx, ly);
         var a = (byte)Math.Round(Compat.Clamp(dp.state.FillAlpha * coverage, 0, 1) * 255);
         ScanlineFiller.Fill(et, dp.ctx.Pixels, dp.ctx.PixelW, dp.ctx.PixelH,
-            (byte)(dp.state.FillR * 255), (byte)(dp.state.FillG * 255), (byte)(dp.state.FillB * 255), a,
+            ColorByte.Of(dp.state.FillR), ColorByte.Of(dp.state.FillG), ColorByte.Of(dp.state.FillB), a,
             false, dp.clip, dp.ctx.CurrentBlendMode, knockout: dp.ctx.IsKnockoutGroup);
     }
 
@@ -166,11 +166,11 @@ public sealed partial class SoftwarePageRenderer
         }
         else if (!TryFillSubPixelBar(dp))
         {
-            var r = (byte)(dp.state.FillR * 255);
-            var g = (byte)(dp.state.FillG * 255);
-            var b = (byte)(dp.state.FillB * 255);
+            var r = ColorByte.Of(dp.state.FillR);
+            var g = ColorByte.Of(dp.state.FillG);
+            var b = ColorByte.Of(dp.state.FillB);
             ScanlineFiller.Fill(dp.edgeTable, dp.ctx.Pixels, dp.ctx.PixelW, dp.ctx.PixelH,
-                r, g, b, (byte)(dp.state.FillAlpha * 255), dp.evenOdd, dp.clip, dp.ctx.CurrentBlendMode,
+                r, g, b, ColorByte.Of(dp.state.FillAlpha), dp.evenOdd, dp.clip, dp.ctx.CurrentBlendMode,
                 knockout: dp.ctx.IsKnockoutGroup, softMask: dp.ctx.SoftMaskAlpha);
         }
     }

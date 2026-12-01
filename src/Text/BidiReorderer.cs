@@ -90,6 +90,10 @@ internal static class BidiReorderer
             || (c >= 0xFE70 && c <= 0xFEFF);   // Arabic Presentation Forms-B
     }
 
+    /// <summary>An Arabic-Indic or extended Arabic-Indic digit: in the Arabic block, but a number, which reads
+    /// left to right inside right-to-left text.</summary>
+    internal static bool IsArabicDigit(char c) => c is (>= (char)0x0660 and <= (char)0x0669) or (>= (char)0x06F0 and <= (char)0x06F9);
+
     // Bidi character types (UAX #9 table 4).
     private const sbyte L = 0;    // Left-to-Right
     private const sbyte R = 1;    // Right-to-Left
@@ -124,15 +128,18 @@ internal static class BidiReorderer
               or (char)0x06E7 or (char)0x06E8 or (>= (char)0x06EA and <= (char)0x06ED))
             return NSM;
 
+        // Numbers - ahead of the Arabic block they sit in: Arabic-Indic digits and the Arabic decimal and
+        // thousands separators are Arabic numbers, the extended (Persian) digits European ones, so a
+        // number keeps its digits left to right inside right-to-left text.
+        if (c >= '0' && c <= '9') return EN;
+        if (c is (>= (char)0x0660 and <= (char)0x0669) or (char)0x066B or (char)0x066C) return AN;
+        if (c >= 0x06F0 && c <= 0x06F9) return EN;
+
         // Strong RTL: Arabic-script ranges are AL, the rest (Hebrew etc.) R.
         if ((c >= 0x0600 && c <= 0x06FF) || (c >= 0x0750 && c <= 0x077F)
             || (c >= 0xFB50 && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF))
             return AL;
         if (IsRtlChar(c)) return R;
-
-        // Numbers.
-        if (c >= '0' && c <= '9') return EN;
-        if (c >= 0x0660 && c <= 0x0669) return AN;  // Arabic-Indic digits
 
         // Number separators / terminators.
         if (c == '+' || c == '-') return ES;

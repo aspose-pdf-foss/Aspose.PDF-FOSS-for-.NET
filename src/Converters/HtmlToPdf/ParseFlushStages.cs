@@ -177,6 +177,16 @@ internal static partial class HtmlToPdfConverter
         if (pb.rawUnders.Count > 0) MapRuns(pb.rawUnders, () => blk.UnderlineRuns ??= new());
         if (pb.rawStrikes.Count > 0) MapRuns(pb.rawStrikes, () => blk.StrikeRuns ??= new());
         if (pb.rawItalics.Count > 0) MapRuns(pb.rawItalics, () => blk.ItalicRuns ??= new());
+        if (pb.emphasisSave is { } plainFace && !pb.browserUa && !pb.sheetElementTypography && !pb.wordMail)
+            KeepPartialEmphasisAsRuns(blk, plainFace);
+        foreach (var (us0, ue0, uc0) in pb.rawUnderColors)
+        {
+            int us = -1;
+            int ue = -1;
+            for (int k = 0; k < rawOf.Count; k++)
+                if (rawOf[k] >= us0 && rawOf[k] < ue0) { if (us < 0) { us = k; } ue = k + 1; }
+            if (us >= 0) (blk.UnderlineColorRuns ??= new()).Add((us, ue - us, uc0));
+        }
         foreach (var (cs0, ce0, cc0) in pb.rawColorRuns)
         {
             int cs = -1;
@@ -240,6 +250,10 @@ internal static partial class HtmlToPdfConverter
         if (pb.sheetElementTypography && !IsDrawableFace(blk.FontFamily))
             blk.FontFamily = ResolvableFamily(blk.FontFamilyStack)
                 ?? (IsDrawableFace(pb.sheetBodyFace) ? pb.sheetBodyFace : blk.FontFamily);
+        // ...and so does the styled flow, where the stack names one
+        else if (pb.uaBoxes && pb.cv is { uaNoFontDoc: true } && !string.IsNullOrEmpty(blk.FontFamily) && !IsDrawableFace(blk.FontFamily)
+                 && ResolvableFamily(blk.FontFamilyStack) is { } drawable)
+            blk.FontFamily = drawable;
         // An empty paragraph's margin max-collapses onto this block.
         if (pb.pendingEmptyPMarginPt > 0)
         {
@@ -267,6 +281,7 @@ internal static partial class HtmlToPdfConverter
         {
             styleUsed.BgImageSrc = null;
             styleUsed.BgImageSize = "";
+            styleUsed.BgImageRepeat = "";
             styleUsed.BgBoxWidthPt = 0;
             styleUsed.BgBoxHeightPt = 0;
             styleUsed.BgBoxHeightVh = 0;
@@ -307,5 +322,37 @@ internal static partial class HtmlToPdfConverter
             blk.MarginBottom = 0;
         }
         // Attach a pending list marker to this first content block of the <li>.
+    }
+
+    /// <summary>A promoting flow's block carries its emphasis runs beside the whole-block
+    /// promotion. A run covering the whole text IS the promotion: it stays block emphasis and the
+    /// run goes. A run leaving part of the text plain draws as a run: the block takes back the
+    /// face it had before the promotion, keeping only the emphasis that does cover it.</summary>
+    private static void KeepPartialEmphasisAsRuns(Block blk, (string FontRes, bool EmBold, bool EmItalic) plainFace)
+    {
+        var boldWhole = CoversTheText(blk.BoldRuns, blk.Text);
+        var italicWhole = CoversTheText(blk.ItalicRuns, blk.Text);
+        if (boldWhole) blk.BoldRuns = null;
+        if (italicWhole) blk.ItalicRuns = null;
+        if (blk.BoldRuns is null && blk.ItalicRuns is null) return;
+        blk.FontRes = plainFace.FontRes;
+        blk.EmBold = plainFace.EmBold;
+        blk.EmItalic = plainFace.EmItalic;
+        if (boldWhole) { blk.EmBold = true; if (blk.FontRes == "F1") blk.FontRes = "F2"; }
+        if (italicWhole) { blk.EmItalic = true; if (blk.FontRes == "F1") blk.FontRes = "F3"; }
+    }
+
+    /// <summary>Whether the runs cover every non-blank character of the text (null runs cover nothing).</summary>
+    private static bool CoversTheText(List<(int Start, int Length)>? runs, string text)
+    {
+        if (runs is null) return false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (char.IsWhiteSpace(text[i])) continue;
+            var covered = false;
+            foreach (var (start, length) in runs) if (i >= start && i < start + length) { covered = true; break; }
+            if (!covered) return false;
+        }
+        return true;
     }
 }

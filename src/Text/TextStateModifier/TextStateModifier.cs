@@ -25,14 +25,22 @@ internal sealed partial class TextStateModifier
                 double.Parse(last.Groups[2].Value, CultureInfo.InvariantCulture));
     }
 
-    /// <summary>Font-name spans of the shortest run of CONSECUTIVE show operators whose
+    /// <summary>One text-showing operator: the byte span of the Tf name operand governing it,
+    /// that name, the text it decodes to, the span of its operand, the Tf size, and whether
+    /// its font is composite (Type0) - a run a Tf repoint cannot restyle.</summary>
+    private readonly record struct ShowOp(int NameStart, int NameEnd, string? Res, string Decoded,
+        int ShowStart, int ShowEnd, double Size, bool Composite);
+
+    /// <summary>The show operators of the shortest run of CONSECUTIVE ones whose
     /// concatenated text contains <paramref name="text"/> — the case where one absorbed
     /// fragment is drawn by several operators (a word split as <c>(c) Tj … (reated) Tj</c>,
-    /// each with its own Tf). Restyling such a fragment has to repoint every one of those
-    /// Tf operators, or the leftovers keep the original font alive. Null when no window
-    /// matches; spans already naming <paramref name="alreadyReplacedRes"/> are dropped, so
+    /// each with its own Tf, or a Japanese date whose ideographs stand under a composite font
+    /// between Latin runs of a simple one). Restyling such a fragment has to reach every one of
+    /// them, or the leftovers keep the original font alive. A simple-font operator is listed
+    /// once per Tf that governs it; a composite one is listed on its own. Null when no window
+    /// matches; operators already showing <paramref name="alreadyReplacedRes"/> are dropped, so
     /// re-running over a converted region changes nothing.</summary>
-    private static List<(int start, int end)>? FindSpannedTfSpans(byte[] streamBytes, string text,
+    private static List<ShowOp>? FindSpannedShowOps(byte[] streamBytes, string text,
         PdfDictionary pageDict, PdfReader reader, string? alreadyReplacedRes)
     {
         if (string.IsNullOrEmpty(text)) return null;
@@ -41,7 +49,7 @@ internal sealed partial class TextStateModifier
 
         for (var start = 0; start < ops.Count; start++)
         {
-            var head = ops[start].decoded;
+            var head = ops[start].Decoded;
             if (head.Length == 0 || head.Contains(text, StringComparison.Ordinal)) continue;
 
             // The fragment starts inside this operator: its text ends with some prefix of
@@ -58,7 +66,7 @@ internal sealed partial class TextStateModifier
             var matched = remaining.Length == 0;
             for (var end = start + 1; end < ops.Count && !matched; end++)
             {
-                var piece = ops[end].decoded;
+                var piece = ops[end].Decoded;
                 if (piece.Length == 0) { last = end; continue; }
                 if (remaining.StartsWith(piece, StringComparison.Ordinal))
                 {
@@ -75,34 +83,35 @@ internal sealed partial class TextStateModifier
             }
             if (!matched || last == start) continue;
 
-            var spans = new List<(int start, int end)>();
+            var window = new List<ShowOp>();
             for (var i = start; i <= last; i++)
             {
-                if (ops[i].nameStart < 0) continue;
-                if (string.Equals(ops[i].res, alreadyReplacedRes, StringComparison.Ordinal)) continue;
-                var span = (ops[i].nameStart, ops[i].nameEnd);
-                if (!spans.Contains(span)) spans.Add(span);
+                var op = ops[i];
+                if (op.NameStart < 0) continue;
+                if (string.Equals(op.Res, alreadyReplacedRes, StringComparison.Ordinal)) continue;
+                if (op.Composite ? op.Decoded.Length > 0
+                        : !window.Exists(w => !w.Composite && w.NameStart == op.NameStart))
+                    window.Add(op);
             }
-            if (spans.Count > 0) return spans;
+            if (window.Count > 0) return window;
         }
         return null;
     }
 
-    /// <summary>Every text-showing operator in the stream, in order: the byte span of the
-    /// Tf name operand governing it, that name, and the text it decodes to. Composite
-    /// (Type0) runs decode through their ToUnicode like the simple ones but cannot be
-    /// restyled by a Tf repoint, so they are reported with no name span.</summary>
-    private static List<(int nameStart, int nameEnd, string? res, string decoded)> CollectShowOps(
-        byte[] streamBytes, PdfDictionary pageDict, PdfReader reader)
+    /// <summary>Every text-showing operator in the stream, in order. Composite (Type0) runs
+    /// decode through their ToUnicode like the simple ones.</summary>
+    private static List<ShowOp> CollectShowOps(byte[] streamBytes, PdfDictionary pageDict, PdfReader reader)
     {
-        var result = new List<(int, int, string?, string)>();
+        var result = new List<ShowOp>();
         var fonts = TextAbsorber.ResolveFonts(pageDict, reader);
         var lexer = new PdfLexer(streamBytes);
         var operands = new List<(TokenKind kind, PdfObject obj, int startPos, int endPos)>();
         int tfNameStart = -1, tfNameEnd = -1;
         string? tfRes = null;
+        double tfSize = 0;
         Dictionary<int, string>? toUnicode = null;
         var simple = false;
+        var resolved = false;
 
         while (true)
         {
@@ -151,10 +160,17 @@ internal sealed partial class TextStateModifier
                         tfRes = fn.Value;
                         tfNameStart = operands[0].startPos;
                         tfNameEnd = operands[0].endPos;
-                        if (fonts.TryGetValue(fn.Value, out var fontDict))
+                        tfSize = operands[1].obj switch
                         {
-                            toUnicode = TextAbsorber.ParseToUnicodeFromDict(fontDict, reader);
-                            simple = fontDict.GetName("Subtype") != "Type0";
+                            PdfInteger i => i.Value,
+                            PdfReal r => r.Value,
+                            _ => tfSize,
+                        };
+                        resolved = fonts.TryGetValue(fn.Value, out var fontDict);
+                        if (resolved)
+                        {
+                            toUnicode = TextAbsorber.ParseToUnicodeFromDict(fontDict!, reader);
+                            simple = fontDict!.GetName("Subtype") != "Type0";
                         }
                         else { toUnicode = null; simple = false; }
                     }
@@ -162,8 +178,11 @@ internal sealed partial class TextStateModifier
                              && operands[^1].obj is PdfString show)
                     {
                         var decoded = DecodeTextString(show.Value, toUnicode);
-                        result.Add(simple ? (tfNameStart, tfNameEnd, tfRes, decoded)
-                                          : (-1, -1, tfRes, decoded));
+                        // A run under a font the resources do not resolve cannot be restyled at all.
+                        result.Add(resolved
+                            ? new ShowOp(tfNameStart, tfNameEnd, tfRes, decoded,
+                                operands[^1].startPos, operands[^1].endPos, tfSize, !simple)
+                            : new ShowOp(-1, -1, tfRes, decoded, -1, -1, tfSize, false));
                     }
                     operands.Clear();
                     break;

@@ -14,6 +14,43 @@ public sealed partial class Document
 
     private Dictionary<PdfDictionary, FontEmbedRequest>? _fontEmbedRequests;
 
+    /// <summary>The fonts embedded whole to re-face text already on a page: each is cut at
+    /// the next save to the glyphs the pages show in it.</summary>
+    private Dictionary<PdfDictionary, PdfDictionary>? _replacementFonts;
+
+    /// <summary>The replacement fonts their caller asked to keep whole.</summary>
+    private HashSet<PdfDictionary>? _wholeReplacementFonts;
+
+    /// <summary>Note a font embedded whole, with its descriptor, to draw text that changed its face.</summary>
+    internal void NoteReplacementFont(PdfDictionary font, PdfDictionary descriptor)
+    {
+        _replacementFonts ??= new Dictionary<PdfDictionary, PdfDictionary>(ReferenceEqualityComparer.Instance);
+        _replacementFonts[font] = descriptor;
+    }
+
+    /// <summary>A replacement font its caller asked to keep whole is not cut at the save.</summary>
+    internal void KeepReplacementFontWhole(PdfDictionary font)
+    {
+        _wholeReplacementFonts ??= new HashSet<PdfDictionary>(ReferenceEqualityComparer.Instance);
+        _wholeReplacementFonts.Add(font);
+    }
+
+    /// <summary>Whether <paramref name="font"/> was embedded in this session to re-face text: it
+    /// carries its program, though the reader cannot yet see the descriptor that says so.</summary>
+    private bool IsReplacementFont(PdfDictionary font) => _replacementFonts?.ContainsKey(font) == true;
+
+    /// <summary>Cut the replacement fonts noted since the last save to the glyphs shown.</summary>
+    private void SubsetReplacementFonts()
+    {
+        if (_replacementFonts is not { Count: > 0 } fonts) return;
+        var cut = new Dictionary<PdfDictionary, PdfDictionary>(ReferenceEqualityComparer.Instance);
+        foreach (var (font, descriptor) in fonts)
+            if (_wholeReplacementFonts?.Contains(font) != true) cut[font] = descriptor;
+        if (cut.Count > 0) Optimization.FontSubsetter.SubsetSimpleFonts(_reader, ResolvePendingStream, cut);
+        fonts.Clear();
+        _wholeReplacementFonts?.Clear();
+    }
+
     /// <summary>Ask the next save to embed a program into <paramref name="font"/>.</summary>
     internal void RequestFontEmbed(PdfDictionary font, bool subset, string? taggedName = null, bool replaceProgram = false)
     {

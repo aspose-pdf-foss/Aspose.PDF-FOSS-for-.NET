@@ -61,6 +61,9 @@ internal sealed partial class ContentStreamParser
             var uni = Text.TextAbsorber.ResolveGlyphName(name);
             if (!string.IsNullOrEmpty(uni)) map[code] = uni;
         }
+        // Glyphs named by their index in the face the subset was cut from read as that face's characters.
+        if (enc is PdfDictionary encodingDict && Text.TextAbsorber.GlyphIndexDifferences(fontDict, encodingDict, reader) is { } byIndex)
+            foreach (var entry in byIndex) map[entry.Key] = entry.Value;
         return map.Count > 0 ? map : null;
     }
 

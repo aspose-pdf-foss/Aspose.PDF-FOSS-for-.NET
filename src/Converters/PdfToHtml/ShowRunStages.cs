@@ -9,6 +9,21 @@ public sealed partial class PdfToHtmlConverter
 {
     /// <summary>The baseline coordinate of a run across its direction: the device y when the run is
     /// unrotated (kept exact), else the device point projected onto the baseline's normal.</summary>
+    /// <summary>Where a point lies along the run's baseline: its projection on the baseline's direction.</summary>
+    private static double AlongCoordinate(CtmState dev, double x, double y)
+    {
+        var length = Math.Sqrt(dev.A * dev.A + dev.B * dev.B);
+        return length > 0 ? (dev.A * x + dev.B * y) / length : x;
+    }
+
+    /// <summary>Whether a turned show continues the open line where its pen stands, measured along the baseline. A turned
+    /// line keeps its pen as an offset from its start, not as a page position: two labels of one column of a turned
+    /// page share their x and differ only along the baseline, and without this the second was read as the first's
+    /// continuation and written after it, every label after it one place off.</summary>
+    private static bool ContinuesAlongTurnedLine(ShowRunState sr, ContentRenderState ct) =>
+        Math.Abs(sr.cssAngle) < 0.05
+        || Math.Abs(sr.along - (ct.groupAlong + Math.Max(ct.groupPenX, ct.groupX) - ct.groupX)) <= sr.divGapPt;
+
     private static double AcrossCoordinate(CtmState dev, double x, double y)
     {
         if (Math.Abs(dev.B) < 1e-9) return y;
@@ -81,14 +96,14 @@ public sealed partial class PdfToHtmlConverter
             ct.groupSegs[sr.segIdx].Text.Append(ch);
             if (sr.aligned)
             {
-                sr.penX += perChar![ci].pen * sr.scale;
-                sr.glyphX += perChar[ci].glyph * sr.scale;
+                sr.penX += perChar![ci].pen * sr.advScale;
+                sr.glyphX += perChar[ci].glyph * sr.advScale;
             }
         }
         if (!sr.aligned)
         {
-            sr.penX = double.IsNaN(advTextSpace) ? sr.penX : sr.posX + advTextSpace * sr.scale;
-            sr.glyphX = double.IsNaN(extTextSpace) ? sr.glyphX : sr.posX + extTextSpace * sr.scale;
+            sr.penX = double.IsNaN(advTextSpace) ? sr.penX : sr.posX + advTextSpace * sr.advScale;
+            sr.glyphX = double.IsNaN(extTextSpace) ? sr.glyphX : sr.posX + extTextSpace * sr.advScale;
         }
         sr.cl = ct.groupSegs[sr.segIdx];
         ct.groupSegs[sr.segIdx] = (sr.cl.X, sr.cl.Text,
@@ -97,12 +112,18 @@ public sealed partial class PdfToHtmlConverter
         if (!string.IsNullOrWhiteSpace(text))
             ct.groupTextPenX = Math.Max(ct.groupTextPenX, sr.penX);
         ct.groupTailSpacePt = sr.aligned && text[text.Length - 1] == ' '
-            ? perChar![text.Length - 1].pen * sr.scale : 0;
+            ? perChar![text.Length - 1].pen * sr.advScale : 0;
 
         // Extent tracking: the run's device right edge from its width-only PDF
         // advances (the line-box budget ignores Tc/Tw).
         if (double.IsNaN(extTextSpace)) ct.groupPinned = false;
-        else ct.groupEndX = Math.Max(ct.groupEndX, sr.posX + extTextSpace * sr.scale);
+        else
+        {
+            ct.groupEndX = Math.Max(ct.groupEndX, sr.posX + extTextSpace * sr.advScale);
+            // A browser draws each glyph at the font size, its own width; the page draws it scaled sideways by Tz and
+            // the text matrix. What the drawn width is short of (or over) the page's becomes letter-spacing.
+            if (ct.horizScale > 0) ct.groupSqueezePt += extTextSpace * (sr.advScale - sr.scale / ct.horizScale);
+        }
         ct.groupTjNum += ct.pendingTjNum;
         ct.pendingTjNum = 0;
         ct.groupChars += text.Length;
@@ -119,7 +140,8 @@ public sealed partial class PdfToHtmlConverter
     /// <summary>Place the run's glyphs on the current line: per-character advances against the font record, the line's word gaps and the emitted spans.</summary>
     private static void EmitLineGlyphs(ShowRunState sr, ContentRenderState ct, Dictionary<string, HtmlFontRecord> fonts, bool emCompensation, string text, List<(double pen, double glyph)>? perChar, List<int>? perCode)
     {
-        if (!sr.aligned || Math.Abs(sr.cssAngle) > 0.05)
+        // (a turned show's glyphs advance along its own baseline: the solver lays them out like a level line's)
+        if (!sr.aligned)
         {
             ct.lineOk = false;
             return;
@@ -179,8 +201,8 @@ public sealed partial class PdfToHtmlConverter
                 var prefixJoins = emCompensation && !sr.wsOnlyShow
                     && !double.IsNaN(advTextSpace)
                     && sr.posX < cand.X - PenSlackPt
-                    && sr.posX + advTextSpace * sr.scale >= cand.X - PenSlackPt
-                    && sr.posX + advTextSpace * sr.scale <= cand.X + PrefixJoinTolPt;
+                    && sr.posX + advTextSpace * sr.advScale >= cand.X - PenSlackPt
+                    && sr.posX + advTextSpace * sr.advScale <= cand.X + PrefixJoinTolPt;
                 // A run of another style resumes the line only when the solver will part the styles into spans;
                 // a line it declines is written as one span in the line's first style. A line whose extent is
                 // unknown places no run of its own reliably and keeps joining.
@@ -201,6 +223,7 @@ public sealed partial class PdfToHtmlConverter
         ct.groupX = sr.posX; ct.groupY = sr.posY; ct.groupAcross = sr.across; ct.groupFontSize = sr.effSize; ct.groupRise = sr.effRise;
         ct.groupRawRise = ct.rise;
         ct.groupAngle = sr.cssAngle;
+        ct.groupAlong = sr.along;
         ct.groupFamily = ct.fontFamily; ct.groupCssFamily = ct.fontCssFamily;
         ct.groupWeight = ct.fontWeight; ct.groupStyle = ct.fontStyle;
         ct.groupFauxBold = FauxBold(ct);
@@ -296,7 +319,7 @@ public sealed partial class PdfToHtmlConverter
                 && lastTxt.EndsWith(text, StringComparison.Ordinal)
                 && sr.posX >= lastX0 - PenSlackPt
                 && sr.posX < lastPen - PenSlackPt
-                && Math.Abs(sr.posX + advTextSpace * sr.scale - lastPen) <= OverstrikeEndTolPt)
+                && Math.Abs(sr.posX + advTextSpace * sr.advScale - lastPen) <= OverstrikeEndTolPt)
             {
                 ct.pendingTjNum = 0;
                 return false;
@@ -372,25 +395,25 @@ public sealed partial class PdfToHtmlConverter
         var expansionTail = embAdv is not null && ci > 0 && perCode is not null
             && ci < perCode.Count && perCode[ci - 1] == codeRec
             && (emCompensation
-                ? perChar![ci].glyph * sr.scale < 0.1 * sr.effSize
-                : Math.Abs(perChar![ci].glyph) * sr.scale < 0.1 * sr.effSize);
+                ? perChar![ci].glyph * sr.advScale < 0.1 * sr.effSize
+                : Math.Abs(perChar![ci].glyph) * sr.advScale < 0.1 * sr.effSize);
         if (expansionTail) embAdv = 0;
         ct.lineGlyphs!.Add(new StlLineGlyph
         {
             Ch = chRec,
             Style = idxRec,
             StartX = sr.sxRec,
-            WidthsAdv = perChar![ci].glyph * sr.scale,
+            WidthsAdv = perChar![ci].glyph * sr.advScale,
             Show = ct.lineShowSeq,
             KernPt = codeRec >= 0 && !expansionTail && sr.fRec?.AdvanceOf is { } width
-                ? (perChar[ci].glyph - width(codeRec) * ct.fontSize) * sr.scale : 0,
+                ? (perChar[ci].glyph - width(codeRec) * ct.fontSize) * sr.advScale : 0,
             TtfMilli = embAdv ?? ct.lineStyles![idxRec].TtfMilli(chRec),
             ExpansionTail = expansionTail,
             FuseByFace = expansionTail && sr.glyphMapped is not null,
             SynthSpace = chRec == ' ' && perCode is not null
                 && ci < perCode.Count && perCode[ci] < 0,
         });
-        sr.sxRec += perChar[ci].pen * sr.scale;
+        sr.sxRec += perChar[ci].pen * sr.advScale;
     }
 
     /// <summary>A copy of a line style for the glyphs another face of the same font must draw: its

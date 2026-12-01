@@ -9,7 +9,7 @@ internal static partial class HtmlToPdfConverter
     {
         if (PosFace(faceName).parser is not null || string.IsNullOrEmpty(faceName))
             return MeasureFaceText(faceName, s, fontSizePt);
-        if (!_styledMeasureCache.TryGetValue(faceName, out var e))
+        if (!Text.FontRepository.FaceCache(_styledMeasureCache, faceName).TryGetValue(faceName, out var e))
         {
             Text.GlyphOutlineParser? p2 = null; double upm2 = 1000;
             try
@@ -28,7 +28,7 @@ internal static partial class HtmlToPdfConverter
             }
             catch { p2 = null; }
             e = (p2, upm2);
-            _styledMeasureCache[faceName] = e;
+            Text.FontRepository.FaceCache(_styledMeasureCache, faceName)[faceName] = e;
         }
         if (e.parser is null) return MeasureFaceText(faceName, s, fontSizePt);
         double w = 0;

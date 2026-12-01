@@ -32,13 +32,23 @@ public sealed partial class PdfToHtmlConverter
         else
         {
             var svgName = $"img_{++xd.imageSink.Counter:00}.svg";
-            var svgUrl = Ref(xd.imagesUrl, svgName);
-            xd.sidecars.Add(new SidecarFile
+            var svgBytes = Encoding.UTF8.GetBytes(svgDoc);
+            // A save with nowhere to write the file (a stream) offers the page SVG to the
+            // caller's resource strategy like any other resource and references the URL it
+            // returns; what no strategy claims becomes a sidecar.
+            var strategyUrl = xd.dispatchSvgBackdrop
+                ? DispatchImageResourceCallback(xd.options, svgBytes, svgName, xd.i, xd.htmlPageNumber)
+                : null;
+            string svgUrl;
+            if (strategyUrl is null)
             {
-                Name = svgName,
-                Content = Encoding.UTF8.GetBytes(svgDoc),
-                IsImage = true,
-            });
+                svgUrl = Ref(xd.imagesUrl, svgName);
+                xd.sidecars.Add(new SidecarFile { Name = svgName, Content = svgBytes, IsImage = true });
+            }
+            else
+            {
+                svgUrl = EscapeHrefAmpersands(strategyUrl);
+            }
             // The object of a trimmed page states the size its cut document shows at.
             var objectStyle = xd.band is { } band
                 ? $" style=\"position:absolute; width:{EmG7(Math.Floor(xd.pageWidth) / 12.0)}; height:{Em4T(band.BottomEm)}em;\""
@@ -164,10 +174,10 @@ public sealed partial class PdfToHtmlConverter
         xd.linkTargets = CollectLinkTargets(xd.page.Dict, xd.reader, xd.doc, xd.destAnchors);
         xd.zCounter = xd.options?.UseZOrder == true ? new ZCounter() : null;
         xd.content = ConcatContentStreams(xd.page.Dict, xd.reader);
-        // The form's widgets show through their appearances like the rest of the page; their
+        // The annotations show through their appearances like the rest of the page; their
         // boxes and borders are paint, so a page carrying any counts as painted.
-        var widgets = WidgetLayer(xd.page.Dict, xd.reader);
-        xd.pageHasPaint = HasVectorPaintOps(xd.content) || widgets is not null;
+        var annots = AnnotationLayer(xd.page.Dict, xd.reader);
+        xd.pageHasPaint = HasVectorPaintOps(xd.content) || annots is not null;
         xd.emitPngBackground = xd.pngBackground && xd.pageHasPaint;
         xd.hasBackdrop = xd.emitPngBackground || xd.pageHasPaint;
         // The class layout is pinned by the first page and shared by the whole
@@ -177,6 +187,10 @@ public sealed partial class PdfToHtmlConverter
         if (!xd.hasBackdrop && !xd.styleReg.BasePinned && LaterPageHasPaint(xd))
             xd.hasBackdrop = true;
         xd.styleReg.EnsureBase(xd.hasBackdrop ? 7 : 5);
+        // A page of another size than the first takes page box and layer classes of its own, issued
+        // before its text classes so the stylesheet lists them where the page starts.
+        xd.styleReg.PinPageBox(Math.Floor(xd.pageWidth) / 12.0, Math.Floor(xd.pageHeight) / 12.0);
+        xd.ownBox = xd.styleReg.PageBox(Math.Floor(xd.pageWidth) / 12.0, Math.Floor(xd.pageHeight) / 12.0, PageBoxCss(xd.options));
         void Render(byte[] content, PdfDictionary? resources) =>
             RenderContentToHtml(content, xd.fonts, xd.imageXObjects, xd.reader, xd.textBuf,
                 xd.pageHeight, xd.pageWidth,
@@ -193,14 +207,16 @@ public sealed partial class PdfToHtmlConverter
                 pageLLX: xd.mb.LLX, yTopRef: xd.mb.LLY + Math.Floor(xd.mb.URY - xd.mb.LLY),
                 zCounter: xd.zCounter,
                 defaultFontName: xd.effectiveDefaultFont, authoredPathShape: xd.inlineSvg,
+                // (an empty map when the page itself names no group: the forms it draws may, and their layers are
+                // read against the map the page hands them - a null map would read as the option being off)
                 ocLayers: xd.options?.ConvertMarkedContentToLayers == true
-                    ? BuildOcLayerMap(xd.pageResources, xd.reader) : null,
+                    ? BuildOcLayerMap(xd.pageResources, xd.reader) ?? new Dictionary<string, (string Name, string? GroupTitle)>() : null,
                 pageTurnedOver: xd.pageTurnedOver,
                 perGlyphDivs: xd.options?.PreventGlyphsGrouping == true,
                 model: xd.model,
                 frameWidth: xd.page.RotationQuarter is 90 or 270 ? xd.pageHeight : xd.pageWidth);
         Render(xd.content, xd.pageResources);
-        if (widgets is not null) Render(widgets.Value.Content, widgets.Value.Resources);
+        if (annots is not null) Render(annots.Value.Content, annots.Value.Resources);
     }
 
     /// <summary>The box a page shows, as a viewer presents it: the crop box inside the media

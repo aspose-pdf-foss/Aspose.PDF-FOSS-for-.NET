@@ -74,7 +74,10 @@ internal static partial class CffToTrueType
     /// <see cref="IGlyphOutlineSource.GetOutline"/>, so no component remapping
     /// is needed. This is how a non-embedded font ships: a subset of its
     /// substitute face covering exactly the codepoints the document draws.</summary>
-    public static byte[]? BuildSubset(IGlyphOutlineSource src, Dictionary<int, int> uniToSrcGid)
+    /// <param name="vertical">The face's ascent and descent in the program's units, for its line metrics (hhea,
+    /// OS/2); null takes them from the extent of the glyphs the subset holds.</param>
+    public static byte[]? BuildSubset(IGlyphOutlineSource src, Dictionary<int, int> uniToSrcGid,
+        (short Ascent, short Descent)? vertical = null)
     {
         if (uniToSrcGid.Count == 0) return null;
         var srcGids = new List<int> { 0 };
@@ -92,7 +95,7 @@ internal static partial class CffToTrueType
             cmap[uni] = ng;
         }
         if (cmap.Count == 0) return null;
-        return Build(new RemappedOutlineSource(src, srcGids, cmap), srcGids.Count, cmap);
+        return Build(new RemappedOutlineSource(src, srcGids, cmap), srcGids.Count, cmap, vertical);
     }
 
     private sealed class RemappedOutlineSource : IGlyphOutlineSource
@@ -116,7 +119,7 @@ internal static partial class CffToTrueType
     }
 
     private static byte[]? Build(IGlyphOutlineSource src, int glyphCount,
-        Dictionary<int, int> cmap)
+        Dictionary<int, int> cmap, (short Ascent, short Descent)? vertical = null)
     {
         var unitsPerEm = src.UnitsPerEm <= 0 ? 1000 : src.UnitsPerEm;
 
@@ -152,6 +155,7 @@ internal static partial class CffToTrueType
         }
         loca[glyphCount] = (uint)glyf.Length;
         if (xMin > xMax) { xMin = 0; yMin = 0; xMax = 0; yMax = 0; }
+        var (ascent, descent) = vertical ?? (yMax, yMin);
 
         // ── assemble tables ──
         var tables = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
@@ -159,13 +163,13 @@ internal static partial class CffToTrueType
             ["glyf"] = glyf.ToArray(),
             ["loca"] = BuildLoca(loca),
             ["head"] = BuildHead(unitsPerEm, xMin, yMin, xMax, yMax),
-            ["hhea"] = BuildHhea(yMax, yMin, MaxOf(advances), glyphCount),
+            ["hhea"] = BuildHhea(ascent, descent, MaxOf(advances), glyphCount),
             ["hmtx"] = BuildHmtx(advances, lsbs),
             ["maxp"] = BuildMaxp(glyphCount, maxPoints, maxContours),
             ["cmap"] = BuildCmap(cmap, glyphCount),
             ["name"] = BuildName(),
             ["post"] = BuildPost(),
-            ["OS/2"] = BuildOs2(advances, yMax, yMin, cmap),
+            ["OS/2"] = BuildOs2(advances, ascent, descent, cmap),
         };
         return AssembleSfnt(tables);
     }

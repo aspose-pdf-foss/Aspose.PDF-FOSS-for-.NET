@@ -399,87 +399,111 @@ public sealed partial class Document : IDisposable
     /// cursor, scaled to its HTML width/height attributes (falling back to the intrinsic
     /// size and aspect ratio), and clamped to the content width.
     /// </summary>
-    private static void RenderHtmlImages(string htmlContent, FlowLayout flow, double marginLeft, double marginRight,
+    private void RenderHtmlImages(string htmlContent, FlowLayout flow, double marginLeft, double marginRight,
         System.Collections.Generic.List<byte[]>? inlineSvgs = null)
     {
         if (string.IsNullOrEmpty(htmlContent)) return;
-        foreach (var value in SafeRegex.Matches(
+        foreach (var tag in SafeRegex.Matches(
                      htmlContent, @"<img\b[^>]*>", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Select(m => m.Value))
         {
-            var tag = value;
+            // A quoted value runs to its closing quote: a data URI's base64 payload may hold spaces
+            // or line breaks (wrapped at 76 columns, a space after the comma), which the decoder skips.
             var srcM = SafeRegex.Match(tag,
-                @"\bsrc\s*=\s*['""]?([^'""\s>]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                @"\bsrc\s*=\s*(?:""([^""]*)""|'([^']*)'|([^'""\s>]+))", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (!srcM.Success) continue;
-            var src = srcM.Groups[1].Value;
-            // Vector sources (inline-<svg> placeholders and SVG files) rasterize through
-            // the SVG engine; their natural size is the SVG viewport in CSS px (× 0.75 pt).
-            byte[]? bytes;
-            double svgNatW = 0, svgNatH = 0;
-            var isInlineSvg = src.StartsWith("inline-svg:", StringComparison.Ordinal);
-            if (isInlineSvg)
-                bytes = inlineSvgs is not null
-                        && int.TryParse(src["inline-svg:".Length..], out var svgIdx)
-                        && svgIdx >= 0 && svgIdx < inlineSvgs.Count
-                    ? inlineSvgs[svgIdx] : null;
-            else
-                bytes = LoadHtmlImageBytes(src);
-            if (bytes is null) continue;
-            byte[]? rawSvg = null;
-            if (Converters.HtmlToPdfConverter.IsSvgBytes(bytes))
-            {
-                rawSvg = bytes;
-                var (svgRaster, vw, vh) = ImageRasterizer.RasterizeSvgWithSize(bytes);
-                bytes = svgRaster;
-                if (bytes is null) continue;
-                svgNatW = vw * 0.75; svgNatH = vh * 0.75;
-            }
-
-            double natW = 0, natH = 0;
-            if (svgNatW > 0 && svgNatH > 0) { natW = svgNatW; natH = svgNatH; }
-            else if (TryGetImageNaturalSizePt(bytes, applyResolution: false) is (var imgW, var imgH))
-            {
-                // HTML sizes an unsized <img> in CSS pixels regardless of the file's
-                // embedded DPI: natural px × 0.75 pt.
-                natW = imgW * SvgPxToPt; natH = imgH * SvgPxToPt;
-            }
-            var w = ParseHtmlImgDimension(tag, "width");
-            var h = ParseHtmlImgDimension(tag, "height");
-            // An inline-<svg> placeholder's width/height came from the SVG root attributes,
-            // which are CSS pixels — scale to points like the natural size.
-            if (isInlineSvg) { w *= 0.75; h *= 0.75; }
-            if (w <= 0 && h <= 0) { w = natW > 0 ? natW : 72; h = natH > 0 ? natH : 72; }
-            else if (h <= 0) h = (natW > 0 && natH > 0) ? w * natH / natW : w;
-            else if (w <= 0) w = (natW > 0 && natH > 0) ? h * natW / natH : h;
-
-            var availW = flow.CurrentPage.LayoutFrameWidth - marginLeft - marginRight;
-            if (availW > 0 && w > availW) { h *= availW / w; w = availW; }
-
-            var topY = flow.CurrentY;
-            // An SVG that draws nothing but <text> is TYPE, not a picture: the HTML
-            // engine sets its runs in the UA serif at the size the viewBox transform
-            // gives them, so the page keeps selectable text and exact glyph placement
-            // instead of a resampled bitmap.
-            if (rawSvg is not null
-                && TryParseSvgTextRuns(rawSvg, w, h) is { Count: > 0 } svgRuns)
-            {
-                var svgFont = SvgTextFont();
-                foreach (var (rx, rbase, rtext, rsize, ranchor) in svgRuns)
-                {
-                    var runW = MeasureSvgTextWidth(rtext, rsize);
-                    var x0 = ranchor switch
-                    {
-                        "middle" => rx - runW / 2,
-                        "end" => rx - runW,
-                        _ => rx,
-                    };
-                    flow.WriteAbsoluteText(marginLeft + x0, topY - rbase, rtext, rsize, svgFont);
-                }
-                flow.AdvanceY(h);
-                continue;
-            }
-            flow.CurrentPage.AddLayoutImage(bytes, new Rectangle(marginLeft, topY - h, marginLeft + w, topY));
-            flow.AdvanceY(h);
+            var src = (srcM.Groups[1].Success ? srcM.Groups[1].Value : srcM.Groups[2].Success ? srcM.Groups[2].Value : srcM.Groups[3].Value).Trim();
+            PlaceHtmlImage(src, ParseHtmlImgDimension(tag, "width"), ParseHtmlImgDimension(tag, "height"), flow, marginLeft, marginRight, inlineSvgs);
         }
+    }
+
+    /// <summary>Place one picture at the flow cursor: its source loaded (a data URI, a local file, an
+    /// inline-svg placeholder), sized by its HTML width/height (falling back to the intrinsic size and
+    /// aspect), clamped to the content width, moved to the next page when the rest of this one cannot
+    /// hold it. False when the source yields no picture (nothing drawn, nothing advanced).</summary>
+    private bool PlaceHtmlImage(string src, double w, double h, FlowLayout flow, double marginLeft, double marginRight,
+        System.Collections.Generic.List<byte[]>? inlineSvgs)
+    {
+        // Vector sources (inline-<svg> placeholders and SVG files) rasterize through
+        // the SVG engine; their natural size is the SVG viewport in CSS px (× 0.75 pt).
+        byte[]? bytes;
+        double svgNatW = 0, svgNatH = 0;
+        var isInlineSvg = src.StartsWith("inline-svg:", StringComparison.Ordinal);
+        if (isInlineSvg)
+            bytes = inlineSvgs is not null
+                    && int.TryParse(src["inline-svg:".Length..], out var svgIdx)
+                    && svgIdx >= 0 && svgIdx < inlineSvgs.Count
+                ? inlineSvgs[svgIdx] : null;
+        else
+            bytes = LoadHtmlImageBytes(src);
+        // A data URI whose payload decodes to nothing (empty, not base64) draws the browser's broken-image box.
+        if (bytes is null && IsDataUri(src)) bytes = System.Array.Empty<byte>();
+        if (bytes is null) return false;
+        byte[]? rawSvg = null;
+        if (Converters.HtmlToPdfConverter.IsSvgBytes(bytes))
+        {
+            rawSvg = bytes;
+            var (svgRaster, vw, vh) = ImageRasterizer.RasterizeSvgWithSize(bytes);
+            bytes = svgRaster;
+            if (bytes is null) return false;
+            svgNatW = vw * 0.75; svgNatH = vh * 0.75;
+        }
+
+        // A payload that decodes to no picture draws the browser's broken-image box (34 x 34, the icon inside).
+        if (rawSvg is null && TryGetImageNaturalSizePt(bytes, applyResolution: false) is null)
+        {
+            flow.InjectContentAtCursor(Encoding.ASCII.GetBytes(
+                Converters.HtmlToPdfConverter.BrokenImageBoxOps(this, flow.CurrentPage, marginLeft, flow.CurrentY)));
+            flow.AdvanceY(Converters.HtmlToPdfConverter.BrokenImageBoxPt);
+            return true;
+        }
+        double natW = 0, natH = 0;
+        if (svgNatW > 0 && svgNatH > 0) { natW = svgNatW; natH = svgNatH; }
+        else if (TryGetImageNaturalSizePt(bytes, applyResolution: false) is (var imgW, var imgH))
+        {
+            // HTML sizes an unsized <img> in CSS pixels regardless of the file's
+            // embedded DPI: natural px × 0.75 pt.
+            natW = imgW * SvgPxToPt; natH = imgH * SvgPxToPt;
+        }
+        // An inline-<svg> placeholder's width/height came from the SVG root attributes,
+        // which are CSS pixels — scale to points like the natural size.
+        if (isInlineSvg) { w *= 0.75; h *= 0.75; }
+        if (w <= 0 && h <= 0) { w = natW > 0 ? natW : 72; h = natH > 0 ? natH : 72; }
+        else if (h <= 0) h = (natW > 0 && natH > 0) ? w * natH / natW : w;
+        else if (w <= 0) w = (natW > 0 && natH > 0) ? h * natW / natH : h;
+
+        var availW = flow.CurrentPage.LayoutFrameWidth - marginLeft - marginRight;
+        if (availW > 0 && w > availW) { h *= availW / w; w = availW; }
+
+        var topY = flow.CurrentY;
+        // An SVG that draws nothing but <text> is TYPE, not a picture: the HTML
+        // engine sets its runs in the UA serif at the size the viewBox transform
+        // gives them, so the page keeps selectable text and exact glyph placement
+        // instead of a resampled bitmap.
+        if (rawSvg is not null
+            && TryParseSvgTextRuns(rawSvg, w, h) is { Count: > 0 } svgRuns)
+        {
+            var svgFont = SvgTextFont();
+            foreach (var (rx, rbase, rtext, rsize, ranchor) in svgRuns)
+            {
+                var runW = MeasureSvgTextWidth(rtext, rsize);
+                var x0 = ranchor switch
+                {
+                    "middle" => rx - runW / 2,
+                    "end" => rx - runW,
+                    _ => rx,
+                };
+                flow.WriteAbsoluteText(marginLeft + x0, topY - rbase, rtext, rsize, svgFont);
+            }
+            flow.AdvanceY(h);
+            return true;
+        }
+        // The picture stands at the cursor, on the next page when the rest of this one cannot hold it,
+        // on the page the flow is on once it has overflowed. Bytes that decode as no picture (an empty
+        // or placeholder payload) are a broken image: its box keeps its place and nothing is drawn, as
+        // a browser shows it - the document is still made.
+        try { flow.PlaceImageBlock(bytes, w, h); }
+        catch (ArgumentException) { flow.AdvanceY(h); }
+        return true;
     }
 
     /// CSS pixel → PDF point (96 dpi reference pixel).
@@ -650,32 +674,6 @@ public sealed partial class Document : IDisposable
             ? v : 0;
     }
 
-    /// <summary>
-    /// Read an image's intrinsic size in PDF points from its PNG/JPEG header without
-    /// decoding pixels: point size = pixels * 72 / DPI, with DPI taken from the PNG
-    /// pHYs chunk or JPEG JFIF density (defaulting to 72 when absent). Returns false
-    /// for formats this can't parse, leaving the caller to fall back to the page budget.
-    /// </summary>
-    /// <summary>Whether a JPEG uses progressive (SOF2) encoding, which the embedded-image
-    /// decoder cannot read — such images are re-encoded to a baseline raster instead.</summary>
-    private static bool IsProgressiveJpeg(byte[] d)
-    {
-        if (d is null || d.Length < 4 || d[0] != 0xFF || d[1] != 0xD8) return false;
-        int i = 2;
-        while (i + 3 < d.Length)
-        {
-            if (d[i] != 0xFF) { i++; continue; }
-            int m = d[i + 1];
-            if (m == 0xC2) return true;                       // SOF2 = progressive
-            if (m == 0xD8 || m == 0xD9 || (m >= 0xD0 && m <= 0xD7)) { i += 2; continue; }
-            if (m == 0xDA) return false;                      // Start of scan: no SOF2 before it
-            int seg = (d[i + 2] << 8) | d[i + 3];
-            if (seg < 2) return false;
-            i += 2 + seg;
-        }
-        return false;
-    }
-
     /// <summary>Re-raster one JPEG frame as PNG with the built-in managed decoder,
     /// which reads baseline and progressive alike. Null when the bytes are not a JPEG
     /// this decoder can read, so the caller degrades to "no frames" exactly as an
@@ -753,14 +751,26 @@ public sealed partial class Document : IDisposable
                 try
                 {
                     if (frameCount > 1) img.SelectActiveFrame(System.Drawing.Imaging.FrameDimension.Page, fr);
-                    using var bmp = new System.Drawing.Bitmap(img.Width, img.Height,
+                    int width = img.Width, height = img.Height;
+                    float dpiX = img.HorizontalResolution > 0 ? img.HorizontalResolution : ScreenDpi;
+                    float dpiY = img.VerticalResolution > 0 ? img.VerticalResolution : ScreenDpi;
+                    // A metafile states its size in its own units, so many to the inch (a
+                    // thousand, or 1440 twips): it is drawn at the screen's dots to the inch,
+                    // not one pixel to the unit - which made a picture of a few inches a
+                    // raster of gigabytes stretched over the page.
+                    if (img is System.Drawing.Imaging.Metafile)
+                    {
+                        width = Math.Max(1, (int)Math.Round(img.Width * ScreenDpi / dpiX));
+                        height = Math.Max(1, (int)Math.Round(img.Height * ScreenDpi / dpiY));
+                        dpiX = dpiY = ScreenDpi;
+                    }
+                    using var bmp = new System.Drawing.Bitmap(width, height,
                         System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                    bmp.SetResolution(img.HorizontalResolution > 0 ? img.HorizontalResolution : 96f,
-                                      img.VerticalResolution > 0 ? img.VerticalResolution : 96f);
+                    bmp.SetResolution(dpiX, dpiY);
                     using (var g = System.Drawing.Graphics.FromImage(bmp))
                     {
                         g.Clear(System.Drawing.Color.White);
-                        g.DrawImage(img, 0, 0, img.Width, img.Height);
+                        g.DrawImage(img, 0, 0, width, height);
                     }
                     frames.Add(StoredPngOf(bmp));
                 }
@@ -773,6 +783,10 @@ public sealed partial class Document : IDisposable
         }
         catch { return null; }
     }
+
+    /// <summary>The dots to the inch of the screen: what a picture that states no resolution has, and what a
+    /// metafile is rasterised at.</summary>
+    private const float ScreenDpi = 96f;
 
     // The pixels per metre the platform codec writes for a bitmap's resolution (measured over
     // sixteen resolutions, 72 to 1200 dpi, fractional ones among them).

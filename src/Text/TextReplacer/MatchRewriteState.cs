@@ -26,11 +26,9 @@ private sealed class MatchRewriteState
     // the tail when the replacement is wider - see the follower shift below.
     public double advMatched;
     // Replacement: re-encoded into the source font when its glyphs map
-    // (source-metric width, keeps the face); otherwise the font-switch path.
+    // (source-metric width, keeps the face); otherwise the font-switch path, measured
+    // in the face the run was written in.
     public double advRepl;
-    // advRepl is a width guessed from standard metrics: the replacement went into
-    // another face whose real advance this rewrite does not know.
-    public bool advReplEstimated;
     public double advPrefix;
     public double advMatchedLast;
     public double oldSuffixTmX;

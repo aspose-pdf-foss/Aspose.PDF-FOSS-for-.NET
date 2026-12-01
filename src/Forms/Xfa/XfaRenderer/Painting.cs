@@ -101,9 +101,14 @@ internal static partial class XfaRenderer
                             int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var lb) ? lb / 255.0 : 0,
                         };
                 }
+                // A height written but no length (Designer's "=0mm" for a flat rule) leaves the line
+                // flat along the top of its box; the box keeps the one-line height it takes in the flow.
+                var hText = e.GetAttribute("h");
+                if (hText.Length > 0 && LenN(hText) is null && w > 0.01)
+                    ctx.Items.Add(new Item { Kind = "fill", X = x, Y = ctx.PageH - (y + th / 2), W = w, H = th, Color = lc });
                 // A line with BOTH extents is a DIAGONAL: slope "/" rises from the
                 // box's bottom-left, the default falls from its top-left.
-                if (w > 0.01 && h > 0.01)
+                else if (w > 0.01 && h > 0.01)
                     ctx.Items.Add(new Item { Kind = "diag", X = x, Y = ctx.PageH - (y + h), W = w, H = h, Color = lc,
                                              Stretch = lineShape.GetAttribute("slope") == "/", FontSize = th });
                 else if (w >= h)
@@ -119,8 +124,11 @@ internal static partial class XfaRenderer
         if (Ui(e) == "imageEdit" || holdsImage)
         {
             var data = ImageDataOf(ctx, e);
-            if (data is not null)
-                ctx.Items.Add(new Item { Kind = "image", X = x, Y = ctx.PageH - (y + h), W = w, H = h, ImageData = data, Stretch = ImageStretches(e) });
+            // The picture sits inside the draw's margin insets, not over its whole box.
+            var (imt, imb, iml, imr) = Margins(e);
+            double iw = Math.Max(0, w - iml - imr), ih = Math.Max(0, h - imt - imb);
+            if (data is not null && iw > 0 && ih > 0)
+                ctx.Items.Add(new Item { Kind = "image", X = x + iml, Y = ctx.PageH - (y + imt + ih), W = iw, H = ih, ImageData = data, Stretch = ImageStretches(e) });
             return;
         }
         // Rich text (exData XHTML with <p> paragraphs) renders with per-run styles.

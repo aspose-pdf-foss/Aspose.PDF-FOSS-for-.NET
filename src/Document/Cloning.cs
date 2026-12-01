@@ -128,25 +128,4 @@ public sealed partial class Document
         // Primitive types (PdfInteger, PdfReal, PdfString, PdfName, PdfBoolean) — no cloning needed
         return obj;
     }
-
-    /// <summary>Deep-clone a structure element (and its element children) as a direct
-    /// (inline) dictionary, copying primitive attributes (/S, /ActualText, ...) and
-    /// dropping page / marked-content references. Emitting inline dicts avoids any
-    /// object-number interaction with the page-copy step.</summary>
-    private PdfDictionary CloneStructElem(PdfDictionary src, PdfReader srcReader)
-    {
-        var clone = new PdfDictionary();
-        foreach (var key in src.Keys)
-        {
-            if (key is "Pg" or "P" or "K") continue;
-            var v = src.Get(key);
-            if (v is PdfName or PdfString or PdfInteger or PdfReal or PdfBoolean)
-                clone.Set(key, v);
-        }
-        var children = new PdfArray();
-        foreach (var childDict in ResolveStructKids(src, srcReader))
-            children.Add(CloneStructElem(childDict, srcReader));
-        if (children.Count > 0) clone.Set("K", children);
-        return clone;
-    }
 }

@@ -259,7 +259,9 @@ public sealed partial class PdfFileSignature
         if (docMdpPermissions is null && BoundDocumentIsCertified())
             throw new PdfException("You cannot change this document because it is certified.");
 
-        var input = RequireBound();
+        // A bound file not yet signed here takes the signature as an appended revision; its bytes are not loaded.
+        var appends = _boundFile is not null && _appended is null;
+        var input = appends ? [] : RequireBound();
         var opts = new Security.SignatureOptions
         {
             Reason = reason,
@@ -302,10 +304,19 @@ public sealed partial class PdfFileSignature
         ApplySignatureTimestamp(opts, sig?.TimestampSettings ?? timestamp,
             explicitLength: sig is { DefaultSignatureLength: > 0 } || opts.AvoidEstimating);
         var appearance = visible ? BuildAppearance(page, annotRect, sig) : null;
+        // A signature placed in an existing field by its name draws that field's banner in
+        // the shape its custom appearance gives.
+        if (!visible && fieldName is not null && sig?.CustomAppearance is not null)
+            opts.FieldAppearance = BuildAppearance(page, annotRect, sig);
         if (appearance is not null)
             appearance.ImageBytes = ResolveAppearanceImageBytes();
         try
         {
+            if (appends)
+            {
+                _appended = Security.PdfSigner.SignAppending(_boundFile!, cert, opts, appearance);
+                return;
+            }
             var signed = appearance is not null
                 ? Security.PdfSigner.SignWithAppearance(input, cert, opts, appearance)
                 : Security.PdfSigner.Sign(input, cert, opts);
@@ -368,6 +379,7 @@ public sealed partial class PdfFileSignature
         {
             PageNumber = page,
             Rect = new Rectangle(annotRect.Left, annotRect.Top, annotRect.Right, annotRect.Bottom),
+            RectInShownPage = true,
         };
         // The banner carries the signature's own metadata WITHOUT any opt-in: measured
         // with ShowProperties left alone, and the appearance still states
@@ -398,6 +410,7 @@ public sealed partial class PdfFileSignature
                 DateFormat = ca.DateTimeFormat,
                 LocalDateFormat = ca.DateTimeLocalFormat,
                 Culture = ca.Culture ?? System.Globalization.CultureInfo.InvariantCulture,
+                NoSigner = ca.UseDigitalSubjectFormat && ca.DigitalSubjectFormat is { Length: 0 },
             };
             if (ca.UseDigitalSubjectFormat && ca.DigitalSubjectFormat is { Length: > 0 } format
                 && sig.Certificate?.FormatSubject(SubjectAbbreviations(format)) is { } subject)

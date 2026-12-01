@@ -14,6 +14,10 @@ private sealed class ShowRunState
     public Converters.PdfToHtmlConverter.CtmState dev = null!;
     public double scale;
     public double effSize;
+    // The device length of one text-space unit along the baseline: the scale advances take.
+    public double advScale;
+    // Where the run starts along its baseline (see AlongCoordinate).
+    public double along;
     public double effRise;
     public double posX;
     public double posY;

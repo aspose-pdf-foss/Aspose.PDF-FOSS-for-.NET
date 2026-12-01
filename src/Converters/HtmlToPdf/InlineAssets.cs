@@ -75,11 +75,79 @@ internal static partial class HtmlToPdfConverter
     /// <summary>Resolve an &lt;img&gt; source to raw bytes: the load options' custom resource
     /// loader first (it may serve remote/opaque URIs), then a data: URI, then a local file.
     /// Returns null when nothing can be loaded.</summary>
+    /// <summary>An inline SVG is HTML, which an XML reader rejects whole for a bare ampersand, an HTML-only entity
+    /// (&amp;nbsp;), a value-less attribute or an attribute name XML cannot hold (a framework's :class). Markup that
+    /// already reads as XML comes back unchanged; other markup is repaired into the XML it means: the ampersand
+    /// escaped, the entity written as its character reference, the attribute given an empty or quoted value, the
+    /// unholdable name dropped.</summary>
+    private static string RepairInlineSvgMarkup(string svg)
+    {
+        try
+        {
+            new System.Xml.XmlDocument { XmlResolver = null }.LoadXml(svg);
+            return svg;
+        }
+        catch (System.Xml.XmlException) { /* repaired below */ }
+        var xmlEntities = new HashSet<string>(StringComparer.Ordinal) { "amp", "lt", "gt", "quot", "apos" };
+        svg = SafeRegex.Replace(svg, @"&([A-Za-z][A-Za-z0-9]*);", e =>
+        {
+            if (xmlEntities.Contains(e.Groups[1].Value)) return e.Value;
+            var decoded = System.Net.WebUtility.HtmlDecode(e.Value);
+            return decoded == e.Value ? "&amp;" + e.Value.Substring(1) : string.Concat(decoded.Select(c => $"&#{(int)c};"));
+        });
+        svg = SafeRegex.Replace(svg, @"&(?!#\d+;|#x[0-9A-Fa-f]+;|[A-Za-z][A-Za-z0-9]*;)", "&amp;");
+        return SafeRegex.Replace(svg, @"<([A-Za-z][\w:.-]*)((?:\s+[^\s=/>]+(?:\s*=\s*(?:""[^""]*""|'[^']*'|[^\s>]+))?)*)\s*(/?)>", tag =>
+        {
+            var attrs = new StringBuilder();
+            foreach (Match a in SafeRegex.Matches(tag.Groups[2].Value, @"\s+([^\s=/>]+)(?:\s*=\s*(""[^""]*""|'[^']*'|[^\s>]+))?"))
+            {
+                var name = a.Groups[1].Value;
+                if (!SafeRegex.IsMatch(name, @"^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$")) continue;
+                var value = a.Groups[2].Success ? a.Groups[2].Value : "\"\"";
+                if (value[0] is not ('"' or '\'')) value = "\"" + value.Replace("\"", "&quot;") + "\"";
+                attrs.Append(' ').Append(name).Append('=').Append(value);
+            }
+            return "<" + tag.Groups[1].Value + attrs + (tag.Groups[3].Value.Length > 0 ? " />" : ">");
+        });
+    }
+
     /// <summary>Replace each inline <c>&lt;svg&gt;…&lt;/svg&gt;</c> element with an
     /// <c>&lt;img src="inline-svg:i" width="W" height="H"&gt;</c> placeholder (W/H taken
     /// from the root attributes when present) and collect the extracted markup. The
     /// placeholders flow through the normal image-block layout and rasterize through the
     /// SVG engine at draw time.</summary>
+    /// <summary>The size an inline svg's root tag declares, in CSS px: its style's width and height win,
+    /// else its width and height attributes; a side it does not declare is 0.</summary>
+    internal static (double w, double h) SvgRootDeclaredSizePx(string root)
+    {
+        double w = 0, h = 0;
+        var stA = SafeRegex.Match(root, @"style\s*=\s*['""]([^'""]*)['""]", RegexOptions.IgnoreCase);
+        if (stA.Success)
+        {
+            w = SvgRootLengthPx(SafeRegex.Match(stA.Groups[1].Value, @"(?:^|[;\s])width\s*:\s*([^;]+)", RegexOptions.IgnoreCase));
+            h = SvgRootLengthPx(SafeRegex.Match(stA.Groups[1].Value, @"(?:^|[;\s])height\s*:\s*([^;]+)", RegexOptions.IgnoreCase));
+        }
+        if (w <= 0 && h <= 0)
+        {
+            // (a length in any CSS unit: 10in is 960 px, not 10)
+            w = SvgRootLengthPx(SafeRegex.Match(root, @"\bwidth\s*=\s*['""]?([^'""\s>]+)", RegexOptions.IgnoreCase));
+            h = SvgRootLengthPx(SafeRegex.Match(root, @"\bheight\s*=\s*['""]?([^'""\s>]+)", RegexOptions.IgnoreCase));
+        }
+        return (w, h);
+    }
+
+    /// <summary>The height of an inline svg's viewBox over its width; 0 where the root states none.</summary>
+    internal static double SvgViewBoxAspect(string root)
+    {
+        var vb = SafeRegex.Match(root, @"viewBox\s*=\s*['""]\s*[-\d.]+[,\s]+[-\d.]+[,\s]+([\d.]+)[,\s]+([\d.]+)", RegexOptions.IgnoreCase);
+        return vb.Success
+            && double.TryParse(vb.Groups[1].Value, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var vbW)
+            && double.TryParse(vb.Groups[2].Value, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var vbH)
+            && vbW > 0 && vbH > 0 ? vbH / vbW : 0;
+    }
+
     internal static (string result, List<byte[]> svgs) ExtractInlineSvgs(string html)
     {
         var svgs = new List<byte[]>();
@@ -96,43 +164,13 @@ internal static partial class HtmlToPdfConverter
             // and the XML load would otherwise reject the whole drawing.
             var svgText = SafeRegex.Replace(m.Value,
                 @"([A-Za-z-]+\s*=\s*""[^""\s>]*)\s+(?=[A-Za-z-]+\s*=)", "$1\" ");
+            svgText = RepairInlineSvgMarkup(svgText);
             list.Add(Encoding.UTF8.GetBytes(svgText));
             var rootEnd = svgText.IndexOf('>');
             var root = rootEnd > 0 ? svgText[..(rootEnd + 1)] : svgText;
-            // Element size resolution (all in CSS px):
-            // 1. an inline style width/height wins,
-            // 2. else width/height presentation attributes,
-            // 3. else a viewBox alone sizes the element to 150px high, width from the
-            //    viewBox aspect ratio,
-            // 4. else (no viewBox, no size) leave unsized — the rasterizer's natural
-            //    content extent decides.
-            double w = 0, h = 0;
-            var stA = SafeRegex.Match(root, @"style\s*=\s*['""]([^'""]*)['""]", RegexOptions.IgnoreCase);
-            if (stA.Success)
-            {
-                w = SvgRootLengthPx(SafeRegex.Match(stA.Groups[1].Value, @"(?:^|[;\s])width\s*:\s*([^;]+)", RegexOptions.IgnoreCase));
-                h = SvgRootLengthPx(SafeRegex.Match(stA.Groups[1].Value, @"(?:^|[;\s])height\s*:\s*([^;]+)", RegexOptions.IgnoreCase));
-            }
-            if (w <= 0 && h <= 0)
-            {
-                // (a length in any CSS unit: 10in is 960 px, not 10)
-                w = SvgRootLengthPx(SafeRegex.Match(root, @"\bwidth\s*=\s*['""]?([^'""\s>]+)", RegexOptions.IgnoreCase));
-                h = SvgRootLengthPx(SafeRegex.Match(root, @"\bheight\s*=\s*['""]?([^'""\s>]+)", RegexOptions.IgnoreCase));
-            }
-            if (w <= 0 && h <= 0)
-            {
-                var vb = SafeRegex.Match(root, @"viewBox\s*=\s*['""]\s*[-\d.]+[,\s]+[-\d.]+[,\s]+([\d.]+)[,\s]+([\d.]+)", RegexOptions.IgnoreCase);
-                if (vb.Success
-                    && double.TryParse(vb.Groups[1].Value, System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out var vbW)
-                    && double.TryParse(vb.Groups[2].Value, System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out var vbH)
-                    && vbW > 0 && vbH > 0)
-                {
-                    h = 150.0;
-                    w = 150.0 * vbW / vbH;
-                }
-            }
+            // The placeholder carries the sides the root DECLARES (see SvgRootDeclaredSizePx); a side
+            // it leaves out is resolved where the drawing is laid out, against the box it stands in.
+            var (w, h) = SvgRootDeclaredSizePx(root);
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             var attrs = (w > 0 ? $" width=\"{w.ToString("0.##", inv)}\"" : "")
                       + (h > 0 ? $" height=\"{h.ToString("0.##", inv)}\"" : "");
@@ -396,6 +434,12 @@ internal static partial class HtmlToPdfConverter
                     if (ResolveLocalResource(combined) is { } hit2) return BmpToPng(System.IO.File.ReadAllBytes(hit2));
                 }
             }
+            // A page loaded from a file keeps its own folder: a relative reference the named base path does not
+            // hold is beside the page (an application names a resource folder, the picture sits with the page).
+            if (!System.IO.Path.IsPathRooted(path) && options?.PageDirectory is { Length: > 0 } pageDir
+                && !string.Equals(pageDir, options.BasePath, StringComparison.OrdinalIgnoreCase)
+                && ResolveLocalResource(System.IO.Path.Combine(pageDir, path)) is { } beside)
+                return BmpToPng(System.IO.File.ReadAllBytes(beside));
             return ResolveLocalResource(path) is { } hit3
                 ? BmpToPng(System.IO.File.ReadAllBytes(hit3)) : null;
         }
@@ -535,6 +579,41 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>Parse the first CSS colour token (hex, rgb(), or a common
     /// named colour) found in <paramref name="text"/>. Null when none.</summary>
+    /// <summary>hsl()/hsla() - hue in degrees, saturation and lightness in percent, an optional alpha (comma, slash
+    /// or space separated) - converted to RGB and, with an alpha, composited over the white page as rgba() is.</summary>
+    private static Color? ParseCssHsl(string text)
+    {
+        var m = SafeRegex.Match(text,
+            @"hsla?\s*\(\s*(-?[\d.]+)(?:deg)?\s*[,\s]\s*([\d.]+)%\s*[,\s]\s*([\d.]+)%\s*(?:[,/]?\s*([\d.]+)(%?))?\s*\)",
+            RegexOptions.IgnoreCase);
+        var ci = System.Globalization.CultureInfo.InvariantCulture;
+        if (!m.Success
+            || !double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, ci, out var hue)
+            || !double.TryParse(m.Groups[2].Value, System.Globalization.NumberStyles.Float, ci, out var sat)
+            || !double.TryParse(m.Groups[3].Value, System.Globalization.NumberStyles.Float, ci, out var light))
+            return null;
+        var alpha = 1.0;
+        if (m.Groups[4].Success && double.TryParse(m.Groups[4].Value, System.Globalization.NumberStyles.Float, ci, out var av))
+            alpha = Compat.Clamp(m.Groups[5].Value == "%" ? av / 100 : av, 0, 1);
+        hue = ((hue % 360) + 360) % 360 / 360;
+        sat = Compat.Clamp(sat / 100, 0, 1);
+        light = Compat.Clamp(light / 100, 0, 1);
+        var q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
+        var p = 2 * light - q;
+        double Channel(double t)
+        {
+            if (t < 0) t += 1;
+            if (t > 1) t -= 1;
+            if (t < 1.0 / 6) return p + (q - p) * 6 * t;
+            if (t < 0.5) return q;
+            if (t < 2.0 / 3) return p + (q - p) * (2.0 / 3 - t) * 6;
+            return p;
+        }
+        // A half-way channel truncates (hsl(240,75%,60%) is #4C4CE5); the epsilon keeps an exact one exact.
+        int Byte(double c) => (int)Math.Floor((c * alpha + (1 - alpha)) * 255 + 1e-6);
+        return Color.FromRgbBytes(Byte(Channel(hue + 1.0 / 3)), Byte(Channel(hue)), Byte(Channel(hue - 1.0 / 3)));
+    }
+
     internal static Color? ParseCssColor(string text)
     {
         if (string.IsNullOrEmpty(text)) return null;
@@ -568,6 +647,7 @@ internal static partial class HtmlToPdfConverter
             return Color.FromRgbBytes(Comp(rgba.Groups[1].Value),
                 Comp(rgba.Groups[2].Value), Comp(rgba.Groups[3].Value));
         }
+        if (ParseCssHsl(text) is { } hsl) return hsl;
         foreach (Match nm in SafeRegex.Matches(text, @"[a-zA-Z]+"))
         {
             switch (nm.Value.ToLowerInvariant())

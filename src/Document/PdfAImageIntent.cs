@@ -25,7 +25,7 @@ public sealed partial class Document
     /// what the pages draw.</remarks>
     private void CheckPageImages(PdfAConvertState pa)
     {
-        var mayInterpolate = _data.AsSpan().IndexOf("/Interpolate"u8) >= 0;
+        var mayInterpolate = FileBytes.AsSpan().IndexOf("/Interpolate"u8) >= 0;
         var layered = pa.part == "1" && _reader.Catalog.ContainsKey("OCProperties");
         var seen = new HashSet<int>();
         var contents = new HashSet<PdfStream>(ReferenceEqualityComparer.Instance);

@@ -120,6 +120,33 @@ internal static partial class HtmlToPdfConverter
     /// <see cref="ConvertFromHtml"/>.</remarks>
     private static void LayoutTableBlock(Block block, HtmlFlowCursor flow, HtmlDocProfile profile, Document doc, Core.PdfDictionary docFontDict, Dictionary<string, Dictionary<string, string>> css, HtmlLoadOptions? options, List<byte[]> inlineSvgs, List<(Page page, byte[] ops)> floatFirstOps, Stack<(double SavedML, double SavedCW, double TopY, double MinEndY, Page StartPage)> bandStack, string? bodyCssFace, bool dwFormDoc, double marginBottom, double marginLeft, double marginTop, double pageHeight, double pageWidth, bool tableAfterSpacer, bool tableAfterText)
     {
+        var top = flow.y;
+        var startPage = flow.page;
+        LayoutTableBlockArms(block, flow, profile, doc, docFontDict, css, options, inlineSvgs, floatFirstOps, bandStack, bodyCssFace, dwFormDoc, marginBottom, marginLeft, marginTop, pageHeight, pageWidth, tableAfterSpacer, tableAfterText);
+        if (block.WrapperFill is { } fill) PaintWrapperFill(flow, startPage, top, fill, marginLeft, marginTop, marginBottom, pageHeight);
+    }
+
+    /// <summary>The fill of the block container the table stands in, painted under the table's box: on the page
+    /// it starts on (down to the bottom margin when the table spills), and under its tail on the page it ends on.</summary>
+    private static void PaintWrapperFill(HtmlFlowCursor flow, Page startPage, double top, Color fill,
+        double marginLeft, double marginTop, double marginBottom, double pageHeight)
+    {
+        var invc = System.Globalization.CultureInfo.InvariantCulture;
+        var rgb = Compat.Format(invc, $"{fill.R / 255.0:F5} {fill.G / 255.0:F5} {fill.B / 255.0:F5} rg");
+        byte[] Box(double bottom, double boxTop) => System.Text.Encoding.ASCII.GetBytes(Compat.Format(invc,
+            $"q {rgb} {marginLeft:F2} {bottom:F2} {flow.contentWidth:F2} {boxTop - bottom:F2} re f Q\n"));
+        if (ReferenceEquals(flow.page, startPage))
+        {
+            if (top - flow.y > 0.5) startPage.PrependContentStream(Box(flow.y, top));
+            return;
+        }
+        if (top - marginBottom > 0.5) startPage.PrependContentStream(Box(marginBottom, top));
+        var tailTop = pageHeight - marginTop;
+        if (tailTop - flow.y > 0.5) flow.page.PrependContentStream(Box(flow.y, tailTop));
+    }
+
+    private static void LayoutTableBlockArms(Block block, HtmlFlowCursor flow, HtmlDocProfile profile, Document doc, Core.PdfDictionary docFontDict, Dictionary<string, Dictionary<string, string>> css, HtmlLoadOptions? options, List<byte[]> inlineSvgs, List<(Page page, byte[] ops)> floatFirstOps, Stack<(double SavedML, double SavedCW, double TopY, double MinEndY, Page StartPage)> bandStack, string? bodyCssFace, bool dwFormDoc, double marginBottom, double marginLeft, double marginTop, double pageHeight, double pageWidth, bool tableAfterSpacer, bool tableAfterText)
+    {
         // Bare UA document: whichever arm draws this table, a break
         // paragraph that follows it stands the UA margin the table
         // never read (see breakAfterTable).

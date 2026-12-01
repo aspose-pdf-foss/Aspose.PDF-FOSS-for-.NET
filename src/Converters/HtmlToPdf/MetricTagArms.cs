@@ -108,6 +108,23 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>One arm of BuildTableFromHtml's token loop, verbatim; an
     /// arm-level continue/break became a return.</summary>
+    /// <summary>A label in a styled-flow cell takes the typography the sheet's `label` rule and its own classes state.</summary>
+    private static void OpenMetricLabel(MetricTableState mt, Token tok)
+    {
+        if (!mt.stdSerif || mt.reportCells || mt.mps.cell is not { } cell) return;
+        var rules = new List<Dictionary<string, string>>();
+        if (mt.css.TryGetValue("label", out var tagRule)) rules.Add(tagRule);
+        if (tok.Attributes is { } attrs && attrs.TryGetValue("class", out var classes) && classes is not null)
+            foreach (var name in classes.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                if (mt.css.TryGetValue("label." + name, out var classRule) || mt.css.TryGetValue("." + name, out classRule)) rules.Add(classRule);
+        foreach (var rule in rules)
+        {
+            var typography = rule.Where(d => d.Key is "font-size" or "font-weight" or "font-style" or "color")
+                .ToDictionary(d => d.Key, d => d.Value, StringComparer.OrdinalIgnoreCase);
+            if (typography.Count > 0) ApplyCellClassBag(mt.mps, mt.stdSerif, cell, typography);
+        }
+    }
+
     private static void HandleMetricParaOpen(MetricParseState mps, Token tok, StringBuilder text, IReadOnlyDictionary<string, Dictionary<string, string>> css, bool stdSerif, bool reportCells, string tag)
     {
         // `<b><p>…</p></b>` — a BLOCK opening inside an emphasis inline.
@@ -143,6 +160,26 @@ internal static partial class HtmlToPdfConverter
             else if (pal0 == "right") mps.cell.Align = HorizontalAlignment.Right;
             else if (pal0 == "left") mps.cell.Align = HorizontalAlignment.Left;
         }
+        // (…and by its style's text-align, which outranks the attribute: a coloured cell's
+        // `<p style="text-align:center">` centres the cell's line as the attribute does)
+        if (stdSerif && !reportCells && mps.cell is not null && tok.Attributes is { } psA0
+            && psA0.TryGetValue("style", out var pSt0) && pSt0 is not null
+            && SafeRegex.Match(pSt0, @"(?<![-\w])text-align\s*:\s*(left|center|right)", RegexOptions.IgnoreCase) is { Success: true } pTa0)
+            mps.cell.Align = pTa0.Groups[1].Value.ToLowerInvariant() switch
+            {
+                "center" => HorizontalAlignment.Center,
+                "right" => HorizontalAlignment.Right,
+                _ => HorizontalAlignment.Left,
+            };
+        // (the sheet's bare `p` rule states the paragraph's typography - its size, weight, slant and colour - under
+        // any class rule)
+        if (stdSerif && !reportCells && mps.cell is not null && tag == "p" && css.TryGetValue("p", out var pTagRule))
+        {
+            var typography = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in pTagRule.Where(kv => kv.Key is "font-size" or "font-weight" or "font-style" or "color"))
+                typography[kv.Key] = kv.Value;
+            if (typography.Count > 0) ApplyCellClassBag(mps, stdSerif, mps.cell, typography);
+        }
         // The sheet's tag.class / class rules style the paragraph's
         // cell (`P.order { font-size: 120% }` on the 12 pt base).
         if (stdSerif && mps.cell is not null && tok.Attributes is { } pAttrs0
@@ -150,7 +187,20 @@ internal static partial class HtmlToPdfConverter
             foreach (var pc0 in pCls0.Split(' ', StringSplitOptions.RemoveEmptyEntries))
                 if (css.TryGetValue(tag + "." + pc0, out var pRule0)
                     || css.TryGetValue("." + pc0, out pRule0))
+                {
+                    // (a paragraph shrunk to its content rules its bottom under its own text, not across the cell)
+                    if (pRule0.TryGetValue("width", out var pW0) && SafeRegex.IsMatch(pW0, @"^\s*(?:fit|max|min)-content\s*$", RegexOptions.IgnoreCase)
+                        && pRule0.TryGetValue("border-bottom", out var pBb0)
+                        && TryParseBorderShorthand("border-bottom:" + pBb0, "border-bottom") is (var ruleW, var ruleCol) && ruleW > 0)
+                    {
+                        mps.cell.TextRuleW = ruleW;
+                        mps.cell.TextRuleCol = ruleCol ?? Color.Black;
+                        ApplyCellClassBag(mps, stdSerif, mps.cell, pRule0.Where(d => d.Key is not ("width" or "border-bottom"))
+                            .ToDictionary(d => d.Key, d => d.Value, StringComparer.OrdinalIgnoreCase));
+                        continue;
+                    }
                     ApplyCellClassBag(mps, stdSerif, mps.cell, pRule0);
+                }
         // Report cells: each paragraph is its own SEGMENT with the
         // typography its spans set. The lead text (a styled heading
         // span) becomes the first segment so a later span cannot

@@ -311,6 +311,8 @@ internal static partial class PdfAValidator
             }
         }
 
+        if (format is PdfFormat.PDF_X_1A or PdfFormat.PDF_X_3) CheckPrintStandard(document, issues, violations);
+
         return new PdfAValidationResult
         {
             IsValid = issues.Count == 0,

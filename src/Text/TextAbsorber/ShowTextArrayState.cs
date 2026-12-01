@@ -57,6 +57,8 @@ private sealed class ShowTextArrayState
     // single-glyph → collapse; word-piece prose arrays keep their
     // kern-encoded word gaps).
     public bool tjIsType0;
+    // The array item after the one being shown: a kern looks at the string it stands before.
+    public PdfObject? tjNextItem;
     public int tjPieceCount;
     public bool tjMultiGlyph;
     public List<double> tjAdjs = null!;

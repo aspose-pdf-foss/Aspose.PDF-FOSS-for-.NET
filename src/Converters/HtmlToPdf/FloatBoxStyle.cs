@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 
@@ -21,7 +21,10 @@ internal static partial class HtmlToPdfConverter
         public double LineHeightPx;                           // a line height declared as a LENGTH (px, pt, rem); 0 = none
         public double LineHeightFactor;                       // one declared as a number, em or % - inherited as a factor of each descendant's own size (probed); 0 = none
         public string? BgRgb;                                 // an inline element's background, painted behind its runs
+        public FbInlineFrame? Frame;                          // the framed inline element the runs stand in (FloatBoxInlineFrame.cs)
         public FbFace? Own;                                   // one of the sheet's own faces; null = a built-in face
+        public string? SystemFamily;                          // an installed family Own is drawn in, re-faced by the weight and slope
+        public bool Italic;                                   // font-style italic / oblique (an installed family's italic program)
         public bool Uppercase;                                // text-transform: uppercase
         public double RaisePt;                                // a relatively positioned run's lift above the baseline
         public FbStyle Clone() => (FbStyle)MemberwiseClone();
@@ -73,11 +76,22 @@ internal static partial class HtmlToPdfConverter
         public bool MarginDeclared;                           // a margin declaration exists (else a control takes the UA margins)
         public bool Bfc;                                      // overflow other than visible: the box contains its floats
         public double MaxWidthPt;                             // a declared max-width (content box); 0 = none
+        public double MinWidthPt;                             // a declared min-width (content box; the column claim's); 0 = none
         public bool Positioned;                               // position other than static: the containing block of its absolute descendants
         public bool OutOfFlow;                                // absolutely positioned: placed by its offsets, moving nothing
+        public int? ZIndex;                                   // a positioned box's stack level (`z-index`; null = auto)
+        public double Opacity = 1;                            // `opacity` (the column claim's; FloatBoxOpacity.cs)
+        public System.Collections.Generic.List<FbShadow>? Shadows;   // outer `box-shadow`s (the column claim's; FloatBoxShadow.cs)
         public FbEdges Margin = new(), Pad = new(), Border = new();
         public string BorderRgb = "0 0 0";
+        public string[]? BorderStyles;                        // each side's style (top, right, bottom, left)
+        public string?[]? BorderSideRgb;                      // a side's own colour where the sides differ ("" = transparent)
         public string? BgRgb;
+        public string? BgImage;                               // a background picture's source (the column claim's)
+        public bool BgRepeatX = true, BgRepeatY = true;       // …tiled along each axis unless the repeat says not
+        public FbStripe? BgStripe;                            // a two-band `linear-gradient` (FloatBoxGradient.cs)
+        public FbRadii? Radii;                                // the rounded corners of its border box (FloatBoxShapes.cs)
+        public FbEdges? ClipRect;                             // an absolute box's `clip: rect()` (FloatBoxShapes.cs)
         public bool HasVisibleBorder => Border.T > 0 || Border.R > 0 || Border.B > 0 || Border.L > 0;
         public double ChromeH => Border.H + Pad.H;
         public double ChromeV => Border.V + Pad.V;
@@ -134,10 +148,11 @@ internal static partial class HtmlToPdfConverter
             {
                 var fam = famRaw.Trim().Trim('"', '\'');
                 if (fam.Length == 0) continue;
-                if (fb.sheet is { } sheet && sheet.Faces.TryGetValue(fam, out var own)) { st.Own = own; break; }
+                if (fb.sheet is { } sheet && sheet.Faces.TryGetValue(fam, out var own)) { st.Own = own; st.SystemFamily = null; break; }
                 var lower = fam.ToLowerInvariant();
-                if (lower is "arial" or "helvetica" or "verdana" or "tahoma" or "sans-serif") { st.Own = null; st.Sans = true; break; }
-                if (lower is "times new roman" or "times" or "georgia" or "serif") { st.Own = null; st.Sans = false; break; }
+                if (lower is "arial" or "helvetica" or "verdana" or "tahoma" or "sans-serif") { st.Own = null; st.SystemFamily = null; st.Sans = true; break; }
+                if (lower is "times new roman" or "times" or "georgia" or "serif") { st.Own = null; st.SystemFamily = null; st.Sans = false; break; }
+                if (FbTakesSystemFace(fb, fam)) { st.SystemFamily = fam; break; }
                 if (fb.sheet is null) { st.Sans = false; break; }
             }
         }
@@ -160,7 +175,7 @@ internal static partial class HtmlToPdfConverter
         if (!string.IsNullOrEmpty(align)) st.Align = align.Trim().ToLowerInvariant();
         else if (el.Attrs is not null && el.Attrs.TryGetValue("align", out var attrAlign)) st.Align = attrAlign.Trim().ToLowerInvariant();
         var ws = FbDecl(fb, el, "white-space");
-        if (!string.IsNullOrEmpty(ws)) st.Nowrap = ws.Trim().Equals("nowrap", StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(ws)) st.Nowrap = ws.Trim().ToLowerInvariant() is "nowrap" or "pre";
         var lh = FbDecl(fb, el, "line-height");
         if (!string.IsNullOrEmpty(lh))
         {
@@ -181,13 +196,25 @@ internal static partial class HtmlToPdfConverter
         if (!string.IsNullOrEmpty(transform)) st.Uppercase = transform.Trim().Equals("uppercase", StringComparison.OrdinalIgnoreCase);
         // a relatively positioned inline (a superscript's `top: -0.5em`) lifts its run off the baseline
         var position = FbDecl(fb, el, "position");
+        // (the positioned claim moves a relative BLOCK as a whole box - FbApplyRelativeOffset)
         if (!string.IsNullOrEmpty(position) && position.Trim().Equals("relative", StringComparison.OrdinalIgnoreCase)
+            && !(fb.positionedClaim && FbLaysOutAsBlock(fb, el)) && !FbIsFlexItem(fb, el)
             && FbDecl(fb, el, "top") is { } topV && !string.IsNullOrEmpty(topV))
             st.RaisePt = -FbLengthPx(topV, st.Px) * FbPxPt;
+        if (el.Tag is "i" or "em" or "cite" or "var" or "address") st.Italic = true;
+        var slope = FbDecl(fb, el, "font-style");
+        // (a value that is no slope - `font-style: cursive` - is dropped and keeps the inherited one)
+        switch (slope?.Trim().ToLowerInvariant())
+        {
+            case "italic" or "oblique": st.Italic = true; break;
+            case "normal": st.Italic = false; break;
+        }
+        if (st.SystemFamily is { } system) st.Own = FbSystemFace(fb, system, st.Bold, st.Italic);
         return st;
     }
 
-    /// <summary>A CSS length in px: px, pt, em (of the running size) and the absolute keywords.</summary>
+    /// <summary>A CSS length in px: px, pt, the physical units (in, cm, mm, Q, pc at 96 px to the
+    /// inch), em (of the running size) and the absolute keywords.</summary>
     private static double FbLengthPx(string value, double emPx)
     {
         var v = value.Trim().ToLowerInvariant();
@@ -201,12 +228,17 @@ internal static partial class HtmlToPdfConverter
             case "x-large": return 24;
             case "xx-large": return 32;
         }
-        var m = SafeRegex.Match(v, @"^(-?\d*\.?\d+)\s*(px|pt|em|rem|ex|%)?$");
+        var m = SafeRegex.Match(v, @"^(-?\d*\.?\d+)\s*(px|pt|pc|in|cm|mm|q|em|rem|ex|%)?$");
         if (!m.Success) return 0;
         var n = double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         return m.Groups[2].Value switch
         {
             "pt" => n / FbPxPt,
+            "pc" => n * FbPxPerInch / FbPicasPerInch,
+            "in" => n * FbPxPerInch,
+            "cm" => n * FbPxPerInch / FbCmPerInch,
+            "mm" => n * FbPxPerInch / FbMmPerInch,
+            "q" => n * FbPxPerInch / FbQuartersPerInch,
             "em" => n * emPx,
             "rem" => n * FbRootFontPx,
             "ex" => n * emPx / 2,
@@ -218,8 +250,18 @@ internal static partial class HtmlToPdfConverter
     /// <summary>A CSS colour as a PDF rgb triple, or null.</summary>
     private static string? FbRgb(string css)
     {
-        if (ParseCssColor(css) is not { } c) return null;
+        if ((ParseCssColor(css) ?? FbNamedColor(css)) is not { } c) return null;
         return Compat.Format(System.Globalization.CultureInfo.InvariantCulture, $"{c.R / 255.0:0.###} {c.G / 255.0:0.###} {c.B / 255.0:0.###}");
+    }
+
+    /// <summary>A colour keyword of the CSS set beyond the converter's short list (`gold`, `navy`, `crimson`, ...),
+    /// or null: a lone name the platform's colour table knows, opaque (`transparent` is no colour to paint).</summary>
+    private static Color? FbNamedColor(string css)
+    {
+        var name = css.Trim();
+        if (name.Length == 0 || !name.All(char.IsLetter)) return null;
+        var sys = System.Drawing.Color.FromName(name);
+        return Compat.IsKnownColor(sys) && sys.A == byte.MaxValue ? Color.FromRgbBytes(sys.R, sys.G, sys.B) : null;
     }
 
     /// <summary>The box properties of an element against its containing block's content width
@@ -245,7 +287,11 @@ internal static partial class HtmlToPdfConverter
         var bg = FbDecl(fb, el, "background-color") ?? FbDecl(fb, el, "background");
         // (a functional colour keeps its spaces: `rgb(237, 28, 36)`; a shorthand's first token is the colour)
         if (!string.IsNullOrEmpty(bg) && FbRgb(bg.Contains('(') ? bg : bg.Split(' ')[0]) is { } bgRgb) p.BgRgb = bgRgb;
-        if (fb.columns) FbColumnBoxProps(fb, el, p, cbW, emPx);
+        if (fb.columns)
+        {
+            FbColumnBoxProps(fb, el, p, cbW, emPx);
+            FbReadBackgroundImage(fb, el, p, emPx);
+        }
         return p;
     }
 
@@ -254,12 +300,28 @@ internal static partial class HtmlToPdfConverter
     {
         var v = value.Trim().ToLowerInvariant();
         if (v == "auto" || v.Length == 0) return null;
+        if (v.StartsWith("calc(", StringComparison.Ordinal) && v.EndsWith(')')) return FbCalcSumPt(v[5..^1], pctBase, emPx, allowNegative);
         var pm = SafeRegex.Match(v, @"^(-?\d+(?:\.\d+)?)\s*%$");
         if (pm.Success) return pctBase <= 0 ? null : double.Parse(pm.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) / 100.0 * pctBase;
         var px = FbLengthPx(v, emPx);
         if (px == 0 && v != "0" && !v.StartsWith('0')) return null;
         if (px < 0 && !allowNegative) return null;
         return px * FbPxPt;
+    }
+
+    /// <summary>A calc() sum - lengths and percentages joined by spaced plus and minus signs - in pt;
+    /// null when a term does not resolve (a product, a nested function, a percentage with no base).</summary>
+    private static double? FbCalcSumPt(string sum, double pctBase, double emPx, bool allowNegative)
+    {
+        var total = 0.0;
+        var sign = 1.0;
+        foreach (var term in sum.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (term is "+" or "-") { sign = term == "+" ? 1 : -1; continue; }
+            if (FbSizePt(term, pctBase, emPx, allowNegative: true) is not { } pt) return null;
+            total += sign * pt;
+        }
+        return total < 0 && !allowNegative ? null : total;
     }
 
     /// <summary>The margin / padding edges from the shorthand and the longhands, in pt; true when
@@ -299,17 +361,20 @@ internal static partial class HtmlToPdfConverter
         var styles = new[] { "none", "none", "none", "none" };
         var widths = new double[4];
         string? rgb = null;
+        var sideRgb = new string?[4];                         // (null: the box's colour; "": transparent)
         var sides = new[] { "top", "right", "bottom", "left" };
         void ApplyShorthand(string decl, int[] onto)
         {
-            foreach (var tok in decl.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            // (a colour function's own spaces stay inside it: `0.5pt solid rgba(0, 0, 0, 1)` is three values)
+            foreach (var tok in SafeRegex.Split(decl.Trim(), @"\s+(?![^(]*\))").Where(part => part.Length > 0))
             {
                 var t = tok.ToLowerInvariant();
                 if (t is "solid" or "dashed" or "dotted" or "double" or "none" or "hidden")
                     foreach (var i in onto) { styles[i] = t; if (t != "none" && t != "hidden" && widths[i] <= 0) widths[i] = FbMediumBorderPx * FbPxPt; }
                 else if (t is "thin" or "medium" or "thick" || SafeRegex.IsMatch(t, @"^\d"))
                     foreach (var i in onto) widths[i] = FbBorderWidthPt(t);
-                else if (FbRgb(tok) is { } c) rgb = c;
+                else if (t == "transparent") foreach (var i in onto) sideRgb[i] = "";
+                else if (FbRgb(tok) is { } c) { rgb = c; foreach (var i in onto) sideRgb[i] = c; }
             }
         }
         var all = new[] { 0, 1, 2, 3 };
@@ -327,7 +392,11 @@ internal static partial class HtmlToPdfConverter
             widths[0] = FbBorderWidthPt(t); widths[1] = FbBorderWidthPt(r); widths[2] = FbBorderWidthPt(b); widths[3] = FbBorderWidthPt(l);
         }
         var bc = FbDecl(fb, el, "border-color");
-        if (!string.IsNullOrEmpty(bc) && FbRgb(bc) is { } bcRgb) rgb = bcRgb;
+        if (!string.IsNullOrEmpty(bc) && FbRgb(bc) is { } bcRgb)
+        {
+            rgb = bcRgb;
+            for (var i = 0; i < 4; i++) sideRgb[i] = bcRgb;
+        }
         for (var i = 0; i < 4; i++)
         {
             var side = FbDecl(fb, el, "border-" + sides[i]);
@@ -336,10 +405,17 @@ internal static partial class HtmlToPdfConverter
             if (!string.IsNullOrEmpty(sw)) widths[i] = FbBorderWidthPt(sw);
             var ss = FbDecl(fb, el, "border-" + sides[i] + "-style");
             if (!string.IsNullOrEmpty(ss)) styles[i] = ss.Trim().ToLowerInvariant();
+            var sc = (FbDecl(fb, el, "border-" + sides[i] + "-color") ?? "").Trim();
+            if (sc.Equals("transparent", StringComparison.OrdinalIgnoreCase)) sideRgb[i] = "";
+            else if (sc.Length > 0 && FbRgb(sc) is { } scRgb) sideRgb[i] = scRgb;
         }
         for (var i = 0; i < 4; i++) if (styles[i] is "none" or "hidden") widths[i] = 0;
         p.Border.T = widths[0]; p.Border.R = widths[1]; p.Border.B = widths[2]; p.Border.L = widths[3];
+        p.BorderStyles = styles;
         if (rgb is not null) p.BorderRgb = rgb;
+        // (the sides keep colours of their own only where a drawn side's differs from the box's)
+        for (var i = 0; i < 4; i++)
+            if (widths[i] > 0 && sideRgb[i] is { } own && own != p.BorderRgb) { p.BorderSideRgb = sideRgb; break; }
     }
 
     private static double FbBorderWidthPt(string v)

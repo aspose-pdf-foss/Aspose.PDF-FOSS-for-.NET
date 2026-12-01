@@ -174,7 +174,9 @@ public sealed partial class TextFragmentAbsorber
                     AddPathPoint(xr, GetNum(xr.operands[pi]), GetNum(xr.operands[pi + 1]), xr.ctm);
                 break;
             case "h":
-                if (xr.fillRects is not null || xr.coverRects is not null) xr.currentPathHasNonRect = true;
+                // Closing a subpath adds no segment of its own: a path of rectangles stays one
+                // (`re h f` is how some producers fill a shaded band), and a path with lines or
+                // curves was already marked by them.
                 break;
 
             // ── Clipping ──

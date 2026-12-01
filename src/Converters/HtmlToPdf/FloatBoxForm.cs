@@ -61,6 +61,7 @@ internal static partial class HtmlToPdfConverter
         public System.Globalization.CultureInfo invc = null!;
         public IReadOnlyDictionary<string, Dictionary<string, string>> css = null!;
         public HtmlNode body = null!;
+        public bool minContentTrial;                           // a min-content measure runs: a flex line keeps its items' base sizes
         public double bodyMarginPt;                            // the body's margin (UA 6, or its own)
         public double pageW, pageH;
         public double bandTop;                                 // the first sheet's content top (72 + body margin)
@@ -81,10 +82,17 @@ internal static partial class HtmlToPdfConverter
         public bool columns;                                   // the column-row claim (see FloatBoxColumns.cs)
         public HtmlLoadOptions? options;                       // …its resource loader, for the pictures
         public List<byte[]>? inlineSvgs;                       // …the drawings lifted out of the markup, by placeholder index
-        public List<FbBox> pictures = new();                   // …the loaded pictures, stamped over the page ops
         public Dictionary<string, byte[]?> pictureBytes = new(StringComparer.Ordinal);
         public Stack<FbBox> positioned = new();                // …the positioned boxes open around the walk
+        public bool positionedClaim;                           // the positioned claim: installed faces, positioned boxes paint over the flow
+        public int unpagedDepth;                               // out-of-flow boxes laying out: no sheet bottom pushes their content
+        public int? paintPage;                                 // a transformed box painting: the sheet its origin stands on
+        public Dictionary<string, FbFace?> systemFaceCache = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<FbStyle, FbStyle> fallbackStyles = new();   // a run's style in the built-in face (styles compare by reference)
         public double sheetW;                                  // the sheet width of the running layout pass
+        public List<FbOpenClip> openClips = new();             // the overflow clips open while painting (FloatBoxClip.cs)
+        public List<(FbBox box, List<FbBox> clips)>? hoisted;  // the stacked boxes the running stacking context paints at their levels (FloatBoxStacking.cs)
+        public Dictionary<FbBox, int>? treeOrder;              // …every box's place in tree order, numbered once
     }
 
     /// <summary>Render the float-box document, or null when none of the engine's claims holds:
@@ -133,20 +141,28 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>Lay the body out and paint the sheets: pass 1 on the base width, whose rightmost ink
     /// sizes the sheet when it may grow; pass 2 lays out on the grown sheet.</summary>
-    private static void FbRenderSheets(FbState fb, double baseW, bool growToInk)
+    private static void FbRenderSheets(FbState fb, double baseW, bool growToInk, bool printFit = false)
     {
-        fb.bandBottom = fb.pageH - fb.marginBottom;
-        fb.laterPageStep = fb.bandBottom - fb.marginTop;
-        fb.bandTop = fb.marginTop + fb.bodyMarginPt;
+        FbSetBands(fb);
         FbLayoutDocument(fb, baseW);
         var sheet = baseW;
+        // (the print fit: a page overflowing the caller's sheet is laid out again on a sheet 1/s the size - FloatBoxPrintFit.cs)
+        var (fit, reqW, reqH) = (1.0, baseW, fb.pageH);
+        if (printFit && FbPrintFitScale(fb, baseW) is var s && s < 1)
+        {
+            fit = s;
+            FbEnlargeSheetForFit(fb, s);
+            FbSetBands(fb);
+            sheet = baseW / s;
+            FbLayoutDocument(fb, sheet);
+        }
         if (growToInk)
         {
-            sheet = Math.Max(baseW, FbInkRight(fb.root) + fb.marginRight);
+            sheet = Math.Max(baseW, FbInkRight(fb, fb.root) + fb.marginRight);
             if (sheet > baseW + FbEpsilon) FbLayoutDocument(fb, sheet);
         }
         fb.pageW = sheet;
-        var pageCount = FbPageOf(fb, Math.Max(fb.root.Y + fb.root.H, FbDeepBottom(fb.root)) - FbEpsilon).page + 1;
+        var pageCount = FbPageOf(fb, Math.Max(fb.root.Y + fb.root.H, FbDeepBottom(fb, fb.root)) - FbEpsilon).page + 1;
         fb.doc = new Document();
         for (var i = 0; i < pageCount; i++)
         {
@@ -163,7 +179,16 @@ internal static partial class HtmlToPdfConverter
         FbPaintTree(fb, fb.root);
         for (var i = 0; i < pageCount; i++)
             fb.pageObjs[i].AddContentStream(Encoding.ASCII.GetBytes(fb.pages[i].ToString()));
-        foreach (var picture in fb.pictures) FbStampPicture(fb, picture);
+        if (fit < 1) FbDrawSheetsAtFit(fb, fit, reqW, reqH);
+    }
+
+    /// <summary>The page band of the sheet's margins: the first sheet's content top, the bottom margin edge, the
+    /// band a later sheet holds.</summary>
+    private static void FbSetBands(FbState fb)
+    {
+        fb.bandBottom = fb.pageH - fb.marginBottom;
+        fb.laterPageStep = fb.bandBottom - fb.marginTop;
+        fb.bandTop = fb.marginTop + fb.bodyMarginPt;
     }
 
     /// <summary>The quirks inline-styled claim (FloatBoxReplaced.cs), traced like the float one.</summary>
@@ -281,6 +306,9 @@ internal static partial class HtmlToPdfConverter
         var x = fb.marginLeft + fb.bodyMarginPt;
         var w = sheetW - fb.marginLeft - fb.marginRight - 2 * fb.bodyMarginPt;
         var st = FbStyleOf(fb, fb.body, FbRootStyle());
+        // (the column claim: a width the sheet states for the body is the body's box - `body { width: 612pt }` -
+        // whatever the sheet's own width; a sheet that may grow then grows to its ink)
+        if (fb.columns && FbPropsOf(fb, fb.body, w) is { WidthAuto: false, WidthPt: > 0 } bodyProps) w = bodyProps.WidthPt;
         var bfc = new FbBfc();
         var box = new FbBox { Node = fb.body, St = st, P = new FbBoxProps(), X = x, Y = fb.bandTop, W = w, IsBfc = true };
         var cursor = fb.bandTop;
@@ -291,7 +319,7 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>The rightmost drawn edge of the tree: a bordered or painted box's right edge, a
     /// text run's advance end, or a table's box.</summary>
-    private static double FbInkRight(FbBox box)
+    private static double FbInkRight(FbState fb, FbBox box)
     {
         var right = 0.0;
         // (a replaced box counts its CONTENT right - probed: its right border is not ink)
@@ -300,16 +328,24 @@ internal static partial class HtmlToPdfConverter
         foreach (var line in box.Lines)
             foreach (var it in line.Items)
                 if (it.Text.Trim().Length > 0) right = Math.Max(right, line.X + it.X + it.Adv);
-        foreach (var k in box.Kids) right = Math.Max(right, FbInkRight(k));
-        return right;
+        foreach (var k in box.Kids) right = Math.Max(right, FbInkRight(fb, k));
+        // (a clipping box's ink ends at its own right edge, a cut box's at its cut)
+        if (FbClips(fb, box)) right = Math.Min(right, box.X + box.W);
+        if (FbRectClipEnd(box) is { } cutEnd) right = Math.Min(right, cutEnd.right);
+        // (a transformed box's ink stands where its matrix puts it; a turned one's corners reach out)
+        if (box.Xform is { Turns: true } turned && right > 0) return turned.MapMax(box.X, box.Y, right, box.Y + box.H, vertical: false);
+        return box.Xform is { } xf && right > 0 ? xf.MapX(right) : right;
     }
 
     /// <summary>The lowest box bottom in the tree (an overflowing float reaches past its parent).</summary>
-    private static double FbDeepBottom(FbBox box)
+    private static double FbDeepBottom(FbState fb, FbBox box)
     {
         var bottom = box.Y + box.H;
-        foreach (var k in box.Kids) bottom = Math.Max(bottom, FbDeepBottom(k));
-        return bottom;
+        if (!FbClips(fb, box))
+            foreach (var k in box.Kids) bottom = Math.Max(bottom, FbDeepBottom(fb, k));
+        if (FbRectClipEnd(box) is { } cut) bottom = Math.Min(bottom, cut.bottom);
+        if (box.Xform is { Turns: true } turned) return turned.MapMax(box.X, box.Y, box.X + box.W, bottom, vertical: true);
+        return box.Xform is { } xf ? xf.MapY(bottom) : bottom;
     }
 
     /// <summary>The hhea metrics of a measuring face as em fractions (ascent, descent, ascent +

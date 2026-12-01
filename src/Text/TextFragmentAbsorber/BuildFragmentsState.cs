@@ -59,6 +59,8 @@ private sealed class BuildFragmentsState
     // save-time rect-injection registration that the public setter performs.
     public RawFillRect? capturedUl;
     public RawFillRect? capturedBg;
+    // The run starts inside a fill the page drew (a shaded band, a cell background).
+    public bool overFill;
     public RawFillRect? capturedSo;
 }
 }

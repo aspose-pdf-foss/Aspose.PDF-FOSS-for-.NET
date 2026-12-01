@@ -604,6 +604,42 @@ namespace Aspose.Pdf.Facades
                     CollectDrawnImages(formRes, formContent, reader, list, seen, inlineSeen, depth + 1);
                 }
             }
+            CollectPatternImages(resources, content, reader, list, seen, inlineSeen, depth);
+        }
+
+        /// <summary>The images a tiling pattern's cell draws count as drawn when the content selects
+        /// that pattern as a colour (<c>/P0 scn</c>, <c>/P0 SCN</c>): its cell is walked like a form,
+        /// with the pattern's own resources.</summary>
+        private static void CollectPatternImages(Core.PdfDictionary? resources, byte[] content,
+            IO.PdfReader reader, System.Collections.Generic.List<ImageXObject> list,
+            System.Collections.Generic.HashSet<Core.PdfStream> seen,
+            System.Collections.Generic.HashSet<string> inlineSeen, int depth)
+        {
+            var patterns = reader.ResolveDict(resources?.Get("Pattern"));
+            if (patterns is null || patterns.Count == 0) return;
+            var walked = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            string? lastName = null;
+            try
+            {
+                var lexer = new IO.PdfLexer(content);
+                for (var t = lexer.NextToken(); t.Kind != IO.TokenKind.Eof; t = lexer.NextToken())
+                {
+                    if (t.Kind == IO.TokenKind.Name) { lastName = t.StringValue; continue; }
+                    if (t.Kind != IO.TokenKind.Keyword) continue;
+                    if (t.StringValue is "scn" or "SCN" && lastName is not null && walked.Add(lastName)
+                        && reader.ResolveStream(patterns.Get(lastName)) is { } cell
+                        && cell.Dict.GetInt("PatternType") == 1)
+                    {
+                        var cellRes = reader.ResolveDict(cell.Dict.Get("Resources"));
+                        byte[] cellContent;
+                        try { cellContent = reader.DecodeStream(cell); }
+                        catch { continue; }
+                        CollectDrawnImages(cellRes, cellContent, reader, list, seen, inlineSeen, depth + 1);
+                    }
+                    lastName = null;
+                }
+            }
+            catch { /* a malformed stream still yields the patterns selected before the fault */ }
         }
 
         /// <summary>True while <see cref="GetNextImage(string)"/> has a remaining image to write.</summary>

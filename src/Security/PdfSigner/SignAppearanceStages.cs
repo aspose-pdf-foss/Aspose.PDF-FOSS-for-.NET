@@ -9,24 +9,24 @@ public sealed partial class PdfSigner
     /// <summary>Patches the ByteRange, hashes the covered bytes, signs (custom signer or PKCS#7), checks the reserved size and writes the hex signature into the placeholder.</summary>
     private static void EmbedAppearanceSignature(SignAppearanceState sa)
     {
+        // The bytes of the signed file that precede what the flow holds: the original, when it was left in its file.
+        var before = sa.original?.Length ?? 0;
         sa.byteRange = new long[]
         {
             0,
             sa.contentsOffset,
             sa.contentsOffset + sa.contentsLength,
-            sa.fileBytes.Length - (sa.contentsOffset + sa.contentsLength)
+            before + sa.fileBytes.Length - (sa.contentsOffset + sa.contentsLength)
         };
 
         PatchByteRange(sa.fileBytes, sa.byteRange);
 
         sa.digest = CmsBuilder.ResolveDigest(
             sa.certificate.KeyKind, sa.options.Digest, DigestForSubFilter(sa.options.SubFilter));
-        sa.hashInput = new byte[(int)sa.byteRange[1] + (int)sa.byteRange[3]];
-        Array.Copy(sa.fileBytes, 0, sa.hashInput, 0, (int)sa.byteRange[1]);
-        Array.Copy(sa.fileBytes, (int)sa.byteRange[2], sa.hashInput, (int)sa.byteRange[1], (int)sa.byteRange[3]);
-        sa.hash = HashByteRange(sa.hashInput, sa.digest);
+        var signed = new SignedRanges(sa.original, sa.fileBytes, sa.byteRange);
+        sa.hash = signed.Hash(sa.digest);
 
-        sa.signatureBytes = CreateSignatureContents(sa.hashInput, sa.hash, sa.certificate, sa.digest, sa.options);
+        sa.signatureBytes = CreateSignatureContentsFitting(signed, sa.hash, sa.certificate, sa.digest, sa.options, sa.contentsSize);
 
         if (sa.signatureBytes.Length > sa.contentsSize)
             throw sa.options.AvoidEstimating
@@ -37,7 +37,7 @@ public sealed partial class PdfSigner
         sa.hexSignature = Compat.ToHexString(sa.signatureBytes);
         sa.hexSignature = sa.hexSignature.PadRight(sa.contentsSize * 2, '0');
         sa.hexBytes = Encoding.ASCII.GetBytes(sa.hexSignature);
-        Array.Copy(sa.hexBytes, 0, sa.fileBytes, (int)sa.contentsOffset + 1, sa.hexBytes.Length);
+        Array.Copy(sa.hexBytes, 0, sa.fileBytes, (int)(sa.contentsOffset - before) + 1, sa.hexBytes.Length);
     }
 
     /// <summary>Writes the updated catalog (AcroForm, DocMDP perms, DSS under LTV), then the cross-reference section and trailer.</summary>
@@ -65,7 +65,7 @@ public sealed partial class PdfSigner
         sa.offsets[sa.catalogObjNum] = sa.ms.Position;
         WriteIndirectObject(sa.ms, sa.catalogObjNum, sa.catalogDict);
 
-        sa.originalStartXref = XRefTable.FindStartXref(sa.pdfData);
+        sa.originalStartXref = OriginalStartXref(sa.pdfData, sa.original);
         WriteXRefAndTrailer(sa.ms, sa.offsets, sa.trailer, sa.nextObj, sa.originalStartXref);
 
         sa.fileBytes = sa.ms.ToArray();
@@ -90,7 +90,7 @@ public sealed partial class PdfSigner
     /// <summary>Copies the original bytes and writes the signature value, the widget field with its appearance, the AcroForm, the appearance stream and the banner objects, recording every offset; an encrypted document gets its objects through the append decryptor.</summary>
     private static void WriteAppearanceSignatureObjects(SignAppearanceState sa)
     {
-        sa.ms.Write(sa.pdfData);
+        if (sa.original is null) sa.ms.Write(sa.pdfData);
 
         sa.sigValDict = BuildSignatureValueDict(sa.certificate, sa.options, sa.contentsSize);
         sa.visRect = sa.appearance.Rect;
@@ -98,7 +98,7 @@ public sealed partial class PdfSigner
             sa.visRect is null ? 0 : Math.Abs(sa.visRect.URX - sa.visRect.LLX),
             sa.visRect is null ? 0 : Math.Abs(sa.visRect.URY - sa.visRect.LLY),
             sa.options, sa.certificate, sa.nextObj,
-            sa.appearance.FontFamily, sa.appearance.FontSize, sa.appearance);
+            sa.appearance.FontFamily, sa.appearance.FontSize, sa.appearance, PageTurn(sa.reader, sa.pageRef));
         if (sa.visBanner is { } visBuilt) sa.nextObj = visBuilt.NextObj;
         sa.sigFieldDict = BuildSignatureFieldWithAppearance(
             sa.fieldName, sa.sigValObjNum,

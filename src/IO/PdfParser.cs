@@ -22,6 +22,53 @@ internal sealed class PdfParser
     /// </summary>
     public bool Lenient { get; set; } = true;
 
+    /// <summary>
+    /// The file the parsed bytes are a window of. When set, a stream's data is not copied out of the
+    /// window - which may not even hold it - but left in the file, found by its offset there.
+    /// </summary>
+    internal PdfSource? Source { get; set; }
+
+    /// <summary>Where in <see cref="Source"/> the parsed window begins.</summary>
+    internal long WindowBase { get; set; }
+
+    /// <summary>True once a stream was read whose data lies beyond what the window holds.</summary>
+    private bool _streamLeftInSource;
+
+    private const int FirstWindow = 4 * 1024;
+    private const int WindowGrowth = 8;
+    private const int LargestWindow = 128 * 1024 * 1024;
+    private const int EndstreamLength = 9;
+    private const int EolLength = 2;
+    private const int StreamEolReach = 16;
+    private const int EndstreamReach = 64;
+
+    /// <summary>
+    /// The indirect object at <paramref name="offset"/> of a file read through a source: parsed from
+    /// a small window, which is widened when the object turns out to run past it.
+    /// </summary>
+    internal static IndirectObject ParseIndirectAt(PdfSource source, long offset, Func<int, long>? lengthResolver, bool lenient)
+    {
+        for (var size = FirstWindow; ; size *= WindowGrowth)
+        {
+            var window = source.ReadBytes(offset, size);
+            var last = offset + window.Length >= source.Length || size >= LargestWindow;
+            var parser = new PdfParser(window)
+            {
+                Source = source, WindowBase = offset, LengthResolver = lengthResolver, Lenient = lenient,
+            };
+            IndirectObject parsed;
+            try
+            {
+                parsed = parser.ParseIndirectObject();
+            }
+            catch (Exception) when (!last)
+            {
+                continue; // cut off by the window's end: read it again from a wider one
+            }
+            if (last || parser._streamLeftInSource || parser._lexer.Position < window.Length) return parsed;
+        }
+    }
+
     public PdfParser(byte[] data)
     {
         _data = data;
@@ -166,12 +213,91 @@ internal sealed class PdfParser
         var nextToken = _lexer.NextToken();
         if (nextToken.Kind == TokenKind.Keyword && nextToken.StringValue == "stream")
         {
+            if (Source is not null) return ReadStreamLeftInSource(dict, Source);
             var streamData = ReadStreamBody(dict);
             return new PdfStream(dict, streamData);
         }
 
         _lexer.Position = savedPos;
         return dict;
+    }
+
+    /// <summary>
+    /// The stream that follows <paramref name="dict"/> in a file read through a source: its data is
+    /// bounded exactly as <see cref="ReadStreamBody"/> bounds it, but stays in the file.
+    /// </summary>
+    private PdfStream ReadStreamLeftInSource(PdfDictionary dict, PdfSource source)
+    {
+        var start = SkipStreamEol(source, WindowBase + _lexer.Position);
+        var length = dict.GetInt("Length", -1);
+        if (length < 0 && dict.Get("Length") is PdfIndirectRef lenRef && LengthResolver is not null)
+            length = LengthResolver(lenRef.ObjectNumber);
+        var declared = length > 0 && start + length <= source.Length;
+
+        var end = declared ? EndstreamAfter(source, start + length) : -1;
+        if (end < 0)
+        {
+            var needle = "endstream"u8;
+            var first = source.IndexOf(needle, start, source.Length);
+            if (declared && !(Lenient && first >= 0))
+            {
+                // A strict read keeps the declared length; the lexer goes on after the next keyword.
+                var next = source.IndexOf(needle, start + length, source.Length);
+                end = next >= 0 ? next + EndstreamLength : start + length;
+            }
+            else if (first >= 0)
+            {
+                // The keyword bounds the data, less the end-of-line before it.
+                var before = source.ReadBytes(Math.Max(start, first - EolLength), (int)Math.Min(EolLength, first - start));
+                var dataEnd = first;
+                if (before.Length > 0 && before[^1] == '\n')
+                {
+                    dataEnd--;
+                    if (before.Length > 1 && before[^2] == '\r') dataEnd--;
+                }
+                else if (before.Length > 0 && before[^1] == '\r') dataEnd--;
+                length = dataEnd - start;
+                end = first + EndstreamLength;
+            }
+            else
+            {
+                length = source.Length - start;
+                end = source.Length;
+            }
+        }
+        if (length > PdfSource.LargestWholeFile)
+            throw new NotSupportedException("A single stream longer than 2 GB is not supported.");
+
+        _lexer.Position = Math.Min(end - WindowBase, _data.Length);
+        _streamLeftInSource = true;
+        return new PdfStream(dict, source, start, (int)length);
+    }
+
+    /// <summary>The offset past the end-of-line that follows the "stream" keyword (see <see cref="ReadStreamBody"/>).</summary>
+    private static long SkipStreamEol(PdfSource source, long pos)
+    {
+        var head = source.ReadBytes(pos, StreamEolReach);
+        var i = 0;
+        while (i < head.Length && (head[i] == ' ' || head[i] == '\t')) i++;
+        if (i < head.Length && head[i] == '\r')
+        {
+            i++;
+            if (i < head.Length && head[i] == '\n') i++;
+        }
+        else if (i < head.Length && head[i] == '\n')
+        {
+            i++;
+        }
+        return pos + i;
+    }
+
+    /// <summary>The offset just past an "endstream" that follows <paramref name="pos"/> after white space only, -1 when none does.</summary>
+    private static long EndstreamAfter(PdfSource source, long pos)
+    {
+        var tail = source.ReadBytes(pos, EndstreamReach);
+        var i = 0;
+        while (i < tail.Length && (tail[i] == '\r' || tail[i] == '\n' || tail[i] == ' ')) i++;
+        return tail.AsSpan(i).StartsWith("endstream"u8) ? pos + i + EndstreamLength : -1;
     }
 
     private byte[] ReadStreamBody(PdfDictionary dict)

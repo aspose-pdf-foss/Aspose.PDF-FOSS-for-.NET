@@ -19,8 +19,18 @@ public sealed partial class TableAbsorber
     /// <summary>Minimum cell width in points — prevents thin decorative rules from forming "cells".</summary>
     private const double MinCellW = 10;
 
+    /// <summary>An always-empty column narrower than this is a spurious gap (a double border, a decorative
+    /// edge box) and is folded into its neighbour; a wider one is a column of the drawn grid.</summary>
+    private const double SpuriousColumnMaxW = 3 * MinCellW;
+
     /// <summary>Minimum cell height in points.</summary>
     private const double MinCellH = 4;
+
+    /// <summary>How far (points) past a cell's rules a run's centre or baseline may stand and still be the cell's.</summary>
+    private const double RunSlackPt = 2;
+
+    /// <summary>How far (points) a text line's centre must stand from a rule to count as lying between two rules.</summary>
+    private const double TextClearance = 1;
 
     /// <summary>Minimum number of valid cells required to report a detected table.</summary>
     // A single bordered box counts as a 1-cell table (report frames,
@@ -63,8 +73,27 @@ public sealed partial class TableAbsorber
         // grid-capable component whose column positions its verticals align with.
         components = MergeDegenerateComponents(components);
         var tables = new List<AbsorbedTable>();
-        foreach (var (compH, compV) in components)
+        var componentBoxes = components.Select(c => ComponentBox(c.H, c.V)).ToList();
+        for (var ci = 0; ci < components.Count; ci++)
         {
+            var (compH, compV) = components[ci];
+            // A grid nested in the component's lattice is a table of its own; a smaller component standing
+            // inside this one's box is another. The outer row holding such a box is one cell round it.
+            var nestedBoxes = new List<RuleBox>();
+            foreach (var (gridH, gridV, box) in SplitNestedGrids(compH, compV))
+            {
+                nestedBoxes.Add(box);
+                var boxRuns = runs.Where(r => r.X + r.W >= box.Left && r.X <= box.Right && r.Y >= box.Bottom && r.Y <= box.Top).ToList();
+                tables.AddRange(DetectTablesInRegion(boxRuns, gridH, gridV));
+            }
+            var ownBox = componentBoxes[ci] ?? new RuleBox(0, 0, 0, 0);
+            for (var cj = 0; cj < components.Count; cj++)
+                if (cj != ci && componentBoxes[cj] is { } other
+                    && other.Left >= ownBox.Left - EdgeTol && other.Right <= ownBox.Right + EdgeTol
+                    && other.Bottom >= ownBox.Bottom - EdgeTol && other.Top <= ownBox.Top + EdgeTol
+                    && other.Right - other.Left < ownBox.Right - ownBox.Left - 2 * EdgeTol
+                    && other.Top - other.Bottom < ownBox.Top - ownBox.Bottom - 2 * EdgeTol)
+                    nestedBoxes.Add(other);
             if (TableDebug)
             {
                 Console.Error.WriteLine($"[tbl] component H={compH.Count} V={compV.Count}");
@@ -97,7 +126,7 @@ public sealed partial class TableAbsorber
                 var bMaxY = Math.Max(bandV.Max(e => e.Y2), bandH.Max(e => e.Y)) + EdgeTol;
                 var compRuns = runs.Where(r =>
                     r.X + r.W >= minX && r.X <= maxX && r.Y >= bMinY && r.Y <= bMaxY).ToList();
-                tables.AddRange(DetectTablesInRegion(compRuns, bandH, bandV));
+                tables.AddRange(DetectTablesInRegion(compRuns, bandH, bandV, nestedBoxes));
             }
         }
         if (tables.Count == 0) return [];
@@ -201,17 +230,30 @@ public sealed partial class TableAbsorber
         return result;
     }
 
-    private static List<AbsorbedTable> DetectTablesInRegion(List<TextRun> runs, List<HEdge> hEdges, List<VEdge> vEdges)
+    /// <summary>The box a component's rules span, or null for a component with no rules.</summary>
+    private static RuleBox? ComponentBox(List<HEdge> compH, List<VEdge> compV)
+    {
+        if (compH.Count == 0 && compV.Count == 0) return null;
+        var xs = compH.SelectMany(e => new[] { e.X1, e.X2 }).Concat(compV.Select(e => e.X)).ToList();
+        var ys = compV.SelectMany(e => new[] { e.Y1, e.Y2 }).Concat(compH.Select(e => e.Y)).ToList();
+        return new RuleBox(xs.Min(), ys.Min(), xs.Max(), ys.Max());
+    }
+
+    private static List<AbsorbedTable> DetectTablesInRegion(List<TextRun> runs, List<HEdge> hEdges, List<VEdge> vEdges,
+        List<RuleBox>? nestedBoxes = null)
     {
         var dr = new RegionTableDetectState();
         dr.runs = runs;
         dr.hEdges = hEdges;
         dr.vEdges = vEdges;
+        dr.nestedBoxes = nestedBoxes ?? new List<RuleBox>();
         if (!CanBoundCells(dr.hEdges, dr.vEdges))
             return [];
 
 
-        dr.rowBounds = ClusterValues(dr.hEdges.Select(e => e.Y).ToList());
+        // (a text line between two close row rules keeps them two boundaries)
+        var textCentres = dr.runs.Select(r => r.Y + r.H / 2).ToList();
+        dr.rowBounds = ClusterValues(dr.hEdges.Select(e => e.Y).ToList(), textCentres);
         dr.rowBounds.Sort();
         dr.colBounds = ClusterValues(dr.vEdges.Select(e => e.X).ToList());
         dr.colBounds.Sort();
@@ -263,7 +305,7 @@ public sealed partial class TableAbsorber
         // narrow column that HOLDS text (a score/checkmark column) is real and
         // must survive, so only content-free gaps are collapsed.
         MergeNearbyBoundaries(dr.colBounds, MinCellW * 3, dr.runs);
-        MergeNearbyBoundaries(dr.rowBounds, MinCellH * 1.5);
+        MergeNearbyBoundaries(dr.rowBounds, MinCellH * 1.5, dr.runs, rows: true);
 
         dr.realColBounds = dr.colBounds.ToList();
         dr.realRowBounds = dr.rowBounds.ToList();
@@ -444,7 +486,10 @@ public sealed partial class TableAbsorber
     }
 
     /// <summary>Cluster nearby values (within EdgeTol) and return their averages.</summary>
-    private static List<double> ClusterValues(List<double> values)
+    /// <summary>Edge positions within <see cref="EdgeTol"/> of each other are one boundary (a double border) -
+    /// unless a text line stands between them: two rules with a line of text between are the two sides of a
+    /// row, however close (a 5.5 pt row of 3 pt text), and keep their own boundaries.</summary>
+    private static List<double> ClusterValues(List<double> values, List<double>? textBetween = null)
     {
         if (values.Count == 0) return [];
         var sorted = values.ToList();
@@ -453,7 +498,9 @@ public sealed partial class TableAbsorber
         var group = new List<double> { sorted[0] };
         for (var i = 1; i < sorted.Count; i++)
         {
-            if (sorted[i] - group[^1] <= EdgeTol)
+            var last = group[^1];
+            var next = sorted[i];
+            if (next - last <= EdgeTol && !(textBetween?.Any(t => t > last + TextClearance && t < next - TextClearance) ?? false))
                 group.Add(sorted[i]);
             else
             {
@@ -512,17 +559,18 @@ public sealed partial class TableAbsorber
     /// real narrow column and is left alone.
     /// </summary>
     private static void MergeNearbyBoundaries(List<double> bounds, double threshold,
-        List<TextRun>? runs = null)
+        List<TextRun>? runs = null, bool rows = false)
     {
         for (int i = bounds.Count - 1; i > 0; i--)
         {
             if (bounds[i] - bounds[i - 1] < threshold)
             {
-                if (runs is not null && bounds[i] - bounds[i - 1] >= MinCellW
+                // (a strip holding text - a column of its own width, a row of its own height - stays)
+                if (runs is not null && bounds[i] - bounds[i - 1] >= (rows ? MinCellH : MinCellW)
                     && runs.Any(r =>
                     {
-                        var cx = r.X + r.W / 2;
-                        return cx > bounds[i - 1] && cx < bounds[i];
+                        var c = rows ? r.Y + r.H / 2 : r.X + r.W / 2;
+                        return c > bounds[i - 1] && c < bounds[i];
                     }))
                     continue;
                 var mid = (bounds[i] + bounds[i - 1]) * 0.5;
@@ -559,7 +607,7 @@ public sealed partial class TableAbsorber
 
     /// <summary>Build one or more AbsorbedTables from a connected component of valid grid cells.
     /// Splits at separator rows (rows where all cells are empty) to produce separate tables.</summary>
-    private static List<AbsorbedTable> BuildTablesFromComponent(List<(int r, int c)> component, List<double> rowBounds, List<double> colBounds, List<TextRun> runs, List<HEdge>? hEdges = null, List<VEdge>? vEdges = null)
+    private static List<AbsorbedTable> BuildTablesFromComponent(List<(int r, int c)> component, List<double> rowBounds, List<double> colBounds, List<TextRun> runs, List<HEdge>? hEdges = null, List<VEdge>? vEdges = null, List<RuleBox>? nestedBoxes = null)
     {
         var bt = new TableComponentBuildState();
         bt.component = component;
@@ -568,6 +616,7 @@ public sealed partial class TableAbsorber
         bt.runs = runs;
         bt.hEdges = hEdges;
         bt.vEdges = vEdges;
+        bt.nestedBoxes = nestedBoxes ?? new List<RuleBox>();
         bt.rowIndices = bt.component.Select(p => p.r).Distinct().OrderBy(r => r).ToList();
 
         bt.consumed = new HashSet<(int r, int c)>();
@@ -647,6 +696,17 @@ public sealed partial class TableAbsorber
                 var c = ColOf(cell);
                 if (c >= 0 && cell.TextFragments.Count > 0) alwaysEmpty[c] = false;
             }
+
+        // A column as wide as a real one is a column the grid draws, filled or not (a form's
+        // unfilled columns): only a narrow empty one is a spurious gap. Its width is the widest
+        // cell it holds.
+        var widths = new double[nCols];
+        foreach (var row in rows)
+            foreach (var cell in row.Cells)
+                if (ColOf(cell) is var col and >= 0 && cell.Rect is not null)
+                    widths[col] = Math.Max(widths[col], cell.Rect.Width);
+        for (var c = 0; c < nCols; c++)
+            if (widths[c] >= SpuriousColumnMaxW) alwaysEmpty[c] = false;
 
         // A borders-only table (no text anywhere) keeps its full grid — "empty"
         // carries no signal when every column is empty.

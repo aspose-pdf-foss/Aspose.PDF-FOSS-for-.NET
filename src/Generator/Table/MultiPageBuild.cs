@@ -224,6 +224,7 @@ public partial class Table
         // to the height the grid consumed on ITS matching page — the quanta
         // arithmetic left the continuation shorter than the picture inside it.
         PlaceNestedRowTables(mp);
+        HoldReserveLinesForNestedPages(mp);
         mp.imageDeferred = false;
         if (GeneratorCellModel && mp.plan.CellImages is not null && mp.plan.CellTables is null
             && !(mp.lineIdx == 0 && mp.take == mp.plan.LineCount))
@@ -612,6 +613,25 @@ public partial class Table
         else if (mp.plan.CssContentH > 0 && mp.lineIdx == 0 && mp.take == mp.plan.LineCount) mp.sliceContentH = CssRowContentH(mp.plan);
         else if (GeneratorCellModel && EngineStackCell(mp.plan) is { } stack) mp.sliceContentH = EngineStackH(stack, mp.lineIdx, mp.take);
         else mp.sliceContentH = (mp.take - 1) * mp.plan.LineHeight + mp.plan.TightLine;
+    }
+
+    /// <summary>A nested grid with pages still to come keeps one line of its reserve for each of
+    /// them: the host row is cut by its reserve lines while the grid breaks at its own rows, so a
+    /// grid that wastes the foot of a page can need a page more than the lines alone would give -
+    /// and a page the host has no line left for is never drawn.</summary>
+    private void HoldReserveLinesForNestedPages(MultiPageBuildState mp)
+    {
+        if (mp.plan.CellTables is null || mp.take <= 1) return;
+        foreach (var colTables in mp.plan.CellTables)
+            foreach (var ct in colTables.Value)
+            {
+                if (ct.Slices is null || ct.PlacedPages == 0) continue;
+                var pagesLeft = ct.Slices.Count - ct.PlacedPages;
+                var reserveEnd = ct.LineOffset + ct.LineCount;
+                if (pagesLeft <= 0 || mp.lineIdx >= reserveEnd) continue;
+                var most = reserveEnd - pagesLeft - mp.lineIdx;
+                if (most < mp.take) mp.take = Math.Max(1, most);
+            }
     }
 
     /// <summary>The tallest HTML-engine cell stack of the row (every line an engine line with

@@ -183,7 +183,10 @@ public sealed partial class FontEmbedder
         {
             fe.fontFileObjNum = fe.document.AllocateObjectNumber();
             var fontFileDict = new PdfDictionary();
-            fontFileDict.Set("Length1", new PdfInteger(fe.fontProgram.Length));
+            // An OpenType program with CFF outlines is no TrueType program: it is a /FontFile3 of
+            // subtype /OpenType (PDF 32000-1 9.9), which carries no /Length1.
+            if (FontProgramFlavour.IsOpenTypeCff(fe.fontProgram)) fontFileDict.Set("Subtype", new PdfName("OpenType"));
+            else fontFileDict.Set("Length1", new PdfInteger(fe.fontProgram.Length));
             fe.document.AddNewObject(fe.fontFileObjNum, new PdfStream(fontFileDict, fe.fontProgram));
             if (fe.cacheKey is not null)
                 fe.fontFileCache![fe.cacheKey] = (fe.fontFileObjNum, fe.embedName);
@@ -202,7 +205,10 @@ public sealed partial class FontEmbedder
         fe.descriptor.Set("Descent", new PdfInteger((int)(fe.parser.Descent * fe.scale)));
         fe.descriptor.Set("CapHeight", new PdfInteger((int)(fe.parser.CapHeight * fe.scale)));
         fe.descriptor.Set("StemV", new PdfInteger(85));
-        fe.descriptor.Set("FontFile2", new PdfIndirectRef(fe.fontFileObjNum, 0));
+        // (a CFF program is the /FontFile3 of a /Type1 font: written as a TrueType program, readers
+        //  that trust the subtype drew its glyphs as boxes)
+        var openTypeCff = FontProgramFlavour.IsOpenTypeCff(fe.fontProgram);
+        fe.descriptor.Set(openTypeCff ? "FontFile3" : "FontFile2", new PdfIndirectRef(fe.fontFileObjNum, 0));
 
         // Drop any prior simple-font entries that no longer apply, then write the
         // embedded-TrueType shape over the existing dictionary. The descriptor is held
@@ -212,7 +218,7 @@ public sealed partial class FontEmbedder
         fe.fontDict.Remove("FontFile");
         fe.fontDict.Remove("FontFile3");
         fe.fontDict.Set("Type", new PdfName("Font"));
-        fe.fontDict.Set("Subtype", new PdfName("TrueType"));
+        fe.fontDict.Set("Subtype", new PdfName(openTypeCff ? "Type1" : "TrueType"));
         fe.fontDict.Set("BaseFont", new PdfName(fe.embedName));
         // Preserve the source's /Widths (and the /FirstChar-/LastChar range and /Encoding)
         // when the dictionary already carries them: the page content was laid out against

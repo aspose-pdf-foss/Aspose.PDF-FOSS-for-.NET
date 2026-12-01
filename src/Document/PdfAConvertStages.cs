@@ -70,6 +70,12 @@ public sealed partial class Document : IDisposable
             Optimization.FontSubsetter.SubsetEmbeddedFonts(_reader, ResolvePendingStream,
                 newlyEmbeddedOnly: true);
 
+        // 13b. The cut above made subsets of the composite fonts this conversion embedded: part 1
+        // requires each to state the CIDs its program holds (ISO 19005-1 clause 6.3.5).
+        if (pa.fix && pa.part == "1")
+            foreach (var (_, font, _) in DocumentFonts())
+                if (font.GetName("Subtype") == "Type0") WriteSubsetCidSet(font, addMissing: true);
+
         // 14. PDF/A-1 content-stream normalisation:
         //  - every page's content is bracketed in a q…Q pair so graphics state left
         //    open by the original stream can't leak into content the conversion
@@ -159,6 +165,7 @@ public sealed partial class Document : IDisposable
         if (pa.isPdfX && pa.fix)
         {
             var xMeta = GetOrCreateMetadata();
+            if (pa.format is PdfFormat.PDF_X_1A or PdfFormat.PDF_X_3) WritePdfXIdentification(pa);
             if (pa.format == PdfFormat.PDF_X_1A)
             {
                 xMeta.Set("pdfx:GTS_PDFXVersion", "PDF/X-1a:2003");
@@ -250,11 +257,16 @@ public sealed partial class Document : IDisposable
                 });
                 if (!pa.fix) continue;
                 if (PageUsesTransparency(page))
-                    FlattenPageToCmykImage(page);
+                    FlattenPageToCmykImage(page, pa.inks ??= ProcessInksFor(pa.options));
                 else
                     page.Dict.Remove("Group");
             }
         }
+
+        // 6c''. PDF/X-1a and PDF/X-3 admit no device RGB: what the document states in RGB is
+        // restated in the inks that print it.
+        if (pa.fix && pa.format is PdfFormat.PDF_X_1A or PdfFormat.PDF_X_3)
+            RestateColoursInProcessInks(pa);
 
         // 6d. Materialise /Resources directly onto each page dict. The
         // conversion normalises resource inheritance away: a converted page always
@@ -283,6 +295,11 @@ public sealed partial class Document : IDisposable
                 catch { /* unparsable content: leave the page as-is */ }
         _notdefEncodings = null;
         _notdefCidFonts = null;
+
+        // 6d. An output intent the source carries keeps its profile, but a /N that contradicts the
+        // colour space the profile's own header names (an RGB profile declared four channels) is
+        // corrected to it: left alone, the converted file fails ISO 19005 6.2.2 (6.2.3 in part 2).
+        if (!pa.isPdfX && pa.fix) RepairOutputIntentProfileChannels(pa.options);
 
         // 7. Add OutputIntent
         if (pa.isPdfX && pa.fix)
@@ -655,7 +672,10 @@ public sealed partial class Document : IDisposable
             RepairCidToGidMaps();
             RepairCidSystemInfo(pa.options);
             if (pa.options.AutoTaggingSettings is { EnableAutoTagging: true })
+            {
                 Tagged.AutoTagger.Apply(this, pa.options.AutoTaggingSettings);
+                StateTaggingLanguage();
+            }
             RetagStructRootAsDocument();
             // ⭐ A conforming file names the colour space its content was
             // prepared for. Measured against the reference: a PDF/UA document
@@ -780,11 +800,13 @@ public sealed partial class Document : IDisposable
         // document-info dates disagree and round-tripping Metadata["xmp:CreateDate"]
         // throws KeyNotFoundException. Write them in a form that
         // round-trips through XmpValue.ToDateTime().
-        if (string.IsNullOrEmpty(pa.meta.Get("xmp:CreateDate")) && Info.CreationDate != DateTime.MinValue)
+        // A source date that is no ISO 8601 date at all ("9/23/2020 7:30:36 PM", written by a
+        // faulty producer) is replaced the same way: it mirrors nothing and fails validation.
+        if (!IsXmpDate(pa.meta.Get("xmp:CreateDate")) && Info.CreationDate != DateTime.MinValue)
             pa.meta.Set("xmp:CreateDate", FormatXmpDate(Info.CreationDate, Info.CreationTimeZone));
-        if (string.IsNullOrEmpty(pa.meta.Get("xmp:ModifyDate")) && Info.ModDate != DateTime.MinValue)
+        if (!IsXmpDate(pa.meta.Get("xmp:ModifyDate")) && Info.ModDate != DateTime.MinValue)
             pa.meta.SetStamped("xmp:ModifyDate", FormatXmpDate(Info.ModDate, Info.ModTimeZone));
-        if (string.IsNullOrEmpty(pa.meta.Get("xmp:MetadataDate")) && Info.ModDate != DateTime.MinValue)
+        if (!IsXmpDate(pa.meta.Get("xmp:MetadataDate")) && Info.ModDate != DateTime.MinValue)
             pa.meta.Set("xmp:MetadataDate", FormatXmpDate(Info.ModDate, Info.ModTimeZone));
 
         // ISO 19005 6.6.3 analog of the date sync above for the remaining

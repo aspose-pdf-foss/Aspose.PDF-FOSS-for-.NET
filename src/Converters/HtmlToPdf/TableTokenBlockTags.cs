@@ -41,7 +41,7 @@ internal static partial class HtmlToPdfConverter
                 OpenLineBreak(cfg, ps);
                 break;
             case "img":
-                HandleImgOpen(ps, table, tok, cfg.options, cfg.cellFontSize, cfg.dwFormCells, cfg.fullWidthCjkMin, cfg.widenProbe, cfg.redlineCells, cfg.cellFontShorthand, cfg.overDeclaredDraw, cfg.padSide, cfg.liftNestedTables, cfg.pad, cfg.inlineSvgs, cfg.wordMailCells, SheetImgMaxWidth(cfg));
+                HandleImgOpen(ps, table, tok, cfg.options, cfg.cellFontSize, cfg.dwFormCells, cfg.fullWidthCjkMin, cfg.widenProbe, cfg.redlineCells, cfg.cellFontShorthand, cfg.overDeclaredDraw, cfg.padSide, cfg.liftNestedTables, cfg.pad, cfg.inlineSvgs, cfg.wordMailCells, SheetImgMaxWidth(cfg), cfg.authoredCellChrome);
                 break;
             case "ol":
             case "ul":

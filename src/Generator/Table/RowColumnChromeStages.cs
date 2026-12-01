@@ -113,7 +113,10 @@ public partial class Table
                 // title line above a centred logo) rather than at the cell top: by the
                 // lines' own pitches when the picture is a box of the cell's own stack,
                 // else by whole lines of the row's pitch.
-                var above = ci.OwnSeat ? OwnStackAbove(rc, ci.LineOffset) + ci.MarginTop : rel * rc.slice.Plan.LineHeight;
+                // (a boxed cell's lines stand at their own boxes: the picture sits below those, not below
+                //  as many lines of the row's pitch - which a tall picture in the same cell sets to its height)
+                var above = ci.OwnSeat ? OwnStackAbove(rc, ci.LineOffset) + ci.MarginTop
+                    : BoxedStackAbove(rc, ci.LineOffset) ?? rel * rc.slice.Plan.LineHeight;
                 var imgTopY = rc.slice.TopY - rc.padTop - above - (ci.OwnSeat ? 0 : imgVaOffset)
                     // Generator dialect: the image sits inside the cell's top rule.
                     - (rc.generatorCell ? rc.borderInsetTop : 0);
@@ -122,6 +125,21 @@ public partial class Table
                 else if (ci.Block is not null) rc.blockSink?.Add((ci.Block, ci.Part!, box));
                 else rc.imageSink.Add((ci.Data, box));
             }
+    }
+
+    /// <summary>The height of a boxed cell's lines above a line of this slice, each at its own box (a
+    /// picture's reserve at its height); null where the cell is not boxed or a line above states no box.</summary>
+    private double? BoxedStackAbove(RowColumnState rc, int lineOffset)
+    {
+        var lines = rc.slice.Plan.CellLines is { } all && rc.col < all.Count ? all[rc.col] : null;
+        if (!UaCellBoxes || lines is null) return null;
+        double height = 0;
+        for (var i = rc.slice.LineStart; i < lineOffset && i < lines.Count; i++)
+        {
+            if (lines[i].BoxH <= 0 && lines[i].Text.Length > 0) return null;
+            height += lines[i].BoxH;
+        }
+        return height;
     }
 
     /// <summary>The height of the cell's lines this slice draws before line

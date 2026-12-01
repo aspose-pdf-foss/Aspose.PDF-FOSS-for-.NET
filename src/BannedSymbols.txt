@@ -1,0 +1,21 @@
+M:System.IO.File.Copy(System.String,System.String);copy through streams: a copy sets the copy's times, a file call the WebAssembly hosts do not answer
+M:System.IO.File.Copy(System.String,System.String,System.Boolean);copy through streams: a copy sets the copy's times, a file call the WebAssembly hosts do not answer
+M:System.IO.File.Move(System.String,System.String);no rename or link: the WebAssembly hosts do not answer them
+M:System.IO.File.Move(System.String,System.String,System.Boolean);no rename or link: the WebAssembly hosts do not answer them
+M:System.IO.File.Replace(System.String,System.String,System.String);no rename: the WebAssembly hosts do not answer it
+M:System.IO.File.Replace(System.String,System.String,System.String,System.Boolean);no rename: the WebAssembly hosts do not answer it
+M:System.IO.FileInfo.CopyTo(System.String);copy through streams: a copy sets the copy's times, a file call the WebAssembly hosts do not answer
+M:System.IO.FileInfo.CopyTo(System.String,System.Boolean);copy through streams: a copy sets the copy's times, a file call the WebAssembly hosts do not answer
+M:System.IO.FileInfo.MoveTo(System.String);no rename or link: the WebAssembly hosts do not answer them
+M:System.IO.FileInfo.MoveTo(System.String,System.Boolean);no rename or link: the WebAssembly hosts do not answer them
+M:System.IO.FileInfo.Replace(System.String,System.String);no rename: the WebAssembly hosts do not answer it
+M:System.IO.FileInfo.Replace(System.String,System.String,System.Boolean);no rename: the WebAssembly hosts do not answer it
+M:System.IO.Directory.Move(System.String,System.String);no rename: the WebAssembly hosts do not answer it
+M:System.IO.DirectoryInfo.MoveTo(System.String);no rename: the WebAssembly hosts do not answer it
+M:System.IO.File.SetCreationTime(System.String,System.DateTime);no file times: the WebAssembly hosts do not answer them
+M:System.IO.File.SetCreationTimeUtc(System.String,System.DateTime);no file times: the WebAssembly hosts do not answer them
+M:System.IO.File.SetLastAccessTime(System.String,System.DateTime);no file times: the WebAssembly hosts do not answer them
+M:System.IO.File.SetLastAccessTimeUtc(System.String,System.DateTime);no file times: the WebAssembly hosts do not answer them
+M:System.IO.File.SetLastWriteTime(System.String,System.DateTime);no file times: the WebAssembly hosts do not answer them
+M:System.IO.File.SetLastWriteTimeUtc(System.String,System.DateTime);no file times: the WebAssembly hosts do not answer them
+M:System.IO.File.CreateSymbolicLink(System.String,System.String);no links: the WebAssembly hosts do not answer them

@@ -65,26 +65,23 @@ public sealed class Arc : Shape
     {
     }
 
-    /// <summary>The point the arc starts at, as <c>{x, y}</c>.</summary>
+    /// <summary>The point the arc starts at.</summary>
     /// <remarks>Callers chain shapes off an arc — a line that continues from where the
     /// curve ended has to ask the arc where that is, rather than re-deriving it and
     /// drifting from what was drawn. Both helpers therefore use the same parametrisation
     /// as the drawing code below: x = CenterX + RadiusX·cos(θ), y = CenterY +
     /// RadiusY·sin(θ), θ in degrees measured counter-clockwise from 3 o'clock.</remarks>
-    internal float[] GetStartPosition() => PointAtAngle(StartAngle);
+    internal System.Drawing.PointF GetStartPosition() => PointAtAngle(StartAngle);
 
-    /// <summary>The point the arc ends at, as <c>{x, y}</c>. See
-    /// <see cref="GetStartPosition"/>.</summary>
-    internal float[] GetEndPosition() => PointAtAngle(Beta);
+    /// <summary>The point the arc ends at. See <see cref="GetStartPosition"/>.</summary>
+    internal System.Drawing.PointF GetEndPosition() => PointAtAngle(Beta);
 
-    private float[] PointAtAngle(double degrees)
+    private System.Drawing.PointF PointAtAngle(double degrees)
     {
         var rad = degrees * Math.PI / 180.0;
-        return new[]
-        {
+        return new System.Drawing.PointF(
             (float)(CenterX + RadiusX * Math.Cos(rad)),
-            (float)(CenterY + RadiusY * Math.Sin(rad)),
-        };
+            (float)(CenterY + RadiusY * Math.Sin(rad)));
     }
 
     /// <summary>Whether this arc lies entirely within a <paramref name="containerWidth"/>×<paramref name="containerHeight"/>

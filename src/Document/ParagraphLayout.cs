@@ -99,8 +99,9 @@ public sealed partial class Document : IDisposable
             var tocIdx = hl.tocEntries.FindIndex(e => ReferenceEquals(e.h, hl.heading));
             if (tocIdx >= 0)
             {
-                var yAfter = RenderTocEntry(hl.pl, hl.heading, hl.tocEntries[tocIdx].pageIdx, hl.flow.CurrentY);
+                var yAfter = RenderTocEntry(hl.pl, hl.heading, hl.tocEntries[tocIdx].pageIdx, hl.flow.CurrentY, authored: true);
                 hl.flow.AdvanceY(hl.flow.CurrentY - yAfter);
+                if (hl.page.TocInfo?.CopyToOutlines == true) CopyTocEntryToOutlines(hl);
             }
             return;
         }
@@ -111,8 +112,10 @@ public sealed partial class Document : IDisposable
         if (hl.heading.Margin?.Top > 0) hl.flow.AdvanceY(hl.heading.Margin.Top);
         hl.headingPage = hl.flow.CurrentPage;
         hl.headingY = hl.flow.CurrentY;
-        hl.headingPrefix = NextHeadingPrefix(hl.headingAutoCounters, hl.heading);
-        var (content, height) = hl.heading.Build(hl.headingPage, hl.marginLeft, hl.headingY, hl.pl.fontName, hl.headingPrefix);
+        // A heading the caller labelled ("(3) ") shows that label, as it does inside a box, and
+        // takes no automatic number for it.
+        hl.headingPrefix = hl.heading.UserLabel?.Text ?? NextHeadingPrefix(hl.headingAutoCounters, hl.heading);
+        var (content, height) = hl.heading.Build(hl.headingPage, hl.marginLeft, hl.headingY, hl.pl.fontName, hl.headingPrefix, hl.marginRight);
         // A heading that no longer fits above the bottom margin moves to the
         // next page whole (Heading.Build draws at the supplied Y verbatim, so
         // the cursor alone cannot spill it) — a long run of headings paginates
@@ -124,7 +127,7 @@ public sealed partial class Document : IDisposable
             hl.flow.ForceNewPage();
             hl.flow.RecordPosition(hl.heading);
             hl.headingY = hl.flow.CurrentY;
-            (content, height) = hl.heading.Build(hl.flow.CurrentPage, hl.marginLeft, hl.headingY, hl.pl.fontName, hl.headingPrefix);
+            (content, height) = hl.heading.Build(hl.flow.CurrentPage, hl.marginLeft, hl.headingY, hl.pl.fontName, hl.headingPrefix, hl.marginRight);
         }
         hl.flow.InjectContentAtCursor(content);
 

@@ -447,6 +447,7 @@ internal static partial class HtmlToPdfConverter
     /// page_N dialects keep the original calibration; the em-class dialect measures its own.</summary>
     private sealed class FixedSheetModel
     {
+        public double MarginLeftPt = FixedMarginLeftPt;
         public double ContentTopPt = FixedContentTopPt;
         public double ContentBottomPt = FixedContentBottomPt;
         public double RightPadPt = FixedRightPadPt;

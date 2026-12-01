@@ -207,7 +207,9 @@ public sealed partial class PdfToHtmlConverter
                 CurveToFinalOp(ct);
                 break;
             case "h": // closepath
-                ct.pathState.Data.Append("Z");
+                // (closing a subpath a rectangle already closed changes nothing: the path stays the one rectangle)
+                if (ct.pathState.Data.Length == 0 || ct.pathState.Data[ct.pathState.Data.Length - 1] != 'Z')
+                    ct.pathState.Data.Append("Z");
                 break;
             case "re": // rectangle
                 RectangleOp(ct);

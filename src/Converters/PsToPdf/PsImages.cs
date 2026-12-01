@@ -224,8 +224,7 @@ internal static class PsImages
             ? BuildStencil(request, raw)
             : BuildImage(request, raw);
         if (xobject is null) return;
-        var name = i.Graphics.Writer.NextImageName();
-        i.Graphics.Writer.AddResource("XObject", name, xobject);
+        var name = i.Graphics.Writer.ImageNameFor(xobject);
         i.Graphics.Writer.DrawXObject(Placement(i, request), name, i.Graphics.State);
     }
 

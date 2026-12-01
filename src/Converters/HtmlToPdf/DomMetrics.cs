@@ -150,7 +150,7 @@ internal static partial class HtmlToPdfConverter
     private static double? XHeightFor(string family)
     {
         if (string.IsNullOrEmpty(family)) return null;
-        if (_xHeightCache.TryGetValue(family, out var cached)) return cached;
+        if (Text.FontRepository.FaceCache(_xHeightCache, family).TryGetValue(family, out var cached)) return cached;
         double? m = null;
         try
         {
@@ -164,7 +164,7 @@ internal static partial class HtmlToPdfConverter
             }
         }
         catch { /* face without usable metrics */ }
-        _xHeightCache[family] = m;
+        Text.FontRepository.FaceCache(_xHeightCache, family)[family] = m;
         return m;
     }
 
@@ -203,7 +203,7 @@ internal static partial class HtmlToPdfConverter
     /// from the system resolver.</summary>
     private static (byte[]? ttf, Text.GlyphOutlineParser? parser) RunFace(string family)
     {
-        if (_runFaceCache.TryGetValue(family, out var cached)) return cached;
+        if (Text.FontRepository.FaceCache(_runFaceCache, family).TryGetValue(family, out var cached)) return cached;
         var pos = PosFace(family);
         (byte[]? ttf, Text.GlyphOutlineParser? parser) face = (pos.ttf, pos.parser);
         if (face.ttf is null && IsSymbolEncodedFace(family))
@@ -215,7 +215,7 @@ internal static partial class HtmlToPdfConverter
             }
             catch { face = (null, null); }
         }
-        _runFaceCache[family] = face;
+        Text.FontRepository.FaceCache(_runFaceCache, family)[family] = face;
         return face;
     }
 
@@ -261,7 +261,7 @@ internal static partial class HtmlToPdfConverter
     private static double? HheaLineSumFor(string family)
     {
         if (string.IsNullOrEmpty(family)) return null;
-        if (_hheaLineSumCache.TryGetValue(family, out var cached)) return cached;
+        if (Text.FontRepository.FaceCache(_hheaLineSumCache, family).TryGetValue(family, out var cached)) return cached;
         double? m = null;
         try
         {
@@ -275,7 +275,7 @@ internal static partial class HtmlToPdfConverter
             }
         }
         catch { /* face without usable metrics: stay on the win-metric model */ }
-        _hheaLineSumCache[family] = m;
+        Text.FontRepository.FaceCache(_hheaLineSumCache, family)[family] = m;
         return m;
     }
 }

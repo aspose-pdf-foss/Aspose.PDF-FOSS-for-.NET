@@ -100,6 +100,51 @@ public sealed partial class PdfToHtmlConverter
     /// Sidecar files take GUID-shaped names (<see cref="BaseName"/> + a format
     /// extension); <see cref="Objects"/> lists the
     /// PDF font object(s) this file serves, for per-page CSS splitting.</summary>
+    /// <summary>The characters a simple font can show, code -> codepoint: its /ToUnicode when it carries one, else
+    /// its encoding - the /Differences names over the named base encoding (WinAnsi for a TrueType font, Standard
+    /// for a Type 1) - through the glyph list. Null for a composite font without /ToUnicode.</summary>
+    private static Dictionary<int, int>? SimpleFontCodeToUnicode(PdfDictionary font, PdfReader reader)
+    {
+        if (SingleCharToUnicode(font, reader) is { Count: > 0 } named) return named;
+        var subtype = font.GetName("Subtype");
+        if (subtype == "Type0") return null;
+        var encoding = reader.Resolve(font.Get("Encoding"));
+        var baseName = (encoding as PdfName)?.Value ?? (encoding as PdfDictionary)?.GetName("BaseEncoding");
+        var differences = RawDifferencesNames(font, reader);
+        var map = new Dictionary<int, int>();
+        for (var code = 32; code < 256; code++)
+        {
+            var name = differences is not null && differences.TryGetValue(code, out var own) ? own
+                : baseName switch
+                {
+                    "MacRomanEncoding" => Text.PdfEncodings.MacRomanName(code),
+                    "WinAnsiEncoding" => Text.PdfEncodings.WinAnsiName(code),
+                    _ => subtype == "TrueType" ? Text.PdfEncodings.WinAnsiName(code) : Text.Type1StandardEncoding.GetName(code),
+                };
+            if (name is null || !Text.TextAbsorber.GlyphNameToUnicode.TryGetValue(name, out var unicode) || unicode.Length == 0) continue;
+            map[code] = char.ConvertToUtf32(unicode, 0);
+        }
+        return map.Count > 0 ? map : null;
+    }
+
+    /// <summary>The installed face <paramref name="ttf"/> cut to the glyphs of the characters the font's own
+    /// encoding names (the space always); null when the font names none or the face cannot be parsed.</summary>
+    private static byte[]? SubsetSystemFace(byte[] ttf, PdfDictionary font, PdfReader reader)
+    {
+        if (SimpleFontCodeToUnicode(font, reader) is not { Count: > 0 } codeToUni) return null;
+        Text.GlyphOutlineParser parser;
+        try { parser = new Text.GlyphOutlineParser(ttf); }
+        catch { return null; }
+        var uniToGid = new Dictionary<int, int>();
+        foreach (var uni in codeToUni.Values)
+            if (uni <= 0xFFFF && !uniToGid.ContainsKey(uni) && parser.CMap.TryGetValue(uni, out var g) && g > 0)
+                uniToGid[uni] = g;
+        if (parser.CMap.TryGetValue(' ', out var gSp) && gSp > 0) uniToGid.TryAdd(' ', gSp);
+        if (uniToGid.Count == 0) return null;
+        try { return Text.CffToTrueType.BuildSubset(parser, uniToGid); }
+        catch { return null; }
+    }
+
     private sealed class EmbeddedFont
     {
         public string Family = "";
@@ -167,14 +212,14 @@ public sealed partial class PdfToHtmlConverter
             if (reader is null) continue;
             var resources = PageResources(page.Dict, reader);
             CollectFontsFromResources(resources, reader, seen, seenObjs, used, result, new System.Collections.Generic.HashSet<PdfObject>(), options);
-            if (WidgetLayer(page.Dict, reader) is { } widgets)
-                CollectFontsFromResources(widgets.Resources, reader, seen, seenObjs, used, result, new System.Collections.Generic.HashSet<PdfObject>(), options);
+            if (AnnotationLayer(page.Dict, reader) is { } annots)
+                CollectFontsFromResources(annots.Resources, reader, seen, seenObjs, used, result, new System.Collections.Generic.HashSet<PdfObject>(), options);
         }
         return result;
     }
 
     /// <summary>Add every font object showing a visible glyph on page
-    /// <paramref name="pageNum"/> to <paramref name="used"/>. The widgets' appearances are drawn
+    /// <paramref name="pageNum"/> to <paramref name="used"/>. The annotations' appearances are drawn
     /// with the page, so a font that only a field's value is set in counts too.</summary>
     private void ScanUsedFontObjectsOnPage(Document doc, int pageNum,
         System.Collections.Generic.HashSet<PdfObject> used)
@@ -185,8 +230,8 @@ public sealed partial class PdfToHtmlConverter
         var resources = PageResources(page.Dict, reader);
         foreach (var stream in GetContentStreams(page.Dict, reader))
             ScanVisiblyUsedFonts(stream, resources, reader, used, new System.Collections.Generic.HashSet<PdfObject>());
-        if (WidgetLayer(page.Dict, reader) is { } widgets)
-            ScanVisiblyUsedFonts(widgets.Content, widgets.Resources, reader, used, new System.Collections.Generic.HashSet<PdfObject>());
+        if (AnnotationLayer(page.Dict, reader) is { } annots)
+            ScanVisiblyUsedFonts(annots.Content, annots.Resources, reader, used, new System.Collections.Generic.HashSet<PdfObject>());
     }
 
     /// <summary>Walk a content stream marking every font object that a text-showing
@@ -200,9 +245,15 @@ public sealed partial class PdfToHtmlConverter
         var fontDict = reader.ResolveDict(resources.Get("Font"));
         var xobjects = reader.ResolveDict(resources.Get("XObject"));
 
-        static bool Visible(PdfString s)
+        // A one-byte code is whitespace by its byte. A two-byte (Type0) code is not: its bytes are halves of a
+        // glyph number, and <0020> or <0A0D> name glyphs like any other - read byte by byte, a run of them made
+        // a visibly used face look unused and the page's spans lost their @font-face. Any non-zero code counts.
+        static bool Visible(PdfString s, bool twoByte)
         {
-            return s.Value.Any(b => b is not (0x00 or 0x09 or 0x0A or 0x0D or 0x20));
+            if (!twoByte) return s.Value.Any(b => b is not (0x00 or 0x09 or 0x0A or 0x0D or 0x20));
+            for (var i = 0; i + 1 < s.Value.Length; i += 2)
+                if (s.Value[i] != 0 || s.Value[i + 1] != 0) return true;
+            return false;
         }
 
         var lexer = new PdfLexer(streamBytes);
@@ -230,12 +281,12 @@ public sealed partial class PdfToHtmlConverter
                         case "Tj" or "'" or "\"":
                             if (currentFont is not null)
                                 foreach (var o in operands)
-                                    if (o is PdfString ps && Visible(ps)) { used.Add(currentFont); break; }
+                                    if (o is PdfString ps && Visible(ps, currentFont.GetName("Subtype") == "Type0")) { used.Add(currentFont); break; }
                             break;
                         case "TJ":
                             if (currentFont is not null && operands.Count >= 1 && operands[^1] is PdfArray arr)
                                 foreach (var item in arr)
-                                    if (item is PdfString ts && Visible(ts)) { used.Add(currentFont); break; }
+                                    if (item is PdfString ts && Visible(ts, currentFont.GetName("Subtype") == "Type0")) { used.Add(currentFont); break; }
                             break;
                         case "Do":
                             if (operands.Count >= 1 && operands[0] is PdfName xn && xobjects is not null
@@ -371,6 +422,10 @@ public sealed partial class PdfToHtmlConverter
                         catch { /* no CJK substitute can be built - the font is not exported */ }
                     }
                     if (ttf is null) continue;
+                    // SaveFullFont off ships the installed face cut to the font's own characters (probed: the
+                    // 557 KB Arial program becomes a 15 KB subset); on, the whole program.
+                    if (substituteFamily is null && options?.SaveFullFont != true)
+                        ttf = SubsetSystemFace(ttf, font, reader) ?? ttf;
                 }
                 // A browser's sanitiser is stricter than a PDF viewer: the program ships with the
                 // tables it demands.
@@ -595,12 +650,7 @@ public sealed partial class PdfToHtmlConverter
     {
         try
         {
-            var descriptor = reader.ResolveDict(font.Get("FontDescriptor"));
-            if (descriptor is null && reader.Resolve(font.Get("DescendantFonts")) is PdfArray da && da.Count > 0)
-            {
-                var descFont = reader.ResolveDict(da[0]);
-                descriptor = descFont is not null ? reader.ResolveDict(descFont.Get("FontDescriptor")) : null;
-            }
+            var descriptor = FontDescriptorOf(font, reader);
             if (descriptor is null) return 0;
             var ascent = DescriptorNumber(reader.Resolve(descriptor.Get("Ascent")));
             var descent = DescriptorNumber(reader.Resolve(descriptor.Get("Descent")));
@@ -608,6 +658,32 @@ public sealed partial class PdfToHtmlConverter
             return lh > 0 ? lh : 0;
         }
         catch { return 0; }
+    }
+
+    /// <summary>/Ascent / 1000 from the font's descriptor — how far above the baseline the
+    /// line box of a program without an sfnt opens. 0 when unreadable.</summary>
+    private static double DescriptorAscentFactor(PdfDictionary font, PdfReader reader)
+    {
+        try
+        {
+            var descriptor = FontDescriptorOf(font, reader);
+            if (descriptor is null) return 0;
+            var ascent = DescriptorNumber(reader.Resolve(descriptor.Get("Ascent"))) / 1000.0;
+            return ascent > 0 ? ascent : 0;
+        }
+        catch { return 0; }
+    }
+
+    /// <summary>The font's descriptor, a composite font's from its descendant.</summary>
+    private static PdfDictionary? FontDescriptorOf(PdfDictionary font, PdfReader reader)
+    {
+        var descriptor = reader.ResolveDict(font.Get("FontDescriptor"));
+        if (descriptor is null && reader.Resolve(font.Get("DescendantFonts")) is PdfArray da && da.Count > 0)
+        {
+            var descFont = reader.ResolveDict(da[0]);
+            descriptor = descFont is not null ? reader.ResolveDict(descFont.Get("FontDescriptor")) : null;
+        }
+        return descriptor;
     }
 
     private static double DescriptorNumber(object? value) => value switch

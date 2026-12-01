@@ -386,7 +386,11 @@ public sealed class ShowText : TextShowOperator
         if (_glyphIds is not null)
             return $"<{Compat.ToHexString(_glyphIds)}> Tj";
 
-        var escaped = (_codes ?? _text).Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)");
+        // CR and LF are escaped too: a raw end-of-line inside a literal string reads back as a
+        // single LF (PDF 7.3.4.2), so a two-byte code holding 0x0D (a CID such as 0x000D) would
+        // come back as a different code.
+        var escaped = (_codes ?? _text).Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)")
+            .Replace("\r", "\\r").Replace("\n", "\\n");
         return $"({escaped}) Tj";
     }
     public override string ToString() => ToPdf();

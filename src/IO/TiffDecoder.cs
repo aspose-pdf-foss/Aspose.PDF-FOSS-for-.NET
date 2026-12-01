@@ -123,7 +123,7 @@ internal static partial class TiffDecoder
     /// the caller skips the frame.</summary>
     private static byte[] DecodeSegment(byte[] d, long stripOffset, long stripCount,
         long compression, int widthPx, int rowCount, int expected, long t4Options,
-        long predictor, int sppChunky, int bps, long fillOrder, bool strictGroup4 = false)
+        long predictor, int sppChunky, int bps, long fillOrder)
     {
         if (stripOffset < 0 || stripOffset > d.Length)
             throw new InvalidOperationException("strip offset out of bounds");
@@ -154,7 +154,7 @@ internal static partial class TiffDecoder
                     k: (t4Options & 1) != 0 ? 4 : 0, encodedByteAlign: (t4Options & 4) != 0);
                 break;
             case 4: // G4
-                outBytes = CcittDecode(src, widthPx, rowCount, k: -1, encodedByteAlign: false, columnShift: !strictGroup4);
+                outBytes = CcittDecode(src, widthPx, rowCount, k: -1, encodedByteAlign: false);
                 break;
             case 5:
                 outBytes = LzwDecodeFilter.Decode(src, earlyChange: 1, (int)predictor, widthPx, sppChunky, bps);
@@ -197,7 +197,7 @@ internal static partial class TiffDecoder
         return outBytes;
     }
 
-    private static byte[] CcittDecode(byte[] src, int widthPx, int rowCount, int k, bool encodedByteAlign, bool columnShift = true)
+    private static byte[] CcittDecode(byte[] src, int widthPx, int rowCount, int k, bool encodedByteAlign)
     {
         var parms = new PdfDictionary();
         parms.Set("K", new PdfInteger(k));
@@ -208,7 +208,7 @@ internal static partial class TiffDecoder
         // PhotometricInterpretation 0 (WhiteIsZero), so bit 1 = black = max sample,
         // which the photometric-0 mapping then inverts to black.
         parms.Set("BlackIs1", PdfBoolean.True);
-        return CcittFaxDecodeFilter.Decode(src, parms, columnShift);
+        return CcittFaxDecodeFilter.Decode(src, parms);
     }
 
     private static byte[] PackBitsDecode(byte[] src, int expected)

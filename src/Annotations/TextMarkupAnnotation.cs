@@ -25,16 +25,53 @@ public partial class TextMarkupAnnotation : MarkupAnnotation
             return string.Empty;
         var quads = QuadsInExtractionSpace(page, quadPoints);
         var fragments = AbsorbFragments(page);
-        var parts = new System.Collections.Generic.List<string>();
+        var pieces = new System.Collections.Generic.List<(double midY, double minX, double maxX, string text)>();
         for (var i = 0; i + 3 < quads.Length; i += 4)
         {
             var (minX, minY, maxX, maxY) = QuadBounds(quads, i);
             var sb = new System.Text.StringBuilder();
             foreach (var f in fragments)
                 CollectChars(f, minX, minY, maxX, maxY, sb);
-            parts.Add(sb.ToString());
+            pieces.Add(((minY + maxY) / 2.0, minX, maxX, sb.ToString()));
+        }
+
+        // Reading order, whatever order the quads are stored in: column by column, the
+        // lines of a column top down, and the quads that share a line joined left to right.
+        var parts = new System.Collections.Generic.List<string>();
+        foreach (var column in MarkedColumns(pieces, MarkedLineTolerance))
+        {
+            column.Sort((a, b) => b.midY.CompareTo(a.midY));
+            for (var start = 0; start < column.Count;)
+            {
+                var end = start + 1;
+                while (end < column.Count && System.Math.Abs(column[start].midY - column[end].midY) <= MarkedLineTolerance) end++;
+                parts.Add(JoinMarkedLine(column.GetRange(start, end - start)));
+                start = end;
+            }
         }
         return string.Join(System.Environment.NewLine, parts);
+    }
+
+    /// <summary>How far apart, in points, the vertical centres of two quads of one line may lie.</summary>
+    private const double MarkedLineTolerance = 6.0;
+
+    /// <summary>The gap between two quads of a line, in points, from which they are separate words.</summary>
+    private const double MarkedWordGap = 1.5;
+
+    /// <summary>The text of the quads of one line, left to right, a space between two that
+    /// stand apart and none between two that touch (a hyphen, a superscript).</summary>
+    private static string JoinMarkedLine(System.Collections.Generic.List<(double midY, double minX, double maxX, string text)> line)
+    {
+        line.Sort((a, b) => a.minX.CompareTo(b.minX));
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < line.Count; i++)
+        {
+            if (i > 0 && line[i].minX - line[i - 1].maxX > MarkedWordGap && sb.Length > 0
+                && !char.IsWhiteSpace(sb[sb.Length - 1]) && line[i].text.Length > 0 && !char.IsWhiteSpace(line[i].text[0]))
+                sb.Append(' ');
+            sb.Append(line[i].text);
+        }
+        return sb.ToString();
     }
 
     /// <summary>The page text fragments covered by this annotation's QuadPoints —
@@ -70,13 +107,29 @@ public partial class TextMarkupAnnotation : MarkupAnnotation
         }
         if (mt.pieces.Count == 0) return mt.result;
 
-        // Reading order: group pieces into lines by vertical centre (top first), then
-        // order each line left-to-right — /QuadPoints order need not be the visual order.
+        // A highlight that runs from the foot of one column into the head of the next is
+        // read column by column, left to right; within a column the lines read top down.
+        mt.lineTol = MarkedLineTolerance;
+        var all = mt.pieces;
+        foreach (var column in MarkedColumns(all, mt.lineTol))
+        {
+            mt.pieces = column;
+            EmitMarkedColumn(mt);
+        }
+        mt.pieces = all;
+        return mt.result;
+    }
+
+    /// <summary>Emit one column's pieces in reading order: grouped into lines by vertical
+    /// centre (top first), each line left to right - /QuadPoints order need not be the visual order.</summary>
+    private static void EmitMarkedColumn(MarkedTextState mt)
+    {
         mt.pieces.Sort((a, b) => b.midY.CompareTo(a.midY));
         mt.lines = new System.Collections.Generic.List<System.Collections.Generic.List<(double midY, double minX, double maxX, string text)>>();
-        mt.lineTol = 6.0;
+        mt.rightMargin = double.MinValue;
         foreach (var p in mt.pieces)
         {
+            if (p.maxX > mt.rightMargin) mt.rightMargin = p.maxX;
             if (mt.lines.Count > 0 && System.Math.Abs(mt.lines[^1][0].midY - p.midY) <= mt.lineTol)
                 mt.lines[^1].Add(p);
             else
@@ -87,7 +140,35 @@ public partial class TextMarkupAnnotation : MarkupAnnotation
         {
             EmitMarkedLine(mt, li);
         }
-        return mt.result;
+    }
+
+    /// <summary>The pieces split into text columns, left to right: sets of pieces whose
+    /// horizontal spans do not meet. Two lines of one column never part this way unless
+    /// the highlight is exactly the tail of one line and the head of the next, so the
+    /// split is taken only when some set holds more than one line; otherwise all the
+    /// pieces are one column.</summary>
+    private static System.Collections.Generic.List<System.Collections.Generic.List<(double midY, double minX, double maxX, string text)>> MarkedColumns(
+        System.Collections.Generic.List<(double midY, double minX, double maxX, string text)> pieces, double lineTol)
+    {
+        var byLeft = new System.Collections.Generic.List<(double midY, double minX, double maxX, string text)>(pieces);
+        byLeft.Sort((a, b) => a.minX.CompareTo(b.minX));
+        var columns = new System.Collections.Generic.List<System.Collections.Generic.List<(double midY, double minX, double maxX, string text)>>();
+        var right = double.MinValue;
+        var severalLines = false;
+        foreach (var p in byLeft)
+        {
+            if (columns.Count == 0 || p.minX > right)
+            {
+                columns.Add(new System.Collections.Generic.List<(double, double, double, string)>());
+                right = p.maxX;
+            }
+            var column = columns[^1];
+            if (column.Count > 0 && System.Math.Abs(column[0].midY - p.midY) > lineTol) severalLines = true;
+            column.Add(p);
+            if (p.maxX > right) right = p.maxX;
+        }
+        if (columns.Count > 1 && severalLines) return columns;
+        return new System.Collections.Generic.List<System.Collections.Generic.List<(double midY, double minX, double maxX, string text)>> { pieces };
     }
 
     private static System.Collections.Generic.List<Aspose.Pdf.Text.TextFragment> AbsorbFragments(Page page)

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace Aspose.Pdf.Converters;
@@ -47,9 +47,13 @@ internal static partial class HtmlToPdfConverter
             var cst = FbStyleOf(fb, node, st);
             var p = FbPropsOf(fb, node, cw, box.P.HeightAuto ? 0 : box.P.HeightPt, cst.Px);
             if (p.Display == "none" || p.OutOfFlow) continue;
+            if (FbPushButton(fb, node, cst, p) is { } label) node = label;
             var item = new FbRowItem { Node = node, St = cst, P = p, WidthDeclared = !p.WidthAuto };
             FbReadFlexFactors(fb, node, item, cw, cst.Px);
-            if (!item.WidthDeclared) item.ContentW = FbMaxContent(fb, node, cst, p);
+            if (!item.WidthDeclared) item.ContentW = fb.minContentTrial ? FbMinContent(fb, node, cst, p) : FbMaxContent(fb, node, cst, p);
+            // (an item a flex basis sizes, of no width, goes no narrower than its content's narrowest form - its
+            //  automatic minimum: a label of unbroken text keeps its text's width beside a basis of 210px)
+            else if (p.WidthAuto && !p.Bfc && !fb.minContentTrial) item.ContentW = Math.Max(item.ContentW, FbMinContent(fb, node, cst, p));
             items.Add(item);
         }
         return items;
@@ -143,7 +147,7 @@ internal static partial class HtmlToPdfConverter
                 end++;
             }
             var line = items.GetRange(pos, end - pos);
-            var free = trial ? 0 : FbSettleFlexLine(line, cw - used);
+            var free = trial || fb.minContentTrial ? 0 : FbSettleFlexLine(fb, line, cw - used);
             var (lead, between) = FbJustify(justify, free, line.Count);
             cursor += FbPlaceRow(fb, box, line, cx + lead, cursor, gap + between, align);
             if (end < items.Count) cursor += FbGapPt(fb, el, column: false, st.Px);
@@ -154,7 +158,7 @@ internal static partial class HtmlToPdfConverter
     /// <summary>Settle a line's item widths against its free width: a positive remainder goes to the
     /// items by their grow factors, a negative one comes off them by their shrink factors weighted
     /// with their base sizes; returns the width still free.</summary>
-    private static double FbSettleFlexLine(List<FbRowItem> line, double free)
+    private static double FbSettleFlexLine(FbState fb, List<FbRowItem> line, double free)
     {
         if (free > FbEpsilon)
         {
@@ -164,14 +168,50 @@ internal static partial class HtmlToPdfConverter
             foreach (var it in line) it.ContentW += free * it.Grow / Math.Max(grow, 1);
             return grow >= 1 ? 0 : free * (1 - grow);
         }
-        if (free < -FbEpsilon)
+        var frozen = new HashSet<FbRowItem>();
+        while (free < -FbEpsilon)
         {
             var weight = 0.0;
-            foreach (var it in line) weight += it.Shrink * it.ContentW;
+            foreach (var it in line) if (!frozen.Contains(it)) weight += it.Shrink * it.ContentW;
             if (weight <= 0) return 0;
-            foreach (var it in line) it.ContentW = Math.Max(0, it.ContentW + free * it.Shrink * it.ContentW / weight);
+            // An item gives way no further than its content's narrowest form (or its own base size, when
+            // that is narrower): the one that would is held there and the others share what it kept.
+            FbRowItem? held = null;
+            foreach (var it in line)
+            {
+                if (frozen.Contains(it) || it.Shrink <= 0 || it.ContentW <= 0) continue;
+                var floor = Math.Min(it.ContentW, FbMinContent(fb, it.Node, it.St, it.P));
+                if (it.ContentW + free * it.Shrink * it.ContentW / weight >= floor - FbEpsilon) continue;
+                free += it.ContentW - floor;
+                it.ContentW = floor;
+                held = it;
+                break;
+            }
+            if (held is not null) { frozen.Add(held); continue; }
+            foreach (var it in line) if (!frozen.Contains(it)) it.ContentW = Math.Max(0, it.ContentW + free * it.Shrink * it.ContentW / weight);
+            return 0;
         }
         return 0;
+    }
+
+    /// <summary>The narrowest a box's content goes: its longest unbreakable run, its sized children at
+    /// their sizes, a flex line of its own at its items' base sizes (a picture or a table: no floor).</summary>
+    private static double FbMinContent(FbState fb, HtmlNode node, FbStyle st, FbBoxProps p)
+    {
+        if (node.Tag is "img" or "table") return 0;
+        var outer = fb.minContentTrial;
+        fb.minContentTrial = true;
+        try
+        {
+            var trial = new FbBox { Node = node, St = st, P = p, IsBfc = true, X = 0, Y = 0, W = FbEpsilon + p.ChromeH };
+            var inner = new FbBfc();
+            var cursor = trial.ContentY;
+            FbLayoutChildren(fb, trial, node, st, trial.ContentX, FbEpsilon, ref cursor, inner);
+            var widest = FbIntrinsicWidth(trial);
+            foreach (var f in inner.Floats) widest = Math.Max(widest, f.x1 - f.x0);
+            return widest;
+        }
+        finally { fb.minContentTrial = outer; }
     }
 
     /// <summary>The offset before the first item and the extra space between items for a justification.</summary>
@@ -222,6 +262,10 @@ internal static partial class HtmlToPdfConverter
             else if (align == "center") FbShift(box, 0, slack / 2);
             else if (align is "flex-end" or "end") FbShift(box, 0, slack);
         }
+        // (a flex item is a block box: `position: relative` moves it whole once its row is seated)
+        if (parent.P.Display is "flex" or "inline-flex")
+            foreach (var box in boxes)
+                if (box.Node is { } node) FbApplyRelativeOffset(fb, box, node, parent.W - parent.P.ChromeH, 0, flexItem: true);
         return height;
     }
 
@@ -276,24 +320,39 @@ internal static partial class HtmlToPdfConverter
         return c.Tag == "img" && FbAddLoadedPicture(fb, parent, c, cst, p, cx, cw, ref cursor, bfc, flow);
     }
 
-    /// <summary>An absolutely positioned box: out of the flow, at its left / right / top offsets
-    /// from the padding box of the nearest positioned ancestor (the sheet's content box without
-    /// one), else where it would have stood; a widthless one shrinks to its content.</summary>
+    /// <summary>An absolutely positioned box: out of the flow, at its left / right / top / bottom
+    /// offsets from the padding box of the nearest positioned ancestor (the sheet's content box without
+    /// one), else where it would have stood; a widthless one shrinks to its content. A bottom offset
+    /// seats the laid-out box's bottom edge; no sheet bottom pushes its content; its transform is read
+    /// last, about its own box (FloatBoxTransform.cs).</summary>
     private static void FbPlaceOutOfFlow(FbState fb, FbBox parent, HtmlNode el, FbStyle st, FbBoxProps p, double cx, double cw, double staticTop)
     {
         double cbX = fb.marginLeft, cbY = fb.marginTop, cbW = fb.sheetW - fb.marginLeft - fb.marginRight;
+        double? cbH = fb.pageH - fb.marginTop - fb.marginBottom;
         if (fb.positioned.Count > 0)
         {
             var cb = fb.positioned.Peek();
             cbX = cb.X + cb.P.Border.L; cbY = cb.Y + cb.P.Border.T; cbW = cb.W - cb.P.Border.H;
+            cbH = FbPaddingBoxHeight(cb);
         }
         var left = FbOffsetPt(fb, el, "left", cbW, st.Px);
         var right = FbOffsetPt(fb, el, "right", cbW, st.Px);
-        var top = FbOffsetPt(fb, el, "top", 0, st.Px);
+        var top = FbOffsetPt(fb, el, "top", cbH ?? 0, st.Px);
+        var bottom = cbH is null ? null : FbOffsetPt(fb, el, "bottom", cbH.Value, st.Px);
+        // (a box sized or seated by a height its containing block does not know yet is placed again once it does)
+        if (cbH is null && fb.positioned.Count > 0 && FbNeedsContainingHeight(fb, el, top))
+            (fb.positioned.Peek().Pending ??= new()).Add(new FbPendingPlacement(parent, el, st, cx, cw, staticTop));
+        if (p.HeightAuto && cbH is { } pctBase && FbDecl(fb, el, "height") is { } hd && hd.Trim().EndsWith('%')
+            && FbSizePt(hd, pctBase, st.Px) is { } pctH)
+        {
+            p.HeightAuto = false;
+            p.HeightPt = pctH;
+        }
         double contentW;
         if (!p.WidthAuto) contentW = p.WidthPt;
         else if (left is not null && right is not null) contentW = Math.Max(0, cbW - left.Value - right.Value - p.Margin.H - p.ChromeH);
         else contentW = Math.Min(FbMaxContent(fb, el, st, p), Math.Max(0, cbW - p.Margin.H - p.ChromeH));
+        contentW = Math.Max(contentW, p.MinWidthPt);
         var box = new FbBox { Node = el, St = st, P = p, IsBfc = true, IsFloat = true };
         box.W = contentW + p.ChromeH;
         if (left is not null) box.X = cbX + left.Value + p.Margin.L;
@@ -301,10 +360,30 @@ internal static partial class HtmlToPdfConverter
         else box.X = cx + p.Margin.L;
         box.Y = (top is not null ? cbY + top.Value : staticTop) + p.Margin.T;
         fb.positioned.Push(box);
-        if (el.Tag == "img" && FbLoadPicture(fb, el, p, st.Px) is { } bytes) { box.Picture = bytes; box.W = p.WidthPt + p.ChromeH; box.H = p.HeightPt + p.ChromeV; }
-        else FbLayoutBoxContent(fb, box, el, st, contentW);
-        fb.positioned.Pop();
+        fb.unpagedDepth++;
+        try
+        {
+            if (el.Tag == "img" && FbLoadPicture(fb, el, p, st.Px) is { } bytes) { box.Picture = bytes; box.W = p.WidthPt + p.ChromeH; box.H = p.HeightPt + p.ChromeV; }
+            else FbLayoutBoxContent(fb, box, el, st, contentW);
+            FbSettlePendingPlacements(fb, box);
+        }
+        finally
+        {
+            fb.unpagedDepth--;
+            fb.positioned.Pop();
+        }
+        if (top is null && bottom is not null)
+            FbShift(box, 0, cbY + cbH!.Value - bottom.Value - p.Margin.B - box.H - box.Y);
+        FbReadTransform(fb, box, el);
         parent.Kids.Add(box);
+    }
+
+    /// <summary>The height of a containing block's padding box: its declared height and padding, else
+    /// the height its layout gave it so far; null while neither is known.</summary>
+    private static double? FbPaddingBoxHeight(FbBox cb)
+    {
+        if (!cb.P.HeightAuto) return cb.P.HeightPt + cb.P.Pad.V;
+        return cb.H > 0 ? cb.H - cb.P.Border.V : null;
     }
 
     /// <summary>Is the element's previous sibling box (blank text aside) a table-cell box too?</summary>
@@ -334,15 +413,18 @@ internal static partial class HtmlToPdfConverter
     private static byte[]? FbLoadPicture(FbState fb, HtmlNode el, FbBoxProps p, double emPx)
     {
         if (el.Attrs is null || !el.Attrs.TryGetValue("src", out var src)) return null;
-        if (!fb.pictureBytes.TryGetValue(src, out var bytes))
-        {
-            try { bytes = FbInlineDrawing(fb, src) ?? LoadConverterImage(src, fb.options); }
-            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { bytes = null; }
-            fb.pictureBytes[src] = bytes;
-        }
-        if (bytes is null || TryReadImagePixelSize(bytes) is not (var pw, var ph) || pw <= 0 || ph <= 0) return null;
-        // (a drawing's own stated size stands over the bare numerals its placeholder carries)
+        // (a drawing's own stated size stands over the bare numerals its placeholder carries; a blank one is
+        //  not rastered - its stated size is its box, and it stamps nothing)
         var drawn = FbInlineDrawingSizePx(fb, src, emPx);
+        double pw, ph;
+        byte[]? bytes;
+        if (drawn is { wPx: > 0, hPx: > 0 } blankSize && FbBlankDrawing(fb, el)) (bytes, pw, ph) = (Array.Empty<byte>(), blankSize.wPx, blankSize.hPx);
+        else
+        {
+            bytes = FbPictureBytes(fb, src);
+            if (bytes is null || TryReadImagePixelSize(bytes) is not (var rw, var rh) || rw <= 0 || rh <= 0) return null;
+            (pw, ph) = (rw, rh);
+        }
         var (attrW, attrH) = drawn ?? FbPictureSizePx(fb, el);
         double w = !p.WidthAuto && drawn is null ? p.WidthPt : attrW * FbPxPt, h = !p.HeightAuto && drawn is null ? p.HeightPt : attrH * FbPxPt;
         if (w <= 0 && h <= 0) { w = pw * FbPxPt; h = ph * FbPxPt; }
@@ -360,6 +442,18 @@ internal static partial class HtmlToPdfConverter
         if (!src.StartsWith(FbInlineSvgScheme, StringComparison.Ordinal) || fb.inlineSvgs is not { } svgs) return null;
         return int.TryParse(src[FbInlineSvgScheme.Length..], out var index) && index >= 0 && index < svgs.Count
             ? ImageRasterizer.RasterizeSvg(svgs[index]) : null;
+    }
+
+    /// <summary>Is the picture an inline drawing with nothing in it - a canvas no script of the page draws on, a bare
+    /// root - which keeps its box and stamps no picture (a browser shows an empty canvas as nothing)?</summary>
+    private static bool FbBlankDrawing(FbState fb, HtmlNode? el)
+    {
+        if (el?.Attrs is null || !el.Attrs.TryGetValue("src", out var src) || !src.StartsWith(FbInlineSvgScheme, StringComparison.Ordinal)
+            || fb.inlineSvgs is not { } svgs || !int.TryParse(src[FbInlineSvgScheme.Length..], out var index) || index < 0 || index >= svgs.Count) return false;
+        var text = System.Text.Encoding.UTF8.GetString(svgs[index]).Trim();
+        var open = text.IndexOf('>');
+        return open > 0 && text.EndsWith("</svg>", StringComparison.OrdinalIgnoreCase)
+            && text.Substring(open + 1, text.Length - open - 1 - "</svg>".Length).Trim().Length == 0;
     }
 
     private static readonly System.Text.RegularExpressions.Regex FbSvgRootSizeRx = new(@"^<svg\b[^>]*?\swidth\s*=\s*[""'](?<w>[\d.]+)(?<wu>em|px)?[""'][^>]*?\sheight\s*=\s*[""'](?<h>[\d.]+)(?<hu>em|px)?[""']",
@@ -406,31 +500,22 @@ internal static partial class HtmlToPdfConverter
         return true;
     }
 
-    /// <summary>Stamp a loaded picture over its content box, on the sheet its top falls on.</summary>
-    private static void FbStampPicture(FbState fb, FbBox box)
+    /// <summary>A picture paints over what the boxes before it painted and under what the boxes after
+    /// it paint: the ops its sheet holds so far go down first, then the stamp (a page export's line
+    /// boxes stand over its full-page background picture, not under it).</summary>
+    private static void FbStampInPaintOrder(FbState fb, FbBox box)
     {
         var (page, py) = FbPageOf(fb, box.ContentY);
-        if (page >= fb.pageObjs.Count || box.P.WidthPt <= 0 || box.P.HeightPt <= 0) return;
-        try
-        {
-            var stamp = ImageStamp.FromEncodedBytes(box.Picture!);
-            stamp.XIndent = box.ContentX;
-            stamp.YIndent = fb.pageH - py - box.P.HeightPt;
-            stamp.DisplayWidth = box.P.WidthPt;
-            stamp.DisplayHeight = box.P.HeightPt;
-            stamp.ApplyTo(fb.pageObjs[page]);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NotSupportedException or FormatException or System.IO.IOException)
-        {
-            // an undecodable picture leaves its box empty
-        }
+        if (page >= fb.pageObjs.Count || box.P.WidthPt <= 0 || box.P.HeightPt <= 0 || FbBlankDrawing(fb, box.Node)) return;
+        FbFlushPageOps(fb, page);
+        FbStampAt(fb, box.Picture!, page, box.ContentX, fb.pageH - py - box.P.HeightPt, box.P.WidthPt, box.P.HeightPt);
     }
 
-    /// <summary>What a box of the column claim paints beside its lines: a loaded picture is queued
-    /// for its stamp, a list item draws its marker.</summary>
+    /// <summary>What a box of the column claim paints beside its lines: a loaded picture is stamped
+    /// in its place in the paint order, a list item draws its marker.</summary>
     private static void FbPaintColumnExtras(FbState fb, FbBox box)
     {
-        if (box.Picture is not null) fb.pictures.Add(box);
+        if (box.Picture is not null) FbStampInPaintOrder(fb, box);
         if (box.Node is { Tag: "li" }) FbPaintMarker(fb, box);
     }
 

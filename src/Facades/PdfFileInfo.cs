@@ -102,16 +102,20 @@ public sealed class PdfFileInfo : IDisposable
     /// <summary>
     /// Create a PdfFileInfo instance from PDF bytes.
     /// </summary>
-    public PdfFileInfo(byte[] input)
+    public PdfFileInfo(byte[] input) => Bind(input, () => Document.Open(input));
+
+    /// <summary>Opens the document and reads what the facade reports about its passwords.
+    /// <paramref name="head"/> holds at least the file's first bytes.</summary>
+    private void Bind(byte[] head, Func<Document> open)
     {
-        _headerLooksLikePdf = DetectPdfHeader(input);
+        _headerLooksLikePdf = DetectPdfHeader(head);
         try
         {
-            _doc = Document.Open(input);
+            _doc = open();
             _hasOpenPassword = _doc.IsEncrypted && (!_doc.IsDecrypted || _doc.IsOwnerAuthentication);
             _hasEditPassword = DetectEditPassword();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException)
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException or InvalidPdfFileFormatException)
         {
             _doc = null;
             _openRefusedForPassword = ex is InvalidPasswordException;
@@ -134,7 +138,7 @@ public sealed class PdfFileInfo : IDisposable
             _doc = Document.Open(input, password);
             _hasEditPassword = DetectEditPassword();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException)
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException or InvalidPdfFileFormatException)
         {
             _doc = null;
             _openRefusedForPassword = ex is InvalidPasswordException;
@@ -145,9 +149,35 @@ public sealed class PdfFileInfo : IDisposable
     /// <summary>
     /// Create a PdfFileInfo instance from a file path.
     /// </summary>
-    public PdfFileInfo(string inputFile) : this(File.ReadAllBytes(inputFile))
+    /// <remarks>
+    /// A file of 64 MB or more is not loaded into memory: it is read where it lies, stays open
+    /// until <see cref="Close"/>, and <see cref="SaveNewInfo(string)"/> copies its unchanged
+    /// content from the file to the output.
+    /// </remarks>
+    public PdfFileInfo(string inputFile)
     {
         _inputFilePath = inputFile;
+        var info = new FileInfo(inputFile);
+        if (info.Exists && IO.PdfSource.IsLarge(info.Length))
+        {
+            var head = new byte[HeaderReach];
+            using (var file = File.OpenRead(inputFile))
+                _ = file.Read(head, 0, head.Length);
+            // The facade's document names no file: nothing here saves back onto the input.
+            Bind(head, () => { var doc = Document.Open(inputFile); doc.FileName = null; return doc; });
+            return;
+        }
+        var input = File.ReadAllBytes(inputFile);
+        Bind(input, () => Document.Open(input));
+    }
+
+    private const int HeaderReach = 8;
+
+    /// <summary>Writes the document to <paramref name="outputFile"/> as <see cref="Document.ToArray"/> gives it.</summary>
+    private void WriteDocument(string outputFile)
+    {
+        if (_doc!.ReadsFileInPlace) _doc.WriteWholeTo(outputFile);
+        else File.WriteAllBytes(outputFile, _doc.ToArray());
     }
 
     /// <summary>
@@ -174,7 +204,7 @@ public sealed class PdfFileInfo : IDisposable
             _hasOpenPassword = _doc.IsEncrypted && (!_doc.IsDecrypted || _doc.IsOwnerAuthentication);
             _hasEditPassword = DetectEditPassword();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException)
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException or InvalidPdfFileFormatException)
         {
             _doc = null;
             _openRefusedForPassword = ex is InvalidPasswordException;
@@ -197,7 +227,7 @@ public sealed class PdfFileInfo : IDisposable
             _doc = Document.Open(bytes, password);
             _hasEditPassword = DetectEditPassword();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException)
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException or InvalidPdfFileFormatException)
         {
             _doc = null;
             _openRefusedForPassword = ex is InvalidPasswordException;
@@ -243,7 +273,7 @@ public sealed class PdfFileInfo : IDisposable
                 || !customSecurityHandler.IsUserPassword(string.Empty);
             _hasEditPassword = DetectEditPassword();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException)
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException or InvalidPdfFileFormatException)
         {
             _doc = null;
             _openRefusedForPassword = ex is InvalidPasswordException;
@@ -281,7 +311,7 @@ public sealed class PdfFileInfo : IDisposable
                 _hasOpenPassword = _doc.IsEncrypted && (!_doc.IsDecrypted || _doc.IsOwnerAuthentication);
                 _hasEditPassword = DetectEditPassword();
             }
-            catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException)
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException or InvalidPdfFileFormatException)
             {
                 _doc = null;
                 _openRefusedForPassword = ex is InvalidPasswordException;
@@ -427,7 +457,7 @@ public sealed class PdfFileInfo : IDisposable
         // XMP first surface stale "Untitled"-style placeholders even though
         // /Info has the updated value.
         SyncInfoToXmp();
-        File.WriteAllBytes(outputFile, _doc.ToArray());
+        WriteDocument(outputFile);
         return true;
     }
 
@@ -449,7 +479,7 @@ public sealed class PdfFileInfo : IDisposable
     {
         if (_doc is null) return false;
         SyncInfoToXmp();
-        File.WriteAllBytes(outputFileName, _doc.ToArray());
+        WriteDocument(outputFileName);
         return true;
     }
 
@@ -703,7 +733,7 @@ public sealed class PdfFileInfo : IDisposable
             _hasOpenPassword = _doc.IsEncrypted && (!_doc.IsDecrypted || _doc.IsOwnerAuthentication);
             _hasEditPassword = DetectEditPassword();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException)
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException or InvalidPdfFileFormatException)
         {
             _doc = null;
             _openRefusedForPassword = ex is InvalidPasswordException;
@@ -803,7 +833,7 @@ public sealed class PdfFileInfo : IDisposable
                 _hasOpenPassword = _doc.IsEncrypted && (!_doc.IsDecrypted || _doc.IsOwnerAuthentication);
                 _hasEditPassword = DetectEditPassword();
             }
-            catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException)
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidPasswordException or InvalidPdfFileFormatException)
             {
                 _doc = null;
                 _openRefusedForPassword = ex is InvalidPasswordException;

@@ -42,6 +42,11 @@ public sealed class PdfCertificate
     /// <summary>The raw DER-encoded issuer distinguished name.</summary>
     internal byte[] IssuerDer { get; }
 
+    /// <summary>The other certificates the signer's PFX carried - its chain, in the bag's order - for the signature
+    /// to embed with the signer's own, so a verifier builds the chain from the signature as a browser-signed PDF
+    /// lets it; empty for a certificate loaded alone.</summary>
+    internal IReadOnlyList<byte[]> ChainDer { get; private set; } = Array.Empty<byte[]>();
+
     private PdfCertificate(byte[] certDer, RsaKey? privateKey,
         string subjectName, string issuerName, byte[] serialNumber, byte[] issuerDer,
         SignatureKeyKind keyKind = SignatureKeyKind.Rsa,
@@ -66,8 +71,10 @@ public sealed class PdfCertificate
         // which handles every key algorithm and PKCS#12 variant.
         try
         {
-            var (certDer, key) = Pkcs12Parser.Parse(pfxData, password);
-            return FromDer(certDer, key);
+            var (certDer, key, others) = Pkcs12Parser.ParseWithChain(pfxData, password);
+            var certificate = FromDer(certDer, key);
+            certificate.ChainDer = others;
+            return certificate;
         }
         catch
         {
@@ -89,6 +96,15 @@ public sealed class PdfCertificate
         var flags = System.Security.Cryptography.X509Certificates.X509KeyStorageFlags.Exportable;
         if (!Compat.IsMacOS()) flags |= Compat.EphemeralKeySet;
         var cert = Compat.LoadPkcs12(pfxData, password, flags);
+        // The platform loader hands back one certificate of the bag; with a chain inside it may not be the keyed
+        // one, and the others are the chain the signature embeds.
+        var bag = Compat.LoadPkcs12Collection(pfxData, password, flags);
+        if (!cert.HasPrivateKey)
+            foreach (var candidate in bag)
+                if (candidate.HasPrivateKey) { cert = candidate; break; }
+        var chain = new List<byte[]>();
+        foreach (var other in bag)
+            if (!other.RawData.AsSpan().SequenceEqual(cert.RawData)) chain.Add(other.RawData);
         var kind = cert.GetKeyAlgorithm() switch
         {
             "1.2.840.10040.4.1" => SignatureKeyKind.Dsa,   // id-dsa
@@ -97,7 +113,7 @@ public sealed class PdfCertificate
         };
         var (subject, issuer, serial, issuerDer) = ParseCertMetadata(cert.RawData);
         return new PdfCertificate(cert.RawData, privateKey: null, subject, issuer, serial, issuerDer,
-            kind, cert);
+            kind, cert) { ChainDer = chain };
     }
 
     /// <summary>Wrap an already-loaded platform certificate. The private key

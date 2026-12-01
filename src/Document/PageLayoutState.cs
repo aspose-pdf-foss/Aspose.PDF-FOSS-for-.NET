@@ -69,6 +69,9 @@ private sealed class PageLayoutState
     public List<(Heading h, int pageIdx)> tocEntries = null!;
     public HashSet<Heading> tocRendered = null!;
     public int tocCol;
+    // Outline items copied from this TOC page's own entries, innermost last: an entry of a
+    // deeper level nests under the nearest shallower one before it.
+    public List<(int level, OutlineItemCollection item)> tocOutlineTrail = new();
     // TOC continuation-page overflow: entries that no longer fit on the
     // current TOC page (their line boxes PLUS the entry's bottom margin
     // would cross the page's bottom margin) continue on pages INSERTED
@@ -82,7 +85,7 @@ private sealed class PageLayoutState
     // entry's text+leader blocks stay adjacent in stream order (the
     // raw-extraction line shape depends on that adjacency).
     public int tocSlot;
-    public List<(int slot, byte[] preLeader, double textEnd, double lastY, double entrySize, string entryFace, Text.TabLeaderType leader, double rightStop, bool showNumbers, bool underline, string prefix, double x0, Page? destPage, int fallbackIdx, Rectangle linkRect, Heading heading, string lastLine, double lastX, System.Func<string, double>? measure)> tocPending = null!;
+    public List<(int slot, byte[] preLeader, double textEnd, double lastY, double entrySize, TocEntryFace entryFace, Text.TabLeaderType leader, double rightStop, bool showNumbers, bool underline, string prefix, double x0, Page? destPage, int fallbackIdx, Rectangle linkRect, Heading heading, string lastLine, double lastX)> tocPending = null!;
     public double? tocTopY;
     // Hierarchical section counters for IsAutoSequence headings:
     // a level-N heading bumps counter[N] and resets the deeper ones,

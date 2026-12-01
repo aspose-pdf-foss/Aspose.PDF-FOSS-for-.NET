@@ -46,6 +46,9 @@ internal sealed partial class GlyphOutlineParser : IGlyphOutlineSource
     /// damaged or truncated program parses to none, and a face that draws nothing is no face.</summary>
     public bool HasGlyphOutlines => _numGlyphs > 0 && _glyfOffset > 0 && _locaOffsets is { Length: > 1 };
 
+    /// <summary>The number of glyphs the program holds (its maxp count).</summary>
+    public int GlyphCount => _numGlyphs;
+
     /// <summary>hhea ascender in font units (0 when the program ships no hhea).</summary>
     public int Ascender { get; private set; }
 

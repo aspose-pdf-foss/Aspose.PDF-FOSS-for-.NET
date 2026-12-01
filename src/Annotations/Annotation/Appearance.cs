@@ -21,7 +21,45 @@ public partial class Annotation
         if (_appearance is not null) return;
         _appearance = new AppearanceDictionary();
         _states = new AppearanceDictionary();
+        LoadAppearance(_appearance, _states);
+        _appearance.Written = WriteAppearanceEntry;
+    }
 
+    /// <summary>Carry a change made through <see cref="Appearance"/> into the /AP entry the
+    /// document saves: a plain name ("N", "D", "R") holds its form directly, a compound
+    /// one ("N.Off") holds it in that appearance's state dictionary; a null form removes
+    /// the entry.</summary>
+    private void WriteAppearanceEntry(string key, XForm? form)
+    {
+        var ap = _reader.ResolveDict(_dict.Get("AP"));
+        if (ap is null)
+        {
+            if (form is null) return;
+            ap = new PdfDictionary();
+        }
+        var holder = ap;
+        var name = key;
+        var dot = key.IndexOf('.');
+        if (dot > 0)
+        {
+            var kind = key.Substring(0, dot);
+            name = key.Substring(dot + 1);
+            holder = _reader.ResolveDict(ap.Get(kind));
+            if (holder is null)
+            {
+                if (form is null) return;
+                holder = new PdfDictionary();
+            }
+            ap.Set(kind, holder);
+        }
+        if (form is null) holder.Remove(name);
+        else holder.Set(name, form.Stream);
+        _dict.Set("AP", ap);
+        MarkDirty();
+    }
+
+    private void LoadAppearance(AppearanceDictionary appearance, AppearanceDictionary states)
+    {
         var ap = _reader.ResolveDict(_dict.Get("AP"));
         if (ap is null)
         {
@@ -36,12 +74,12 @@ public partial class Annotation
             {
                 EnsureWidgetAppearanceDaFont(stream);
                 var form = new XForm(stream, _reader);
-                _appearance[key] = form;
+                appearance[key] = form;
                 // A direct /AP/N (or /D, /R) stream is itself the appearance for that
                 // key — expose it under the bare key in States too, so callers can read
                 // e.g. field.States["N"] on a plain text/push-button field (not just on
                 // state-keyed checkbox/radio widgets handled below).
-                _states[key] = form;
+                states[key] = form;
             }
             else if (obj is Core.PdfDictionary stateDict)
             {
@@ -51,14 +89,14 @@ public partial class Annotation
                     {
                         EnsureWidgetAppearanceDaFont(stStream);
                         var form = new XForm(stStream, _reader);
-                        _appearance[key + "." + stateKey] = form;
-                        _states[stateKey] = form;
+                        appearance[key + "." + stateKey] = form;
+                        states[stateKey] = form;
                     }
                 }
             }
         }
 
-        if (!_appearance.ContainsKey("N")) AddEmptyNormalAppearanceToDrawInto();
+        if (!appearance.ContainsKey("N")) AddEmptyNormalAppearanceToDrawInto();
     }
 
     /// <summary>Give a freshly made watermark an empty normal appearance for its maker to draw into.

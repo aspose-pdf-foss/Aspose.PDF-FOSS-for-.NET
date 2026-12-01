@@ -558,26 +558,41 @@ internal sealed partial class PdfWriter
 
         byte[] data;
         var dict = CloneDictionary(stream.Dict);
+        var encrypts = ShouldEncrypt && (!_encryptor!.EmbeddedFilesOnly || dict.GetName("Type") == "EmbeddedFile");
 
+        if (stream.IsDeferred && !encrypts && (stream.DoNotCompress || isPassThrough))
+        {
+            // Data still in the file that goes out as it is: copied from the file to the
+            // output in pieces, never held whole.
+            if (stream.DoNotCompress) dict.Remove("Filter");
+            dict.Set("Length", new PdfInteger(stream.RawLength));
+            WriteDictionary(dict);
+            WriteRaw("\nstream\n");
+            stream.WriteRawTo(_output);
+            WriteRaw("\nendstream");
+            return;
+        }
+
+        var raw = stream.RawDataForOneUse;
         if (stream.DoNotCompress)
         {
             // Caller requires the bytes verbatim (e.g. an embedded file added
             // with FileEncoding.None) — write raw with no /Filter.
-            data = stream.RawData;
+            data = raw;
             dict.Remove("Filter");
         }
         else if (isPassThrough)
         {
             // Pass through: keep the raw data and original filter as-is (the dict already
             // carries the filter from CloneDictionary).
-            data = stream.RawData;
+            data = raw;
         }
         else
         {
             // Try to compress with FlateDecode
-            var compressed = Compress(stream.RawData);
-            var useCompression = compressed.Length < stream.RawData.Length;
-            data = useCompression ? compressed : stream.RawData;
+            var compressed = Compress(raw);
+            var useCompression = compressed.Length < raw.Length;
+            data = useCompression ? compressed : raw;
             if (useCompression)
                 dict.Set("Filter", new PdfName("FlateDecode"));
             else
@@ -585,9 +600,9 @@ internal sealed partial class PdfWriter
         }
 
         // Encrypt after compression but before writing (embedded files alone when only they are)
-        if (ShouldEncrypt && (!_encryptor!.EmbeddedFilesOnly || dict.GetName("Type") == "EmbeddedFile"))
+        if (encrypts)
         {
-            data = _encryptor.EncryptStream(data, _currentObjectNumber, 0);
+            data = _encryptor!.EncryptStream(data, _currentObjectNumber, 0);
         }
 
         dict.Set("Length", new PdfInteger(data.Length));
@@ -694,7 +709,8 @@ internal sealed partial class PdfWriter
         xw.w3 = ByteWidth(xw.maxField3);
 
         xw.entrySize = 1 + xw.w2 + xw.w3;
-        xw.streamData = new byte[xw.size * xw.entrySize];
+        // checked: an object number no file can hold would wrap the length round to an array too short for its rows
+        xw.streamData = new byte[checked(xw.size * xw.entrySize)];
 
         // Object 0: free entry (type=0, next free=0, gen=65535)
         xw.streamData[0] = 0; // type 0

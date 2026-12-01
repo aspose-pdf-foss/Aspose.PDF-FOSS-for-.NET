@@ -59,7 +59,7 @@ internal static partial class HtmlToPdfConverter
         var wmLineNo = 0;
         foreach (var spec in cc.ps.lines)
         {
-            if (cc.ps.wordMailCells) PlaceWordMailPicturesBefore(cc, wmLineNo++);
+            if (cc.ps.wordMailCells || cc.ps.uaCellBoxes) PlaceWordMailPicturesBefore(cc, wmLineNo++);
             LayOutCellLine(cc, spec);
         }
         // Images that FOLLOWED text in the markup were deferred so the cell's

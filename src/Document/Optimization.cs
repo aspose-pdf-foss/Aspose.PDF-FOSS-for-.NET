@@ -108,6 +108,10 @@ public sealed partial class Document : IDisposable
         // Each conversion decides afresh whether its save packs objects into streams.
         _packObjectsOnSave = false;
         _savesBelowObjectStreams = false;
+        // Paragraphs added in code are laid out first, as Save would lay them out: the conversion
+        // then sees (and embeds) the fonts that layout puts on the pages. Converted before the
+        // layout, a generated page's Helvetica arrived after the font pass and stayed unembedded.
+        LayOutPendingParagraphs();
         // Converting to PDF 2.0 with a pending RC4 encryption cannot succeed —
         // 2.0 removes the RC4 crypt filters (ISO 32000-2 §7.6) — so the request
         // is refused instead of producing a file that violates its own header.

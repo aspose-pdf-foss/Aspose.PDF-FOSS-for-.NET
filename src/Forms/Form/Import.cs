@@ -251,8 +251,21 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
     /// <summary>True when the form contains an XFA part.</summary>
     public bool HasXfa => IsXfa;
 
-    /// <summary>When true, recalculate calculated fields whenever a dependency changes. Stored only; recalculation is not currently driven by this flag.</summary>
-    public bool AutoRecalculate { get; set; }
+    /// <summary>When true (the default), the calculated fields are recalculated whenever a field's value
+    /// changes. Set it false while filling many fields - each set then skips the calculation pass - and true
+    /// again afterwards, which recalculates once.</summary>
+    public bool AutoRecalculate
+    {
+        get => _autoRecalculate;
+        set
+        {
+            var resumed = value && !_autoRecalculate;
+            _autoRecalculate = value;
+            if (resumed) _fields.OfType<TextBoxField>().FirstOrDefault()?.RunCalculationPass();
+        }
+    }
+
+    private bool _autoRecalculate = true;
 
     // True when this form's fields were reconstructed from page widgets because
     // the AcroForm /Fields entry was missing or empty.
@@ -501,6 +514,9 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
             _fields.RemoveAll(f => ReferenceEquals(f, field) || IsUnder(f.Dict, field.Dict, reader));
         else
             _fields.Remove(field);
+        // A field nested under a parent node leaves the parent's /Kids and its widgets the
+        // pages, or it is still read back by name and drawn.
+        OwnerDocument?.DetachFromParent(field.Dict);
 
         // Keep the AcroForm /Fields array in sync with the cached field list — Count reads
         // /Fields, so a cache-only removal left the deleted field still counted (and saved).

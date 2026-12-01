@@ -11,7 +11,8 @@ internal static partial class HtmlToPdfConverter
     // a line at rel-top
     // 678.24 pt stays on a 698 pt band and 678.48 breaks, bracketing the
     // reserve in [19.52, 19.76) pt. The default dialect keeps its
-    // baseline rule.
+    // baseline rule. A span whose classes state a line-height reserves its own line box (a 6 pt
+    // footer 19 pt above a slide's foot stays on its slide).
     private const double EmGridPageBreakReservePt = 19.6;
 // STL positioned-page helpers: the invariant number parser and the page index of a run.
     private static double Num(string s) => double.Parse(s,
@@ -19,7 +20,7 @@ internal static partial class HtmlToPdfConverter
         System.Globalization.CultureInfo.InvariantCulture);
 
     private static int PageOf(StlPositionedState sp, StlRun r) => (int)Math.Floor(Math.Max(0,
-        (sp.emCompensationGrid ? r.TopPt + EmGridPageBreakReservePt : r.Baseline)
+        (sp.emCompensationGrid ? r.TopPt + (r.LineBoxPt > 0 ? r.LineBoxPt : EmGridPageBreakReservePt) : r.Baseline)
         - 1e-6) / sp.band);
 
     /// <summary>Render one positioned page: its background image, then every run seated at its em-grid or absolute position with its face, size and colour.</summary>
@@ -227,16 +228,18 @@ internal static partial class HtmlToPdfConverter
         var run = new StlRun { LeftPt = sp.x, TopPt = sp.topPt };
         double fsEm = 1.0; var fsSet = false;
         string? family = null, color = null;
-        double? lsEm = null;
+        double? lsEm = null, lhEm = null;
         foreach (var c in sm.Groups["scls"].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
             if (!sp.classProps.TryGetValue(c, out var cp)) continue;
+            lhEm ??= cp.LineHeightEm;
             if (!fsSet && cp.FontSizeEm is { } fe) { fsEm = fe; fsSet = true; }
             family ??= cp.Family;
             color ??= cp.Color;
             lsEm ??= cp.LetterSpacingEm;
         }
         run.FontSizePt = fsEm * StlEmPt;
+        run.LineBoxPt = (lhEm ?? 0) * run.FontSizePt;
         if (family is not null) run.Family = family;
         if (color is not null) run.Color = color;
         // letter-spacing / word-spacing em are relative to the span's own font size

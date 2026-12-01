@@ -19,6 +19,18 @@ public partial class FontRepository
     /// </summary>
     public static FontSourceCollection Sources => _sources;
 
+    /// <summary>Whether the host's installed fonts are among the sources: false once the
+    /// system source was removed (<c>Sources.Clear()</c>).</summary>
+    internal static bool HostFontsRegistered
+    {
+        get
+        {
+            foreach (var source in _sources)
+                if (source is SystemFontSource) return true;
+            return false;
+        }
+    }
+
     /// <summary>
     /// User-supplied font substitutions. They are stored, but font lookup
     /// (<c>FindFont</c>) does not currently consult them.
@@ -105,6 +117,7 @@ public partial class FontRepository
     internal static bool FaceInstalled(string family)
     {
         if (string.IsNullOrEmpty(family)) return false;
+        if (DocumentFaces.Current?.Find(family) is not null) return true;
         return _sources.Any(source => source.FindFont(family, ignoreCase: true) is not null);
     }
 
@@ -228,6 +241,9 @@ public partial class FontRepository
         bool systemNameTableScan = true)
     {
         if (string.IsNullOrEmpty(fontName)) return null;
+
+        // A face the document being converted declares for itself is that document's program.
+        if (DocumentFaces.Current?.Find(fontName) is { } own) return own;
 
         var comparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
@@ -471,54 +487,16 @@ public partial class FontRepository
     {
         var rawWidths = new int[256];
         var resolved = new bool[256];
-        int unitsPerEm = 1000;
-        if (data.Length < 12) return (FilledWidths(rawWidths, resolved, unitsPerEm), unitsPerEm);
-
-        // TrueType Collection ('ttcf'): rebase to the first embedded font's table
-        // directory (its offset is the first entry of the TTC offset array at
-        // byte 12). Table offsets within the directory remain absolute.
-        int baseOff = 0;
-        if (data.Length >= 16 && data[0] == (byte)'t' && data[1] == (byte)'t'
-            && data[2] == (byte)'c' && data[3] == (byte)'f')
+        var (unitsPerEm, hheaOffset, hmtxOffset, cmapOffset) = AdvanceTables(data);
+        var glyphWidths = HorizontalAdvances(data, hheaOffset, hmtxOffset);
+        if (cmapOffset >= 0 && glyphWidths.Length > 0)
         {
-            baseOff = (int)ReadUInt32BE(data, 12);
-            if (baseOff < 0 || baseOff + 12 > data.Length)
-                return (FilledWidths(rawWidths, resolved, unitsPerEm), unitsPerEm);
-        }
-
-        var numTables = ReadUInt16BE(data, baseOff + 4);
-        int hheaOffset = -1, hmtxOffset = -1, cmapOffset = -1;
-
-        for (int i = 0; i < numTables; i++)
-        {
-            var offset = baseOff + 12 + i * 16;
-            if (offset + 16 > data.Length) break;
-            var tag = System.Text.Encoding.ASCII.GetString(data, offset, 4);
-            var tOffset = (int)ReadUInt32BE(data, offset + 8);
-            switch (tag)
-            {
-                case "head": if (tOffset + 18 <= data.Length) { unitsPerEm = ReadUInt16BE(data, tOffset + 18); } break;
-                case "hhea": hheaOffset = tOffset; break;
-                case "hmtx": hmtxOffset = tOffset; break;
-                case "cmap": cmapOffset = tOffset; break;
-            }
-        }
-
-        if (cmapOffset >= 0 && hmtxOffset >= 0 && hheaOffset >= 0 && hheaOffset + 34 < data.Length)
-        {
-            var numHMetrics = ReadUInt16BE(data, hheaOffset + 34);
-            var glyphWidths = new int[numHMetrics];
-            for (int gi = 0; gi < numHMetrics; gi++)
-            {
-                var off = hmtxOffset + gi * 4;
-                if (off + 2 <= data.Length) glyphWidths[gi] = ReadUInt16BE(data, off);
-            }
             var charToGlyph = ReadUnicodeCmap(data, cmapOffset);
             for (int ch = 0; ch < 256; ch++)
             {
                 // Glyphs past hmtx's numberOfHMetrics entries repeat the last advance
                 // (OpenType spec §5.2.3) — a monospaced face ships exactly one.
-                if (charToGlyph.TryGetValue(ch, out var gid) && glyphWidths.Length > 0)
+                if (charToGlyph.TryGetValue(ch, out var gid))
                 {
                     rawWidths[ch] = glyphWidths[Math.Min(gid, glyphWidths.Length - 1)];
                     resolved[ch] = true;

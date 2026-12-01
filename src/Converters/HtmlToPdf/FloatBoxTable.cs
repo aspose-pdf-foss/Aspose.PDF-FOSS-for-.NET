@@ -8,6 +8,29 @@ internal static partial class HtmlToPdfConverter
     private const double FbUaCellSpacingPx = 2.0;             // a separated-border table's default cellspacing
     private const double FbUaCellPaddingPx = 1.0;             // …and cellpadding
 
+    /// <summary>A row opened inside an open row closes that row first (the HTML tree builder's rule for
+    /// a `tr` start tag in a row): the inner row and what follows it in the outer one stand after the
+    /// outer row as its siblings, so a template's doubled `&lt;tr&gt;&lt;tr&gt;` keeps its row.</summary>
+    private static void FbCloseRowsOpenedInRows(HtmlNode node)
+    {
+        for (var i = 0; i < node.Children.Count; i++)
+        {
+            var c = node.Children[i];
+            if (c.Tag == "tr")
+            {
+                var inner = c.Children.FindIndex(k => k.Tag == "tr");
+                if (inner >= 0)
+                {
+                    var moved = c.Children.GetRange(inner, c.Children.Count - inner);
+                    c.Children.RemoveRange(inner, moved.Count);
+                    foreach (var m in moved) m.Parent = node;
+                    node.Children.InsertRange(i + 1, moved);
+                }
+            }
+            FbCloseRowsOpenedInRows(c);
+        }
+    }
+
     /// <summary>A laid-out table's grid: the column lines, the row tops, the collapsed border width
     /// and each cell's border sides, for the border painter.</summary>
     private sealed class FbTableGrid
@@ -37,6 +60,7 @@ internal static partial class HtmlToPdfConverter
         public int Col;
         public int Span = 1;                                  // colspan: the grid columns the cell covers
         public int Group;                                     // the row group (thead / tbody / tfoot / none) index
+        public bool Head;                                     // …a thead's (it repeats atop each later sheet the body runs onto)
         public HtmlNode Node = null!;
         public FbBoxProps P = null!;
         public FbStyle St = null!;
@@ -54,6 +78,8 @@ internal static partial class HtmlToPdfConverter
         var box = new FbBox { Node = el, St = st, P = p, IsBfc = true, IsTable = true };
         box.W = p.WidthAuto ? 0 : p.WidthPt;
         box.X = cbX + p.Margin.L;
+        // (a declared width between auto side margins stands centred in the containing block, as a block's does)
+        if (box.W > 0 && p.MarginLeftAuto && p.MarginRightAuto && !FbIsTrialWidth(cbW)) box.X = cbX + Math.Max(0, (cbW - box.W) / 2);
         box.Y = top;
         FbLayoutTableInto(fb, box, cbW);
         return box;
@@ -94,6 +120,8 @@ internal static partial class HtmlToPdfConverter
         if (box.W <= 0) box.W = Math.Min(sum + chrome, Math.Max(cbW - box.P.Margin.H, chrome));
         var span = box.W - chrome;
         var widths = FbColumnWidths(rows, bases, sum, span);
+        // (the column claim's: the calibrated claims keep their proportional share)
+        if (fb.columns && sum > span + FbEpsilon) FbOverfullColumnWidths(fb, rows, bases, widths, span, collapsed ? b : 0);
         grid.Gx = new double[nCols + 1];
         var collapsedLead = tb > 0 ? tb : b / 2;
         grid.Gx[0] = box.X + (collapsed ? collapsedLead : tb + spacing);
@@ -106,8 +134,10 @@ internal static partial class HtmlToPdfConverter
     }
 
     /// <summary>The columns' widths in the table's span: each its share of the bases; when the bases
-    /// overfill the span, a column a cell sizes (a percentage or a length) keeps its width and the
-    /// auto columns share what is left - a long auto cell must not squeeze the sized columns away.</summary>
+    /// overfill or underfill the span, a column a cell sizes (a percentage or a length) keeps its width
+    /// and the auto columns share what is left - a long auto cell must not squeeze the sized columns
+    /// away, and a wide table's spare width goes to its auto columns (a 37 mm label column of a
+    /// full-width detail table stays 37 mm, its value column takes the rest).</summary>
     private static double[] FbColumnWidths(List<List<FbTableCell>> rows, double[] bases, double sum, double span)
     {
         var n = bases.Length;
@@ -119,7 +149,7 @@ internal static partial class HtmlToPdfConverter
         double sizedSum = 0, autoSum = 0;
         for (var c = 0; c < n; c++)
             if (sized[c]) sizedSum += bases[c]; else autoSum += bases[c];
-        var keepSized = sum > span && autoSum > 0 && sizedSum < span;
+        var keepSized = Math.Abs(sum - span) > FbEpsilon && autoSum > 0 && sizedSum > 0 && sizedSum < span;
         for (var c = 0; c < n; c++)
         {
             if (keepSized) widths[c] = sized[c] ? bases[c] : bases[c] * (span - sizedSum) / autoSum;
@@ -137,44 +167,107 @@ internal static partial class HtmlToPdfConverter
     }
 
     /// <summary>The rows' bands: each row's cells lay out in their content boxes, the band is the
-    /// tallest cell plus the boundary borders charged to the row; the table's height follows.</summary>
+    /// tallest cell plus the boundary borders charged to the row; the table's height follows. In the
+    /// column claims a head row group (`thead`) repeats atop each later sheet the rows run onto, as
+    /// the browsers print a table's head.</summary>
     private static void FbLayoutTableRows(FbState fb, FbBox box, FbTableGrid grid, double spacing, double tb)
     {
         var rows = grid.Rows;
-        var b = grid.B;
-        grid.RowTop = new double[rows.Length + 1];
+        var heads = fb.columns ? FbHeadRowCount(rows) : 0;
+        var laid = new List<int>(rows.Length);                // the grid row each laid row is (a repeated head row again)
+        var tops = new List<double>(rows.Length + 1);
         var collapsedEdge = tb > 0 ? tb : 0;
         var y = box.Y + (grid.Collapsed ? collapsedEdge : tb + spacing);
+        var lastPage = FbPageOf(fb, y).page;
         for (var r = 0; r < rows.Length; r++)
         {
-            var above = grid.ChargedTop[r] ? b : 0;
             var kidsBefore = box.Kids.Count;
-            var band = FbLayoutTableRowAt(fb, box, grid, rows[r], y + above, spacing);
-            // a row that straddles the sheet's bottom moves whole to the next sheet (its lines
-            // would otherwise jump there one cell at a time and stretch the band across the cut)
-            var pageBottom = FbPageBottom(fb, FbPageOf(fb, y).page);
-            if (y < pageBottom - FbEpsilon && y + above + band > pageBottom + FbEpsilon && band <= fb.laterPageStep)
+            var next = FbLayoutTableRow(fb, box, grid, r, y, spacing, out var top);
+            var page = FbPageOf(fb, top).page;
+            if (heads > 0 && r >= heads && page > lastPage && top - FbPageBottom(fb, page - 1) <= FbEpsilon)
             {
                 box.Kids.RemoveRange(kidsBefore, box.Kids.Count - kidsBefore);
-                y = pageBottom;
-                band = FbLayoutTableRowAt(fb, box, grid, rows[r], y + above, spacing);
+                next = top;
+                for (var h = 0; h < heads; h++)
+                {
+                    next = FbLayoutTableRow(fb, box, grid, h, next, spacing, out var headTop);
+                    laid.Add(h);
+                    tops.Add(headTop);
+                }
+                next = FbLayoutTableRow(fb, box, grid, r, next, spacing, out top);
             }
-            grid.RowTop[r] = y;
-            band = Math.Max(band, grid.RowMin[r]);            // (a <tr> height is the band's floor)
-            y += above + band + (grid.ChargedBottom[r] ? b : 0) + (grid.Collapsed ? 0 : spacing);
+            lastPage = FbPageOf(fb, top).page;
+            laid.Add(r);
+            tops.Add(top);
+            y = next;
         }
-        grid.RowTop[rows.Length] = y - (grid.Collapsed ? 0 : spacing);
+        if (laid.Count > rows.Length) FbRepeatGridRows(grid, laid);
+        tops.Add(y - (grid.Collapsed ? 0 : spacing));
+        grid.RowTop = tops.ToArray();
         var separateTail = tb + (rows.Length == 0 ? spacing : 0);
         box.H = y - box.Y + (grid.Collapsed ? collapsedEdge : separateTail);
-        if (grid.Collapsed && tb == 0 && FbAnyBottomBorder(rows[^1])) box.H += b / 2;
+        if (grid.Collapsed && tb == 0 && FbAnyBottomBorder(rows[^1])) box.H += grid.B / 2;
+    }
+
+    /// <summary>Lay grid row r out at a y: a row that straddles the sheet's bottom moves whole to the
+    /// next sheet (its lines would otherwise jump there one cell at a time and stretch the band across
+    /// the cut). Returns the y after it; top = where its band starts.</summary>
+    private static double FbLayoutTableRow(FbState fb, FbBox box, FbTableGrid grid, int r, double y, double spacing, out double top)
+    {
+        var b = grid.B;
+        var above = grid.ChargedTop[r] ? b : 0;
+        var kidsBefore = box.Kids.Count;
+        var band = FbLayoutTableRowAt(fb, box, grid, grid.Rows[r], y + above, spacing, grid.RowMin[r]);
+        var pageBottom = FbPageBottom(fb, FbPageOf(fb, y).page);
+        if (y < pageBottom - FbEpsilon && y + above + band > pageBottom + FbEpsilon && band <= fb.laterPageStep)
+        {
+            box.Kids.RemoveRange(kidsBefore, box.Kids.Count - kidsBefore);
+            y = pageBottom;
+            band = FbLayoutTableRowAt(fb, box, grid, grid.Rows[r], y + above, spacing, grid.RowMin[r]);
+        }
+        top = y;
+        band = Math.Max(band, grid.RowMin[r]);                // (a <tr> height is the band's floor)
+        return y + above + band + (grid.ChargedBottom[r] ? b : 0) + (grid.Collapsed ? 0 : spacing);
+    }
+
+    /// <summary>The rows of the table's leading head row group.</summary>
+    private static int FbHeadRowCount(List<FbTableCell>[] rows)
+    {
+        var n = 0;
+        while (n < rows.Length && rows[n].Count > 0 && rows[n][0].Head) n++;
+        return n < rows.Length ? n : 0;
+    }
+
+    /// <summary>The grid's rows as laid, a repeated head row once more at each place it was laid.</summary>
+    private static void FbRepeatGridRows(FbTableGrid grid, List<int> laid)
+    {
+        var rows = new List<FbTableCell>[laid.Count];
+        var mins = new double[laid.Count];
+        var chargedTop = new bool[laid.Count];
+        var chargedBottom = new bool[laid.Count];
+        for (var i = 0; i < laid.Count; i++)
+        {
+            var r = laid[i];
+            rows[i] = grid.Rows[r];
+            mins[i] = grid.RowMin[r];
+            chargedTop[i] = grid.ChargedTop[r];
+            chargedBottom[i] = grid.ChargedBottom[r];
+        }
+        grid.Rows = rows;
+        grid.RowMin = mins;
+        grid.ChargedTop = chargedTop;
+        grid.ChargedBottom = chargedBottom;
     }
 
     /// <summary>Lay one row's cells out with their content tops at a y: each cell's box is added to
-    /// the table's kids; the tallest cell is the band.</summary>
-    private static double FbLayoutTableRowAt(FbState fb, FbBox box, FbTableGrid grid, List<FbTableCell> row, double top, double spacing)
+    /// the table's kids; the tallest cell (or the row's declared height) is the band. In the column
+    /// claims a cell that states `vertical-align: middle` or `bottom` (or a valign) sets its content in
+    /// the band's middle or at its foot.</summary>
+    private static double FbLayoutTableRowAt(FbState fb, FbBox box, FbTableGrid grid, List<FbTableCell> row, double top, double spacing, double rowMin)
     {
         var b = grid.B;
         var band = 0.0;
+        var aligned = new List<(FbBox cell, double content, double share)>();
         foreach (var cell in row)
         {
             var leftInset = grid.Collapsed && cell.Left ? b / 2 : 0;
@@ -183,15 +276,51 @@ internal static partial class HtmlToPdfConverter
             var cellProps = new FbBoxProps { Pad = cell.P.Pad, BgRgb = grid.Collapsed ? null : cell.P.BgRgb, HeightAuto = cell.P.HeightAuto, HeightPt = cell.P.HeightPt };
             var cb = new FbBox { Node = cell.Node, St = cell.St, P = cellProps, IsBfc = true, X = grid.Gx[cell.Col] + leftInset, Y = top, W = cellW };
             var cursor = cb.ContentY;
+            // (a positioned cell is the containing block of the boxes its content positions)
+            if (cell.P.Positioned) fb.positioned.Push(cb);
             FbLayoutChildren(fb, cb, cell.Node, cell.St, cb.ContentX, cb.ContentW, ref cursor, new FbBfc());
+            if (cell.P.Positioned) fb.positioned.Pop();
             var contentH = cursor - cb.ContentY;
+            if (fb.columns && FbCellAlignShare(fb, cell.Node) is var share and > 0) aligned.Add((cb, contentH, share));
             if (!cell.P.HeightAuto) contentH = Math.Max(contentH, cell.P.HeightPt);
             cb.H = cell.P.Pad.V + contentH;
+            FbSettlePendingPlacements(fb, cb);
             box.Kids.Add(cb);
             band = Math.Max(band, cb.H);
         }
+        band = Math.Max(band, rowMin);
+        foreach (var (cell, content, share) in aligned)
+        {
+            var dy = (band - cell.P.Pad.V - content) * share;
+            if (dy <= FbEpsilon) continue;
+            foreach (var l in cell.Lines) l.Y += dy;
+            foreach (var k in cell.Kids) FbShift(k, 0, dy);
+        }
         return band;
     }
+
+    /// <summary>The share of a cell's spare band height above its content: none for `vertical-align: top` (or
+    /// baseline, or valign top), all of it for bottom, a half for middle - the browsers' own, as a cell's value
+    /// runs down from its row and its row group (the UA sheet's `tbody { vertical-align: middle }`, the rows and
+    /// cells inheriting it) - the cell's own value or valign first, then its row's, then its row group's.</summary>
+    private static double FbCellAlignShare(FbState fb, HtmlNode td)
+    {
+        var align = "";
+        for (var (el, depth) = (td, 0); el is not null && el.Tag != "table" && depth < FbCellAlignLevels && align.Length == 0; (el, depth) = (el.Parent, depth + 1))
+        {
+            align = (FbDecl(fb, el, "vertical-align") ?? "").Trim();
+            if (align.Length == 0 && el.Attrs is not null && el.Attrs.TryGetValue("valign", out var v)) align = v.Trim();
+            if (el.Tag is "tbody" or "thead" or "tfoot") break;
+        }
+        return align.ToLowerInvariant() switch
+        {
+            "top" or "baseline" or "text-top" => 0,
+            "bottom" or "text-bottom" => 1,
+            _ => 0.5,
+        };
+    }
+
+    private const int FbCellAlignLevels = 3;   // the cell, its row, its row group
 
     private static bool FbAnyBottomBorder(List<FbTableCell> row)
     {
@@ -235,7 +364,8 @@ internal static partial class HtmlToPdfConverter
         var rows = new List<List<FbTableCell>>();
         var mins = new List<double>();
         var group = 0;
-        void Walk(HtmlNode n, FbStyle st, int g)
+        var collapsedGrid = (FbDecl(fb, table, "border-collapse") ?? "").Trim().Equals("collapse", StringComparison.OrdinalIgnoreCase);
+        void Walk(HtmlNode n, FbStyle st, int g, bool head)
         {
             foreach (var c in n.Children)
             {
@@ -255,20 +385,28 @@ internal static partial class HtmlToPdfConverter
                         // (probed on the factsheet grid: a cell's PERCENT padding resolves to nothing -
                         //  its rows pitch at the line box plus the collapsed border)
                         else if ((FbDecl(fb, td, "padding") ?? "").Contains('%')) p.Pad.T = p.Pad.R = p.Pad.B = p.Pad.L = 0;
+                        // (a row's own border is drawn where the borders collapse: each of its cells carries it -
+                        //  `table tbody tr { border-bottom-width: 1pt; border-bottom-style: solid }` rules the rows)
+                        if (collapsedGrid && !p.HasVisibleBorder && (rowProps.Border.T > 0 || rowProps.Border.B > 0))
+                        {
+                            p.Border.T = rowProps.Border.T;
+                            p.Border.B = rowProps.Border.B;
+                            p.BorderRgb = rowProps.BorderRgb;
+                        }
                         var span = td.Attrs is not null && td.Attrs.TryGetValue("colspan", out var cs) && int.TryParse(cs.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var csn) && csn > 1 ? csn : 1;
                         cells.Add(new FbTableCell
                         {
-                            Col = col, Span = span, Group = g, Node = td, P = p, St = cellSt,
+                            Col = col, Span = span, Group = g, Head = head, Node = td, P = p, St = cellSt,
                             Top = p.Border.T > 0, Right = p.Border.R > 0, Bottom = p.Border.B > 0, Left = p.Border.L > 0,
                         });
                         col += span;
                     }
                     if (cells.Count > 0) { rows.Add(cells); mins.Add(rowProps.HeightAuto ? 0 : rowProps.HeightPt); }
                 }
-                else if (c.Tag is "thead" or "tbody" or "tfoot") Walk(c, FbStyleOf(fb, c, st), ++group);
+                else if (c.Tag is "thead" or "tbody" or "tfoot") Walk(c, FbStyleOf(fb, c, st), ++group, c.Tag == "thead");
             }
         }
-        Walk(table, tableSt, 0);
+        Walk(table, tableSt, 0, false);
         rowMins = mins;
         return rows;
     }
@@ -301,11 +439,47 @@ internal static partial class HtmlToPdfConverter
             foreach (var cell in row)
             {
                 if (cell.Col >= nCols || cell.Span > 1) continue;    // (a spanning cell sizes no single column)
-                var content = cell.P.WidthAuto ? FbMaxContentPt(fb, cell.Node, cell.St) : cell.P.WidthPt;
+                // (the column claim: a declared width is no narrower than an unwrapped label's line)
+                var content = cell.P.WidthAuto ? FbMaxContentPt(fb, cell.Node, cell.St)
+                    : fb.columns && cell.St.Nowrap ? Math.Max(cell.P.WidthPt, FbMaxContentPt(fb, cell.Node, cell.St)) : cell.P.WidthPt;
                 var v = content + cell.P.Pad.H + (cell.Bordered ? b : 0);
                 if (v > bases[cell.Col]) bases[cell.Col] = v;
             }
         return bases;
+    }
+
+    /// <summary>An overfull table's columns (their widest content more than the span) give way no
+    /// further than their cells' narrowest content (an unwrapped cell: its line): a column a cell sizes
+    /// keeps its width (no narrower than that), the auto columns take their narrowest widths and share
+    /// the span left over in proportion to how much wider each one's widest content is, as the browsers'
+    /// automatic table layout does; when even the narrowest widths overfill the span, the table stands
+    /// that wide.</summary>
+    private static void FbOverfullColumnWidths(FbState fb, List<List<FbTableCell>> rows, double[] bases, double[] widths, double span, double b)
+    {
+        var n = widths.Length;
+        var mins = new double[n];
+        var sized = new bool[n];
+        foreach (var row in rows)
+            foreach (var cell in row)
+            {
+                if (cell.Col >= n || cell.Span > 1) continue;
+                sized[cell.Col] |= !cell.P.WidthAuto;
+                var content = cell.St.Nowrap ? FbMaxContentPt(fb, cell.Node, cell.St) : FbMinContent(fb, cell.Node, cell.St, new FbBoxProps());
+                mins[cell.Col] = Math.Max(mins[cell.Col], content + cell.P.Pad.H + (cell.Bordered ? b : 0));
+            }
+        // (no column is squeezed below its narrowest content: the proportional share stands)
+        var squeezed = false;
+        for (var c = 0; c < n; c++) squeezed |= widths[c] < mins[c] - FbEpsilon;
+        if (!squeezed) return;
+        double left = span, sumRoom = 0;
+        for (var c = 0; c < n; c++)
+        {
+            if (sized[c]) { widths[c] = Math.Max(widths[c], mins[c]); left -= widths[c]; }
+            else { left -= mins[c]; sumRoom += Math.Max(0, bases[c] - mins[c]); }
+        }
+        var share = sumRoom > FbEpsilon ? Math.Max(0, left) / sumRoom : 0;
+        for (var c = 0; c < n; c++)
+            if (!sized[c]) widths[c] = mins[c] + Math.Max(0, bases[c] - mins[c]) * Math.Min(1, share);
     }
 
     /// <summary>The widest line a cell's content makes when nothing wraps: its content laid out in

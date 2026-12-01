@@ -6,6 +6,11 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>A font size as the text operator's operand: the size the block was laid out at, to the thousandth of a
+    /// point (11 px is 8.25 pt and 45 px 33.75 pt - one decimal drew them 8.2 and 33.8).</summary>
+    private static string FontSizeOperand(double sizePt)
+        => sizePt.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
 // The block writer's list-marker emitter.
     // List marker: a separate text run in the item's left indent on the first line,
     // so it surfaces as its own TextFragment. A numeric/bullet marker is emitted BEFORE
@@ -32,7 +37,7 @@ internal static partial class HtmlToPdfConverter
         var x = bt.marginLeft + itemIndent - CssMarkerGapEm * bt.metrics.blockFontSize - adv;
         var (rn, hex) = Text.Type0FontEmbedder.Embed(fontDict, ttf, name, marker, stripSpacesInBaseFont: true);
         bt.flow.page.AddContentStream(System.Text.Encoding.ASCII.GetBytes(
-            $"BT /{rn} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf 1 0 0 1 {x.ToString("F2", bt.invc)} {bt.flow.y.ToString("F2", bt.invc)} Tm <{Compat.ToHexString(hex)}> Tj ET\n"));
+            $"BT /{rn} {FontSizeOperand(bt.metrics.blockFontSize)} Tf 1 0 0 1 {x.ToString("F2", bt.invc)} {bt.flow.y.ToString("F2", bt.invc)} Tm <{Compat.ToHexString(hex)}> Tj ET\n"));
         return true;
     }
 
@@ -77,7 +82,7 @@ internal static partial class HtmlToPdfConverter
                 var (mRn, mHex) = Text.Type0FontEmbedder.Embed(mDict, mTtf,
                     mFam.Replace(" ", "") + (bt.block.FontRes == "F2" ? "Bold" : ""), bt.block.Marker!, stripSpacesInBaseFont: true);
                 bt.flow.page.AddContentStream(System.Text.Encoding.ASCII.GetBytes(
-                    $"BT /{mRn} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf 1 0 0 1 {uaX.ToString("F2", bt.invc)} {mY.ToString("F2", bt.invc)} Tm {KernedTj(mTtf, mHex)} ET\n"));
+                    $"BT /{mRn} {FontSizeOperand(bt.metrics.blockFontSize)} Tf 1 0 0 1 {uaX.ToString("F2", bt.invc)} {mY.ToString("F2", bt.invc)} Tm {KernedTj(mTtf, mHex)} ET\n"));
                 return;
             }
             EmitPositionedRun(bt.flow.page, bt.block.FontRes == "F2" ? "F6" : "F5",

@@ -109,7 +109,7 @@ internal static partial class FontSubsetter
         // The content holds codes; the CMap turns them into the CIDs the map and the
         // program are addressed by.
         var mapRef = cidFont!.Get("CIDToGIDMap");
-        if (UsedCids(fontDict, charCodes) is not { } cids)
+        if (UsedCids(fontDict, charCodes, sc.reader) is not { } cids)
         {
             // Its glyphs cannot be told from the rest, so neither its program nor its map may be cut to
             // what another font sharing them shows.

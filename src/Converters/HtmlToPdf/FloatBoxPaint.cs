@@ -9,15 +9,28 @@ internal static partial class HtmlToPdfConverter
     // cut at the bottom margin (a later sheet starts at its top margin), and the y flip happens here.
     private const double FbBezierArc = 0.5523;               // the quarter-circle control distance
 
-    /// <summary>The sheet index and the y on it of a continuous y.</summary>
+    /// <summary>The sheet index and the y on it of a continuous y (inside a transformed box, the sheet
+    /// its origin stands on, whatever the untransformed y - see FloatBoxTransform.cs).</summary>
     private static (int page, double y) FbPageOf(FbState fb, double y)
     {
+        if (fb.paintPage is { } fixedPage) return (fixedPage, y - FbSheetTop(fb, fixedPage));
         if (y < fb.bandBottom - FbEpsilon) return (0, y);
         var k = 1 + (int)Math.Floor((y - fb.bandBottom) / fb.laterPageStep);
         return (k, fb.marginTop + (y - fb.bandBottom) - (k - 1) * fb.laterPageStep);
     }
 
-    private static double FbPageBottom(FbState fb, int page) => page == 0 ? fb.bandBottom : fb.bandBottom + page * fb.laterPageStep;
+    /// <summary>The continuous y a sheet's top edge stands for.</summary>
+    private static double FbSheetTop(FbState fb, int page) => page == 0 ? 0 : FbSheetBandBottom(fb, page - 1) - fb.marginTop;
+
+    /// <summary>The continuous y a sheet's band ends at; none (no cut) while an out-of-flow box lays
+    /// out (its content moves nothing and is pushed by no sheet bottom) or a transformed box paints.</summary>
+    private static double FbPageBottom(FbState fb, int page)
+    {
+        if (fb.unpagedDepth > 0 || fb.paintPage is not null) return double.MaxValue;
+        return FbSheetBandBottom(fb, page);
+    }
+
+    private static double FbSheetBandBottom(FbState fb, int page) => page == 0 ? fb.bandBottom : fb.bandBottom + page * fb.laterPageStep;
 
     private static StringBuilder FbOps(FbState fb, int page)
     {
@@ -48,16 +61,29 @@ internal static partial class HtmlToPdfConverter
         FbOps(fb, page).Append(Compat.Format(fb.invc, $"q {rgb} RG {lw:0.###} w {x:0.###} {fb.pageH - py - h:0.###} {w:0.###} {h:0.###} re S Q\n"));
     }
 
-    /// <summary>A horizontal stroke at a continuous y.</summary>
-    private static void FbStrokeH(FbState fb, double x0, double x1, double y, string rgb, double lw)
+    /// <summary>A horizontal stroke at a continuous y (dashed by the pattern, when one is given).</summary>
+    private static void FbStrokeH(FbState fb, double x0, double x1, double y, string rgb, double lw, string dash = "")
     {
         if (x1 <= x0 || lw <= 0) return;
         var (page, py) = FbPageOf(fb, y);
-        FbOps(fb, page).Append(Compat.Format(fb.invc, $"q {rgb} RG {lw:0.###} w {x0:0.###} {fb.pageH - py:0.###} m {x1:0.###} {fb.pageH - py:0.###} l S Q\n"));
+        FbOps(fb, page).Append(Compat.Format(fb.invc, $"q {rgb} RG {lw:0.###} w {dash}{x0:0.###} {fb.pageH - py:0.###} m {x1:0.###} {fb.pageH - py:0.###} l S Q\n"));
+    }
+
+    /// <summary>A border side's dash pattern: a dotted side's dots and gaps of its width, a dashed
+    /// side's dashes and gaps of three widths (the column and positioned claims); none for the others.</summary>
+    private static string FbDash(FbState fb, FbBoxProps p, int side, double lw)
+    {
+        if (!fb.columns || p.BorderStyles is not { } styles) return "";
+        return styles[side] switch
+        {
+            "dotted" => Compat.Format(fb.invc, $"[{lw:0.###} {lw:0.###}] 0 d "),
+            "dashed" => Compat.Format(fb.invc, $"[{3 * lw:0.###} {3 * lw:0.###}] 0 d "),
+            _ => "",
+        };
     }
 
     /// <summary>A vertical stroke from a continuous y0 down to y1, cut at the sheet bottoms.</summary>
-    private static void FbStrokeV(FbState fb, double x, double y0, double y1, string rgb, double lw)
+    private static void FbStrokeV(FbState fb, double x, double y0, double y1, string rgb, double lw, string dash = "")
     {
         if (y1 <= y0 || lw <= 0) return;
         var y = y0;
@@ -65,7 +91,7 @@ internal static partial class HtmlToPdfConverter
         {
             var (page, py) = FbPageOf(fb, y);
             var cut = Math.Min(y1, FbPageBottom(fb, page));
-            FbOps(fb, page).Append(Compat.Format(fb.invc, $"q {rgb} RG {lw:0.###} w {x:0.###} {fb.pageH - py:0.###} m {x:0.###} {fb.pageH - py - (cut - y):0.###} l S Q\n"));
+            FbOps(fb, page).Append(Compat.Format(fb.invc, $"q {rgb} RG {lw:0.###} w {dash}{x:0.###} {fb.pageH - py:0.###} m {x:0.###} {fb.pageH - py - (cut - y):0.###} l S Q\n"));
             y = cut;
         }
     }
@@ -100,28 +126,106 @@ internal static partial class HtmlToPdfConverter
         if (text.Length == 0) return;
         var (page, py) = FbPageOf(fb, baseline);
         var shown = text.Replace(' ', ' ');
-        FbOps(fb, page).Append(Compat.Format(fb.invc, $"BT {rgb} rg /{res} {fs:0.###} Tf 1 0 0 1 {x:0.###} {fb.pageH - py:0.###} Tm ({EscapePdfString(shown)}) Tj ET\n"));
+        var ops = FbOps(fb, page);
+        if (!NeedsUnicode(shown))
+        {
+            ops.Append(Compat.Format(fb.invc, $"BT {rgb} rg /{res} {fs:0.###} Tf 1 0 0 1 {x:0.###} {fb.pageH - py:0.###} Tm ({EscapePdfString(shown)}) Tj ET\n"));
+            return;
+        }
+        // A character the WinAnsi face cannot encode (a ballot box) draws as its own run in the first
+        // fallback face that has it; consecutive runs advance the pen, so nothing is measured.
+        ops.Append(Compat.Format(fb.invc, $"BT {rgb} rg 1 0 0 1 {x:0.###} {fb.pageH - py:0.###} Tm "));
+        foreach (var (segText, segFont) in SegmentByFont(shown))
+        {
+            if (segFont?.SourceFontData?.TtfData is { } ttf && page < fb.pageObjs.Count
+                && fb.pageObjs[page].Dict.Get("Resources") is Core.PdfDictionary resources
+                && resources.Get("Font") is Core.PdfDictionary fonts)
+            {
+                var (rn, hex) = Text.Type0FontEmbedder.Embed(fonts, ttf, segFont.FontName ?? "Unicode", segText, stripSpacesInBaseFont: true);
+                ops.Append(Compat.Format(fb.invc, $"/{rn} {fs:0.###} Tf <{Compat.ToHexString(hex)}> Tj "));
+            }
+            else if (FbDropPrivateUse(segText) is { Length: > 0 } drawn)
+            {
+                ops.Append(Compat.Format(fb.invc, $"/{res} {fs:0.###} Tf ({EscapePdfString(drawn)}) Tj "));
+            }
+        }
+        ops.Append("ET\n");
     }
 
     /// <summary>Paint a box: its background, its four border lines (each centred inside its band),
     /// a table's grid, a control's widget, its lines' text, then its child boxes in document order.</summary>
     private static void FbPaintTree(FbState fb, FbBox box)
     {
-        var p = box.P;
-        if (p.BgRgb is { } bg) FbFillRect(fb, box.X, box.Y, box.W, box.H, bg);
-        if (box.Img is not { UaChrome: true })
+        var alpha = FbOpenOpacity(fb, box);
+        if (box.Xform is { } xf) FbPaintTransformed(fb, box, xf);
+        else FbPaintStack(fb, box);
+        FbCloseClip(fb, alpha);
+    }
+
+    /// <summary>Paint a box and its subtree. The positioned claim paints as CSS stacks a context: the
+    /// box and its descendants in the flow first, then every positioned descendant the flow passed
+    /// (not one inside another positioned box) in document order, each painted the same way as a
+    /// unit - a page export's line boxes stand over its background picture, its white page boxes
+    /// over a picture the flow holds under them - stacked by their levels (FloatBoxStacking.cs); a box of
+    /// an overflow other than visible clips what paints after it (FloatBoxClip.cs). Other claims paint in
+    /// document order.</summary>
+    private static void FbPaintStack(FbState fb, FbBox box)
+    {
+        var rectClip = FbOpenRectClip(fb, box);
+        if (!fb.positionedClaim)
         {
-            if (p.Border.T > 0) FbStrokeH(fb, box.X, box.X + box.W, box.Y + p.Border.T / 2, p.BorderRgb, p.Border.T);
-            if (p.Border.R > 0) FbStrokeV(fb, box.X + box.W - p.Border.R / 2, box.Y, box.Y + box.H, p.BorderRgb, p.Border.R);
-            if (p.Border.B > 0) FbStrokeH(fb, box.X, box.X + box.W, box.Y + box.H - p.Border.B / 2, p.BorderRgb, p.Border.B);
-            if (p.Border.L > 0) FbStrokeV(fb, box.X + p.Border.L / 2, box.Y, box.Y + box.H, p.BorderRgb, p.Border.L);
+            FbPaintSelf(fb, box);
+            foreach (var k in box.Kids) FbPaintTree(fb, k);
+            FbCloseClip(fb, rectClip);
+            return;
         }
+        FbPaintChrome(fb, box);
+        var clip = FbOpenClipOf(fb, box);
+        FbPaintContent(fb, box);
+        var positioned = new List<(FbBox box, List<FbBox> clips)>();
+        FbPaintFlowKids(fb, box, positioned, new List<FbBox>());
+        FbPaintPositionedUnits(fb, box, positioned);
+        FbCloseClip(fb, clip);
+        FbCloseClip(fb, rectClip);
+    }
+
+    /// <summary>A box's own paint: its background, borders, grid, widget, picture and lines' text.</summary>
+    private static void FbPaintSelf(FbState fb, FbBox box)
+    {
+        FbPaintChrome(fb, box);
+        FbPaintContent(fb, box);
+    }
+
+    /// <summary>A box's background and borders (what an overflow clip of its own does not cut).</summary>
+    private static void FbPaintChrome(FbState fb, FbBox box)
+    {
+        var p = box.P;
+        FbPaintShadows(fb, box);
+        if (FbPaintRoundedChrome(fb, box)) return;
+        if (p.BgRgb is { } bg) FbFillRect(fb, box.X, box.Y, box.W, box.H, bg);
+        if (p.BgImage is not null) FbPaintBackgroundImage(fb, box);
+        else if (p.BgStripe is { } stripe) FbPaintStripe(fb, box, stripe);
+        if (box.Img is not { UaChrome: true } && !FbPaintBorderSides(fb, box))
+        {
+            if (p.Border.T > 0) FbStrokeH(fb, box.X, box.X + box.W, box.Y + p.Border.T / 2, p.BorderRgb, p.Border.T, FbDash(fb, p, 0, p.Border.T));
+            if (p.Border.R > 0) FbStrokeV(fb, box.X + box.W - p.Border.R / 2, box.Y, box.Y + box.H, p.BorderRgb, p.Border.R, FbDash(fb, p, 1, p.Border.R));
+            if (p.Border.B > 0) FbStrokeH(fb, box.X, box.X + box.W, box.Y + box.H - p.Border.B / 2, p.BorderRgb, p.Border.B, FbDash(fb, p, 2, p.Border.B));
+            if (p.Border.L > 0) FbStrokeV(fb, box.X + p.Border.L / 2, box.Y, box.Y + box.H, p.BorderRgb, p.Border.L, FbDash(fb, p, 3, p.Border.L));
+        }
+    }
+
+    /// <summary>A box's own content: its picture, grid, widget, column extras and lines' text.</summary>
+    private static void FbPaintContent(FbState fb, FbBox box)
+    {
         if (box.Img is not null) FbPaintReplaced(fb, box);
         if (box.Grid is { } grid) FbPaintGrid(fb, grid);
         if (box.Ctl is not null) FbPaintControl(fb, box);
         if (fb.columns) FbPaintColumnExtras(fb, box);
-        foreach (var line in box.Lines) FbPaintLineRuns(fb, line);
-        foreach (var k in box.Kids) FbPaintTree(fb, k);
+        foreach (var line in box.Lines)
+        {
+            FbPaintInlineFrames(fb, line);
+            FbPaintLineRuns(fb, line);
+        }
     }
 
     /// <summary>A line's text as one string per run of items in one style (the spaces between

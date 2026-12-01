@@ -5,6 +5,18 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>The widest min-content among the grids a cell holds - nested ones and those standing as bands; 0 where it holds none.</summary>
+    private static double NestedGridsMinContentPt(MetricTableState mt, MetricCell mc)
+    {
+        var w = 0.0;
+        if (mc.SubTables is { Count: > 0 } subs)
+            foreach (var sub in subs) w = Math.Max(w, MetricGridMinContentPt(mt, sub, mc));
+        if (mc.DivSegs is { Count: > 0 } segs && mt.mps.nestedTables is { } grids)
+            foreach (var sg in segs)
+                if (sg.NestedTable >= 0 && sg.NestedTable < grids.Count) w = Math.Max(w, MetricGridMinContentPt(mt, grids[sg.NestedTable], mc));
+        return w;
+    }
+
     /// <summary>A UA percentage grid solves its columns from the declared shares alone.</summary>
     /// <remarks>The share resolves against the column span itself — the available width less
     /// one border-spacing per boundary — and NOT against a body-margin inset of it. Probed on
@@ -36,6 +48,9 @@ internal static partial class HtmlToPdfConverter
                                 mt.minCol[c] = Math.Max(mt.minCol[c], MeasureFaceText(
                                     CellFaceName(mt.face, mt.boldFace, r[c]), seg, r[c].FontSize ?? mt.mps.fontSize) + 2 * mt.p);
                     var sidePads = c < r.Count ? CellPadLeftExtra(r[c], mt.p) + CellPadRightExtra(r[c], mt.p) : 0;
+                    // (a nested grid cannot be narrower than its own columns' widest words side by side)
+                    if (c < r.Count && r[c].ColSpan <= 1 && mt.stdSerif && !mt.mps.uaFormCells && !mt.mps.ptFormCells)
+                        mt.minCol[c] = Math.Max(mt.minCol[c], NestedGridsMinContentPt(mt, r[c]) + sidePads);
                     // (the pt form column's min is its cells' min-content whole: the glued label,
                     //  the control's advance, an inline-block span's box, with the cell's pads)
                     if (mt.mps.ptFormCells && c < r.Count && r[c].ColSpan <= 1 && !r[c].Phantom)
@@ -332,7 +347,9 @@ internal static partial class HtmlToPdfConverter
     /// <summary>A collapsed grid fits its declared boxes into the available span before the columns are solved.</summary>
     private static void SolveMetricCollapseBoxes(MetricTableState mt)
     {
-        if (mt.collapseBoxW > 0 && mt.nCols > 0)
+        // (a bordered UA grid of percent columns is already solved by its bordered fit: its shares stand)
+        var sharesStand = mt.stdSerif && mt.mps.bordered && mt.colPct.Any(share => share > 0);
+        if (mt.collapseBoxW > 0 && mt.nCols > 0 && !sharesStand)
         {
             mt.cbAvail = mt.availW - mt.symInsetPt - mt.collapseBoxW;
             mt.cbDeclBox = new double[mt.nCols];
@@ -411,6 +428,10 @@ internal static partial class HtmlToPdfConverter
             // demanding a leading digit silently drops such a column to auto width.
             var pctM = SafeRegex.Match(value,
                 @"style\s*=\s*[""'][^""']*(?<![-\w])width\s*:\s*(\d*\.?\d+)\s*%", RegexOptions.IgnoreCase);
+            // (…and the share its width ATTRIBUTE states is the same share - probed: `<col width="66%"/>`
+            //  beside a 34% one seats the second column 0.66 of the table in)
+            if (!pctM.Success)
+                pctM = SafeRegex.Match(value, @"(?<![-\w])width\s*=\s*[""']?(\d*\.?\d+)\s*%", RegexOptions.IgnoreCase);
             // An ABSOLUTE colgroup width is a MINIMUM on its column, kept in its own slot so it
             // cannot disturb the cell-declared widths (a declared width on a text column is
             // deliberately not pinned - pinning one once wrapped a cell onto a 61st page).
@@ -502,10 +523,11 @@ internal static partial class HtmlToPdfConverter
                 // lands at 561.75 − the 19/98/91 px columns; the report's
                 // width=84% colspan=3 cell must not widen its middle columns).
                 if ((mt.rtl || (!mt.stdSerif && mt.wrapperStacks)) && cSpan > 1) continue;
-                // (a quirks UA grid's spanning cells floor their columns once every plain share is
-                //  known - the pass below - so a span's width never widens columns that already
-                //  hold it: MEASURED, the evaluation form's `width=552 colspan=2` cells over 360 + 192)
-                if (mt.stdSerif && _quirksRowStrut && cSpan > 1 && r[c].WidthPx > 0 && !r[c].WidthPxStyle) continue;
+                // (a UA grid's spanning cells floor their columns once every plain share is known - the
+                //  pass below - so a span's width never widens columns that already hold it: MEASURED, the
+                //  quirks evaluation form's `width=552 colspan=2` cells over 360 + 192; Chrome, a `td.lbl {
+                //  width: 12cm }` label spanning both columns of a 15 cm grid whose labels already hold 12 cm)
+                if (mt.stdSerif && cSpan > 1 && r[c].WidthPx > 0 && !r[c].WidthPxStyle) continue;
                 // a plain cell's share is its column's; a spanning cell's share is
                 // distributed over its span once every plain share is known (below)
                 if (r[c].WidthPct > 0 && cSpan == 1)
@@ -525,9 +547,9 @@ internal static partial class HtmlToPdfConverter
                     }
                 }
             }
-        // (the quirks UA grid's spanning pixel cells, deferred above: a span whose columns already
+        // (the UA grid's spanning pixel cells, deferred above: a span whose columns already
         //  hold its width floors nothing; one they fall short of takes the calibrated equal split)
-        if (mt.stdSerif && _quirksRowStrut)
+        if (mt.stdSerif)
             foreach (var r in mt.rows)
                 for (var c = 0; c < r.Count; c++)
                 {

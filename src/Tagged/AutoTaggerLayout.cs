@@ -626,7 +626,7 @@ internal static partial class AutoTagger
             var j = i + 1;
             if (n >= 2 && ListBodyX(lines[i]) is null)
                 while (j < lines.Count && cells[j].Count == n && ListBodyX(lines[j]) is null && !OpensWithRaisedMark(lines[j])
-                       && LastLineY(lines[j - 1]) - FirstLineY(lines[j]) < ParagraphPitchFactor * Math.Max(lines[j].Size, lines[j - 1].Size))
+                       && (RowGap(lines, j) < ParagraphPitchFactor * Math.Max(lines[j].Size, lines[j - 1].Size) || EvenGridRow(lines, cells, i, j)))
                     j++;
             if (n >= 2 && j - i >= 2 && !NumberedHeadings(lines, i, j) && TextTable(lines, cells, i, j, figures) is { } found)
             {
@@ -656,6 +656,30 @@ internal static partial class AutoTagger
             i = n >= 2 && j - i >= 2 ? j : i + 1;
         }
         return tables;
+    }
+
+    // Rows of an even grid stand one distance apart, give or take this share of their size.
+    private const double EvenPitchTolerance = 0.1;
+    // ... and within this many line sizes of each other (labels in a diagram's boxes line up further apart).
+    private const double GridPitchFactor = 4.0;
+
+    /// <summary>The distance from the line over <paramref name="row"/> down to it: from the last line of the one to the
+    /// first line of the other.</summary>
+    private static double RowGap(List<Line> lines, int row) => LastLineY(lines[row - 1]) - FirstLineY(lines[row]);
+
+    /// <summary>Whether the line <paramref name="row"/>, standing further under the line over it than a paragraph's lines
+    /// do, is the next row of an even grid: it stands within a grid's pitch, every cell of it starts where the cell over it starts, and a third line of as
+    /// many cells - the one before the two (no earlier than <paramref name="first"/>) or the one after - stands the same
+    /// distance away with its cells starting there too. Rows set far apart at one pitch, column under column, are a
+    /// table's; two lines far apart that merely split alike are not.</summary>
+    private static bool EvenGridRow(List<Line> lines, List<List<(double X, double R)>> cells, int first, int row)
+    {
+        bool Under(int r) => r - 1 >= first && r < lines.Count && cells[r].Count == cells[r - 1].Count
+                             && ListBodyX(lines[r]) is null && !OpensWithRaisedMark(lines[r])
+                             && Enumerable.Range(0, cells[r].Count).All(c => Math.Abs(cells[r][c].X - cells[r - 1][c].X) <= AlignTolerance);
+        bool SamePitch(int r) => Under(r) && Math.Abs(RowGap(lines, r) - RowGap(lines, row)) <= EvenPitchTolerance * lines[row].Size;
+        return RowGap(lines, row) < GridPitchFactor * Math.Max(lines[row].Size, lines[row - 1].Size)
+               && Under(row) && (SamePitch(row - 1) || SamePitch(row + 1));
     }
 
     // A note's number opening its line is raised over the line's baseline by at least this share of the line's size, and

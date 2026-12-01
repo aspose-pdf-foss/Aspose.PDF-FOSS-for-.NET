@@ -118,6 +118,10 @@ public partial class Table : BaseParagraph
     /// room and collapses its columns to per-character wraps.</summary>
     internal double UsableWidthOverride { get; set; }
 
+    /// <summary>Set for a table laid out in a column of a floating box: columns it does not
+    /// declare share the column's width when their default pitch would overrun it.</summary>
+    internal bool FitUndeclaredColumnsToBand { get; set; }
+
     private double GetTableUsableWidth(Page page)
     {
         if (UsableWidthOverride > 0) return UsableWidthOverride;

@@ -21,13 +21,21 @@ internal static class Pkcs12Parser
     /// <summary>Parse PFX and extract the first certificate (DER) and RSA private key.</summary>
     public static (byte[] certificateDer, RsaKey privateKey) Parse(byte[] pfxData, string password)
     {
+        var (certificateDer, privateKey, _) = ParseWithChain(pfxData, password);
+        return (certificateDer, privateKey);
+    }
+
+    /// <summary>The keyed certificate, its key, and the bag's other certificates (the chain the exporter packed) in
+    /// the bag's order.</summary>
+    public static (byte[] certificateDer, RsaKey privateKey, List<byte[]> others) ParseWithChain(byte[] pfxData, string password)
+    {
         var r = new Asn1Reader(pfxData).ReadSequence();
         r.ReadInteger(); // version (3)
         var authSafe = ReadContentInfo(r);
 
         // authSafe is a SEQUENCE of ContentInfo
         var safeContents = new Asn1Reader(authSafe).ReadSequence();
-        byte[]? certDer = null;
+        var certs = new List<byte[]>();
         RsaKey? key = null;
 
         while (safeContents.HasData)
@@ -40,7 +48,7 @@ internal static class Pkcs12Parser
             {
                 // Unencrypted SafeContents (or contains encrypted bags)
                 var octetData = content.ReadOctetString();
-                (certDer, key) = ParseSafeBags(octetData, password, certDer, key);
+                key = ParseSafeBags(octetData, password, certs, key);
             }
             else if (contentType == OidEncryptedData)
             {
@@ -81,16 +89,49 @@ internal static class Pkcs12Parser
                 }
                 else continue;
 
-                (certDer, key) = ParseSafeBags(decrypted, password, certDer, key);
+                key = ParseSafeBags(decrypted, password, certs, key);
             }
         }
 
-        return (certDer ?? throw new InvalidOperationException("No certificate found in PFX"),
-                key ?? throw new InvalidOperationException("No private key found in PFX"));
+        if (certs.Count == 0) throw new InvalidOperationException("No certificate found in PFX");
+        if (key is null) throw new InvalidOperationException("No private key found in PFX");
+        // A PFX carries its chain as often as not: the certificate signed with is the one whose key this is,
+        // not the first bag (an exporter may lead with the CA).
+        var own = CertificateOfKey(certs, key) ?? certs[0];
+        var others = new List<byte[]>();
+        foreach (var der in certs) if (!ReferenceEquals(der, own)) others.Add(der);
+        return (own, key, others);
     }
 
-    /// <returns>The certificate and key found so far: the first of each the bags hold, or the ones passed in.</returns>
-    private static (byte[]? certDer, RsaKey? key) ParseSafeBags(byte[] data, string password, byte[]? certDer, RsaKey? key)
+    private static byte[] Unsigned(byte[] value)
+    {
+        var start = 0;
+        while (start < value.Length - 1 && value[start] == 0) start++;
+        return start == 0 ? value : value.Skip(start).ToArray();
+    }
+
+    private static byte[]? CertificateOfKey(List<byte[]> certs, RsaKey key)
+    {
+        foreach (var der in certs)
+        {
+            try
+            {
+                using var cert = Compat.LoadCertificate(der);
+                using var rsa = System.Security.Cryptography.X509Certificates.RSACertificateExtensions.GetRSAPublicKey(cert);
+                if (rsa is not null && rsa.ExportParameters(false).Modulus is { } modulus
+                    && Unsigned(modulus).AsSpan().SequenceEqual(Unsigned(key.Modulus)))
+                    return der;
+            }
+            catch
+            {
+                // an unreadable certificate is not the key's
+            }
+        }
+        return null;
+    }
+
+    /// <returns>The key found so far (the first the bags hold, or the one passed in); every certificate bag is added to <paramref name="certs"/>.</returns>
+    private static RsaKey? ParseSafeBags(byte[] data, string password, List<byte[]> certs, RsaKey? key)
     {
         var bags = new Asn1Reader(data).ReadSequence();
         while (bags.HasData)
@@ -106,7 +147,7 @@ internal static class Pkcs12Parser
                 if (certType == OidX509Certificate)
                 {
                     var certData = certBag.ReadContextConstructed(0);
-                    certDer ??= certData.ReadOctetString();
+                    certs.Add(certData.ReadOctetString());
                 }
             }
             else if (bagType == OidPkcs8ShroudedKeyBag)
@@ -121,7 +162,7 @@ internal static class Pkcs12Parser
                 key ??= RsaKey.FromPkcs8(bagValue.ReadRawTlv());
             }
         }
-        return (certDer, key);
+        return key;
     }
 
     private static RsaKey DecryptPkcs8ShroudedKey(Asn1Reader reader, string password)

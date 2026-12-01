@@ -74,7 +74,8 @@ internal static partial class HtmlToPdfConverter
             wrapperStacks: (profile.uaStdSerif && !profile.deadExternalCss) || profile.ptReportDoc,
             // (...and a sheet sized to an in-cell declared box keeps no body inset on the right of
             //  its grids either: the content box already spans the overflow)
-            symInsetPt: profile.bodyZeroMargin || profile.inCellSheet ? 0.0 : UaBodyMarginPt,
+            // (...nor do the grids of a page laid out in its centred wrapper box: they span that box)
+            symInsetPt: profile.bodyZeroMargin || profile.inCellSheet || profile.wrapperBoxDoc ? 0.0 : UaBodyMarginPt,
             // (on a sheet a min-floor grid grew, an auto-width table keeps the inset on its right)
             keepRightInset: profile.minFloorSheet,
             ptFormCells: profile.ptFormDoc,

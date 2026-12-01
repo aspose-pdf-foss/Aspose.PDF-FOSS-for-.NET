@@ -74,6 +74,8 @@ private sealed class BlockTextState
     public double marginTop;
     public double pageHeight;
     public double pageWidth;
+    // The right inset the flow's text box keeps inside the content box (see UaFlowTextInsetPt).
+    public double flowTextInsetPt;
     // The emphasis-run writer's cursor: where the next run starts, the colour currently
     // selected, and how far the run reaches once the face and colour runs have narrowed it.
     public int fPos;

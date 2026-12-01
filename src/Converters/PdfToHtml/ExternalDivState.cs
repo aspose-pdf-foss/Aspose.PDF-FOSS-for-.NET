@@ -60,6 +60,9 @@ private sealed class ExternalDivState
     // text it also emits as selectable spans.
     public bool emitPngBackground;
     public bool hasBackdrop;
+    // The page box and layer classes of a page whose box differs from the first page's; null when
+    // the structural classes carry the page's measures.
+    public (int Box, int Width, int Height)? ownBox;
     // The band the page keeps under RemoveEmptyAreasOnTopAndBottom; null when the page keeps its height.
     public Converters.PdfToHtmlConverter.ContentBand? band;
     // Text layer classes come from the document-wide counter: after a backdrop
@@ -79,6 +82,8 @@ private sealed class ExternalDivState
     public int htmlPageNumber = 0;
     public HtmlSaveOptions? options = null;
     public bool dispatchPngBackground = false;
+    /// <summary>A page SVG written as a file is first offered to the caller's resource strategy.</summary>
+    public bool dispatchSvgBackdrop = false;
     public bool embedResources = false;
     public bool inlineSvg = false;
 }

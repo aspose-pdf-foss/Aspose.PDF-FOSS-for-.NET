@@ -31,6 +31,7 @@ public sealed partial class Document
             return;
         var hl = new HtmlFragmentLayoutState();
         hl.html = html;
+        hl.doc = this;
         hl.flow = flow;
         hl.page = page;
         hl.tb = tb;
@@ -41,7 +42,8 @@ public sealed partial class Document
         hl.marginRight = marginRight;
         hl.marginTop = marginTop;
         hl.marginBottom = marginBottom;
-        (hl.htmlContent, var inlineSvgs) = Converters.HtmlToPdfConverter.ExtractInlineSvgs(Converters.HtmlToPdfConverter.InlineFragmentSheet(Converters.HtmlToPdfConverter.ApplyKnockoutTextBindings(hl.html.HtmlContent ?? "")));
+        (hl.htmlContent, var inlineSvgs) = Converters.HtmlToPdfConverter.ExtractInlineSvgs(Converters.HtmlToPdfConverter.InlineFragmentSheet(Converters.HtmlToPdfConverter.ApplyKnockoutTextBindings(hl.html.HtmlContent ?? ""),
+            hl.html.HtmlLoadOptions is { BasePathAutoDerived: false } options ? options.BasePath : null));
         hl.htmlColor = hl.html.TextState?.ForegroundColor;
         hl.htmlFragmentLinkEmitted = false;
 
@@ -49,6 +51,7 @@ public sealed partial class Document
 
         hl.htmlFrames = Converters.HtmlToPdfConverter.FramedBlockSpans(hl.htmlContent);
         hl.htmlOpenFrames = new List<(int Index, int Slot, double Top)>();
+        var fragStartY = SpendFragmentTopMargin(hl);
         if (hl.html.HtmlLoadOptions?.PageInfo is { MarginAssigned: true } mfPi)
         {
             LayoutMarginAssignedFragment(hl, mfPi);
@@ -104,6 +107,7 @@ public sealed partial class Document
         {
             LayoutHtmlPlainFragment(hl, inlineSvgs);
         }
+        CloseFragmentBox(hl, fragStartY);
     }
 
 }

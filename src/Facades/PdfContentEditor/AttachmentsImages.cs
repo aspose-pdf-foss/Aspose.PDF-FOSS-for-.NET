@@ -38,7 +38,7 @@ public sealed partial class PdfContentEditor
         if (arrObj is null) ef.Set("Names", arr);
         var fs = BuildFileSpec(name, data);
         if (!string.IsNullOrEmpty(description))
-            fs.Set("Desc", Latin1(description));
+            fs.Set("Desc", TextString(description));
         arr.Add(Latin1(name));
         arr.Add(fs);
     }

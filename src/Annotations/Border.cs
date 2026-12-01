@@ -70,11 +70,23 @@ public sealed class Border
     }
     private BorderStyle _style = BorderStyle.Solid;
 
-    /// <summary>Border effect (cloudy, none).</summary>
-    public BorderEffect Effect { get; set; } = BorderEffect.None;
+    /// <summary>Border effect (cloudy, none). Bound to the annotation's /BE /S entry when
+    /// this border belongs to an annotation (mirrors <see cref="Width"/>).</summary>
+    public BorderEffect Effect
+    {
+        get => Owner is Annotation a ? a.GetBorderEffectValue() : _effect;
+        set { _effect = value; if (Owner is Annotation a) a.SetBorderEffectValue(value, EffectIntensity); }
+    }
+    private BorderEffect _effect = BorderEffect.None;
 
-    /// <summary>Intensity of the border effect.</summary>
-    public int EffectIntensity { get; set; }
+    /// <summary>Intensity of the border effect. Bound to the annotation's /BE /I entry when
+    /// this border belongs to an annotation.</summary>
+    public int EffectIntensity
+    {
+        get => Owner is Annotation a ? a.GetBorderEffectIntensityValue() : _effectIntensity;
+        set { _effectIntensity = value; if (Owner is Annotation a) a.SetBorderEffectValue(Effect, value); }
+    }
+    private int _effectIntensity;
 
     /// <summary>Horizontal corner radius for rounded rectangle borders.</summary>
     public double HCornerRadius { get; set; }
@@ -110,4 +122,76 @@ public enum BorderEffect
 {
     None,
     Cloudy,
+}
+
+/// <summary>The scalloped outline of a cloudy border (PDF 32000 §12.5.4, /BE /S /C): a closed
+/// path redrawn as a run of arcs that bulge outward, larger with the effect's intensity.</summary>
+internal static class CloudyBorder
+{
+    /// <summary>The length of one scallop's chord, in points, per unit of intensity.</summary>
+    private const double ChordPerIntensity = 7.9;
+
+    /// <summary>How far a scallop rises above its chord, as a share of the chord.</summary>
+    private const double RiseShare = 0.27;
+
+    /// <summary>The control-point lift that carries a cubic through a rise of one unit at mid-chord.</summary>
+    private const double CubicLift = 4.0 / 3.0;
+
+    /// <summary>The pieces an ellipse is walked in before it is scalloped.</summary>
+    private const int EllipseSteps = 72;
+
+    /// <summary>How far, in points, the scallops of this intensity reach outside the path they follow.</summary>
+    internal static double Reach(int intensity) => ChordPerIntensity * intensity * RiseShare;
+
+    /// <summary>The corners of the ellipse inscribed in a box, walked counter-clockwise.</summary>
+    internal static List<(double X, double Y)> Ellipse(double x, double y, double w, double h)
+    {
+        var points = new List<(double X, double Y)>(EllipseSteps);
+        for (var i = 0; i < EllipseSteps; i++)
+        {
+            var t = 2 * Math.PI * i / EllipseSteps;
+            points.Add((x + w / 2 + w / 2 * Math.Cos(t), y + h / 2 + h / 2 * Math.Sin(t)));
+        }
+        return points;
+    }
+
+    /// <summary>Append the closed path through <paramref name="corners"/> as scallops: every
+    /// edge is cut into whole chords of about the intensity's length and each chord becomes
+    /// an arc on the outer side of the path.</summary>
+    internal static void AppendPath(Content.ContentStreamBuilder b, IReadOnlyList<(double X, double Y)> corners, int intensity)
+    {
+        if (corners.Count < 2) return;
+        var chord = ChordPerIntensity * Math.Max(1, intensity);
+        double area = 0;
+        for (var i = 0; i < corners.Count; i++)
+        {
+            var (ax, ay) = corners[i];
+            var (bx, by) = corners[(i + 1) % corners.Count];
+            area += ax * by - bx * ay;
+        }
+        // The outer side lies to the right of an edge walked counter-clockwise.
+        var side = area >= 0 ? 1.0 : -1.0;
+        b.MoveTo(corners[0].X, corners[0].Y);
+        var (fromX, fromY) = corners[0];
+        for (var i = 0; i < corners.Count; i++)
+        {
+            var (toX, toY) = corners[(i + 1) % corners.Count];
+            double dx = toX - fromX, dy = toY - fromY;
+            var length = Math.Sqrt(dx * dx + dy * dy);
+            // A short step (an ellipse's) is gathered with the next ones until a chord is full.
+            if (length < chord && i < corners.Count - 1) continue;
+            if (length <= 0) continue;
+            var pieces = Math.Max(1, (int)Math.Round(length / chord));
+            double lift = length / pieces * RiseShare * CubicLift;
+            double ox = dy / length * side * lift, oy = -dx / length * side * lift;
+            for (var k = 1; k <= pieces; k++)
+            {
+                double sx = fromX + dx * (k - 1) / pieces, sy = fromY + dy * (k - 1) / pieces;
+                double ex = fromX + dx * k / pieces, ey = fromY + dy * k / pieces;
+                b.CurveTo(sx + ox, sy + oy, ex + ox, ey + oy, ex, ey);
+            }
+            (fromX, fromY) = (toX, toY);
+        }
+        b.ClosePath();
+    }
 }

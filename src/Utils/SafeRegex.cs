@@ -59,11 +59,24 @@ internal static class SafeRegex
         return null;
     }
 
+    /// <summary>The patterns built for the shorter inputs, interpreted: the static Regex calls remember only a
+    /// handful, and a caller that applies hundreds of patterns to small inputs - the HTML converter over a page's
+    /// tags and style values - would parse nearly every pattern again on every call.</summary>
+    private static readonly ConcurrentDictionary<(string Pattern, RegexOptions Options), Regex> Kept = new();
+
+    private static Regex KeptFor(string pattern, RegexOptions options)
+    {
+        var key = (pattern, options);
+        if (Kept.TryGetValue(key, out var regex)) return regex;
+        if (Kept.Count >= PatternsKept) Kept.Clear();
+        return Kept.GetOrAdd(key, k => new Regex(k.Pattern, k.Options, RegexLimits.Timeout));
+    }
+
     public static bool IsMatch(string input, string pattern, RegexOptions options = RegexOptions.None)
     {
         options |= RegexOptions.CultureInvariant;
         if (CompiledFor(input, pattern, options) is { } compiled) return IsMatch(compiled, input);
-        try { return Regex.IsMatch(input, pattern, options, RegexLimits.Timeout); }
+        try { return KeptFor(pattern, options).IsMatch(input); }
         catch (RegexMatchTimeoutException) { return false; }
     }
 
@@ -83,7 +96,7 @@ internal static class SafeRegex
     {
         options |= RegexOptions.CultureInvariant;
         if (CompiledFor(input, pattern, options) is { } compiled) return Match(compiled, input);
-        try { return Regex.Match(input, pattern, options, RegexLimits.Timeout); }
+        try { return KeptFor(pattern, options).Match(input); }
         catch (RegexMatchTimeoutException) { return System.Text.RegularExpressions.Match.Empty; }
     }
 
@@ -109,7 +122,7 @@ internal static class SafeRegex
     {
         options |= RegexOptions.CultureInvariant;
         if (CompiledFor(input, pattern, options) is { } compiled) return Matches(compiled, input);
-        return new SafeMatchCollection(Regex.Matches(input, pattern, options, RegexLimits.Timeout));
+        return new SafeMatchCollection(KeptFor(pattern, options).Matches(input));
     }
 
     public static SafeMatchCollection Matches(Regex regex, string input)
@@ -126,7 +139,7 @@ internal static class SafeRegex
     {
         options |= RegexOptions.CultureInvariant;
         if (CompiledFor(input, pattern, options) is { } compiled) return Replace(compiled, input, replacement);
-        try { return Regex.Replace(input, pattern, replacement, options, RegexLimits.Timeout); }
+        try { return KeptFor(pattern, options).Replace(input, replacement); }
         catch (RegexMatchTimeoutException) { return input; }
     }
 
@@ -134,7 +147,7 @@ internal static class SafeRegex
     {
         options |= RegexOptions.CultureInvariant;
         if (CompiledFor(input, pattern, options) is { } compiled) return Replace(compiled, input, evaluator);
-        try { return Regex.Replace(input, pattern, evaluator, options, RegexLimits.Timeout); }
+        try { return KeptFor(pattern, options).Replace(input, evaluator); }
         catch (RegexMatchTimeoutException) { return input; }
     }
 
@@ -166,7 +179,7 @@ internal static class SafeRegex
     {
         options |= RegexOptions.CultureInvariant;
         if (CompiledFor(input, pattern, options) is { } compiled) return Split(compiled, input);
-        try { return Regex.Split(input, pattern, options, RegexLimits.Timeout); }
+        try { return KeptFor(pattern, options).Split(input); }
         catch (RegexMatchTimeoutException) { return new[] { input }; }
     }
 

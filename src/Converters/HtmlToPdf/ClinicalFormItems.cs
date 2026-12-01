@@ -31,7 +31,7 @@ internal static partial class HtmlToPdfConverter
             {
                 case "text": Run(cf, a.Style, a.Style == 3 ? CfSmallFs : CfFs, x, baseline, a.Text); break;
                 case "radio": RadioInk(cf, x, baseline); break;
-                case "iinput": BoxInk(cf, x, baseline - CfInlineBaseOff, CfInlineInputW, CfInlineInputH); break;
+                case "iinput": UaInputInk(cf, x, baseline, a.Placeholder); break;
             }
         cf.bot = cf.lineHasInput ? lineBot : baseline + CfLineDesc;
         cf.prevWasBox = cf.lineHasInput;

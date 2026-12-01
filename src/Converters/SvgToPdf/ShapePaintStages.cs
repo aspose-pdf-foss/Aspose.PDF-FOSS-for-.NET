@@ -16,7 +16,7 @@ internal static partial class SvgToPdfConverter
         var url = ParseUrlRef(sr.strokeVal);
         if (url is not null && sr.ctx.Defs.TryGetValue(url, out var gradEl) && IsGradient(gradEl))
         {
-            var (r, g, b) = AverageGradientColor(gradEl, sr.ctx);
+            var (r, g, b) = AverageGradientColor(gradEl, sr.ctx, blendShared: true);
             sr.sb.Append($"{F(r)} {F(g)} {F(b)} RG\n");
         }
         else if (url is null)

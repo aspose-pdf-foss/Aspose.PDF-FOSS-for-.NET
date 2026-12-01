@@ -5,6 +5,54 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>The top and bottom margins the sheet states for a paragraph - its `p` rule's shorthand or longhands
+    /// over a universal reset - in points at the given font size; null where the sheet states neither side.</summary>
+    private static (double Top, double Bottom)? SheetParagraphMargins(IReadOnlyDictionary<string, Dictionary<string, string>> css, double fontPt)
+    {
+        double? top = null, bottom = null;
+        foreach (var key in new[] { "*", "p" })
+        {
+            if (!css.TryGetValue(key, out var rule)) continue;
+            if (rule.TryGetValue("margin", out var margin) && CssSideValues(StripImportant(margin).Trim()) is { } sides)
+            {
+                top = ChainLenPt(sides[0], fontPt);
+                bottom = ChainLenPt(sides[2], fontPt);
+            }
+            if (rule.TryGetValue("margin-top", out var mt)) top = ChainLenPt(StripImportant(mt).Trim(), fontPt);
+            if (rule.TryGetValue("margin-bottom", out var mb)) bottom = ChainLenPt(StripImportant(mb).Trim(), fontPt);
+        }
+        if (top is null && bottom is null) return null;
+        return (Math.Max(0, top ?? UaParagraphMarginPt), Math.Max(0, bottom ?? UaParagraphMarginPt));
+    }
+
+    /// <summary>The top margin of a UA cell's paragraphs joins the cell's top padding; the bottom margin is returned
+    /// for the cell's height: the UA's 1.12 em each, or the ones the sheet's `p` rule states.</summary>
+    private static double SeatCellParagraphMargins(MetricTableState mt, MetricCell mc, double cellFs)
+    {
+        if (!mt.stdSerif || mc.ParaBlocks <= 0) return 0;
+        if (SheetParagraphMargins(mt.css, cellFs) is var (sheetTop, sheetBottom))
+        {
+            mc.PadTopPt += sheetTop;
+            return sheetBottom;
+        }
+        mc.PadTopPt = Math.Max(mc.PadTopPt, UaParagraphMarginPt);
+        return UaParagraphMarginPt;
+    }
+
+    /// <summary>A styled picture that opens the cell with a break straight after it is an inline box on the first
+    /// line: where it is no taller than the line's ascent it stands on the baseline and the line box is its band
+    /// (the empty line the break left is that line, not one more).</summary>
+    private static void SeatStyledImgOnItsLine(MetricTableState mt, MetricCell mc, double cellFs, double cellLine)
+    {
+        mc.ImgLineAbovePt = mc.ImgLineBelowPt = 0;
+        if (!mc.ImgStyleSized || mc.ImgBytes is null || mc.Lines.Length < 2 || mc.Lines[0].Trim().Length > 0) return;
+        var drop = CellDropOf(mt.fm, mc, cellFs, cellLine);
+        if (mc.ImgHPt > drop) return;
+        mc.Lines = mc.Lines[1..];
+        mc.ImgLineAbovePt = drop - mc.ImgHPt;
+        mc.ImgLineBelowPt = cellLine - drop;
+    }
+
     /// <summary>One cell's wrap: its face, its line boxes and the natural width its column must hold.</summary>
     private static bool MeasureMetricCell(MetricTableState mt, List<MetricCell> r, int c)
     {
@@ -23,7 +71,8 @@ internal static partial class HtmlToPdfConverter
             // a cell holding only its checkbox holds the checkbox's line box
             else if (mc.LeadCheckboxName is not null)
                 emptyContent = Math.Max(mc.ImgHPt, MetricCheckboxLineHeight(mt.mps, mt.stdSerif, mt.wrapperStacks, mt.face, mt.fm, mc, cellFs0));
-            else emptyContent = mc.ImgHPt;
+            // (a styled picture alone in its cell stands inside its own vertical margins)
+            else emptyContent = mc.ImgHPt + (mc.ImgStyleSized ? mc.ImgMarginTopPt + mc.ImgMarginBottomPt : 0);
             // …and a cell holding only its text input holds the input's box
             if (mc.InputBoxes is { Count: > 0 }) emptyContent = Math.Max(emptyContent, MetricInputsLineBoxPt(mc));
             mc.ContentH = emptyContent + mc.PadTopPt + mc.PadBottomPt;
@@ -52,6 +101,9 @@ internal static partial class HtmlToPdfConverter
     /// <summary>A nested grid's height, solved the way its render will solve it: its rows' bands
     /// (content or strut, padding, a declared height) and the spacing around them.</summary>
     private static double MetricGridHeightPt(MetricTableState host, string html, MetricCell hostCell, double availW)
+        => NestedGridMeasure(host, html, hostCell, NestedGridMeasureKind.Height, availW, () => SolveMetricGridHeightPt(host, html, hostCell, availW));
+
+    private static double SolveMetricGridHeightPt(MetricTableState host, string html, MetricCell hostCell, double availW)
     {
         var mt = ParseMetricTable(host.doc, html, host.css, host.marginLeft, availW, host.pageWidth,
             host.pageHeight, host.marginTop, host.marginBottom, GridTypoCell(hostCell).Face ?? host.face, CellFm(host.fm, GridTypoCell(hostCell)),
@@ -74,12 +126,15 @@ internal static partial class HtmlToPdfConverter
             if (r.Count > 0)
             {
                 var content = mt.tableHasText && !mt.mps.uaBlockCells && !MetricRowTextAllRowStyled(r) ? mt.lineH : 0;
+                var ownBox = 0.0;
                 foreach (var mc in r)
                 {
                     if (mc.RowSpan <= 1) content = Math.Max(content, mc.ContentH);
                     if (mt.mps.uaBlockCells) content = Math.Max(content, mc.HeightStylePt);
+                    // (as the render bands it: a middle-aligned cell stands its height= and its paddings)
+                    if (mt.stdSerif && CellCentresInItsHeight(mc)) ownBox = Math.Max(ownBox, mc.HeightAttrPt + mc.PadTopPt + mc.PadBottomPt + 2 * mt.p);
                 }
-                band = content + 2 * mt.p;
+                band = Math.Max(content + 2 * mt.p, ownBox);
                 if (ri < mt.mps.rowHeights.Count && mt.mps.rowHeights[ri] > band) band = mt.mps.rowHeights[ri];
             }
             h += band + mt.s;
@@ -316,11 +371,19 @@ internal static partial class HtmlToPdfConverter
         if (mc.ImgPlaceholder && mc.ImgWPt > 0)
             minW = Math.Max(minW, mc.ImgWPt + 2 * BrokenImageBevelPt
                 + (mc.ImgRemoteBroken ? 2 * RemoteBrokenImageGutterPt : 0) + mcPads);
+        // ...and so does the box a picture's own style states
+        if (mc.ImgStyleSized && mc.ImgWPt > 0 && mc.ImgWFrac <= 0) minW = Math.Max(minW, mc.ImgWPt + mcPads);
         if (mc.DivSegs is { Count: > 0 } mSegs)
             foreach (var mSeg in mSegs)
             {
                 // (a div stating its own box is that wide at least)
                 if (mSeg.BoxOpen && mSeg.BoxWidthPt > 0) minW = Math.Max(minW, mSeg.BoxWidthPt + mcPads);
+                // (a grid standing as a band holds the column open at its own min-content, as a nested grid does)
+                if (mSeg.NestedTable >= 0 && mt.stdSerif && !mt.mps.uaFormCells && mt.mps.nestedTables is { } bandGrids && mSeg.NestedTable < bandGrids.Count)
+                {
+                    minW = Math.Max(minW, MetricGridMinContentPt(mt, bandGrids[mSeg.NestedTable], mc) + mcPads);
+                    continue;
+                }
                 if (mSeg.Runs is not null)
                 {
                     minW = Math.Max(minW, StyledMinContentPt(mt.face, mt.boldFace,
@@ -394,9 +457,10 @@ internal static partial class HtmlToPdfConverter
         // A <p> inside a UA-grid cell keeps its UA block margins: 1.12 em above the first
         // line and below the last (measured: the surgery-lights rows band 43.0 = 13.44 +
         // 13.5 + 13.44 + the cell chrome; the calibrated blank-line gap stays between p's).
-        var paraMargin = mt.stdSerif && mc.ParaBlocks > 0 ? UaParagraphMarginPt : 0;
-        if (paraMargin > 0) mc.PadTopPt = Math.Max(mc.PadTopPt, paraMargin);
+        // (...unless the sheet states the paragraph's margins: those are the ones it stands in)
+        var paraMargin = SeatCellParagraphMargins(mt, mc, cellFs);
         var cellLine = CellLineOf(mt.mps, mt.stdSerif, mt.wrapperStacks, mt.face, mt.fm, mc, cellFs);
+        SeatStyledImgOnItsLine(mt, mc, cellFs, cellLine);
         // the checkbox's own line box is the em plus its strut descent, and it
         // REPLACES the text line it shares (or stands above the text it displaced)
         double checkboxH = 0;
@@ -424,14 +488,17 @@ internal static partial class HtmlToPdfConverter
         }
         if (mc.ImgHPt > 0)
             mc.ContentH = mc.ImgBytes is not null
-                ? mc.ContentH + mc.ImgHPt
+                ? mc.ContentH + mc.ImgLineAbovePt + mc.ImgHPt + mc.ImgLineBelowPt + (mc.ImgStyleSized ? mc.ImgMarginTopPt + mc.ImgMarginBottomPt : 0)
                 : Math.Max(mc.ContentH, mc.ImgHPt);
+        var beforeGrids = mc.ContentH;
         if (mc.SubTables is { Count: > 0 })
             foreach (var sub in mc.SubTables)
             {
                 // the bordered draw strokes the row box up front — it
                 // needs the sub-grid's REAL wrapped extent
-                if (mt.mps.bordered) mc.ContentH += NestedTableWrappedHeight(sub, mt.lineH, mt.face, mt.mps.fontSize, effW);
+                // (...a UA form page's ruled grid takes it as solved, its controls' boxes and all: the date picker's nested
+                //  grid centres in its row as Chrome seats it)
+                if (mt.mps.bordered && !(mt.stdSerif && mt.mps.uaFormCells)) mc.ContentH += NestedTableWrappedHeight(sub, mt.lineH, mt.face, mt.mps.fontSize, effW);
                 // a UA cell's nested grid is as tall as its render SOLVES it (measured on the
                 // test form: a cellspacing=5 grid of two-line cells bands its row 34.5 and
                 // centres the sibling cell 3.75 down; the row-count estimate gave 21)
@@ -443,6 +510,12 @@ internal static partial class HtmlToPdfConverter
                         CellLineOf(mt.mps, mt.stdSerif, mt.wrapperStacks, mt.face, mt.fm, mc, cellFs) + 2 * mt.p,
                         2 * mt.p);
             }
+        // (grids in a box of a stated height that hides its overflow take that box, whatever they hold)
+        if (mc is { GridClip: { } clip, SubTables.Count: > 0 })
+        {
+            mc.GridClipContentH = mc.ContentH - beforeGrids;
+            mc.ContentH = beforeGrids + clip.HeightPt + 2 * clip.BorderPt;
+        }
         if (mc.TrailingBreakLines > 0)
             mc.ContentH += mc.TrailingBreakLines * CellLineOf(mt.mps, mt.stdSerif, mt.wrapperStacks, mt.face, mt.fm, mc, cellFs);
         // …and the fieldset box the grid stands in closes above and below it.

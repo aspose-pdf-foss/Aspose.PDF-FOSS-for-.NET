@@ -24,6 +24,8 @@ public sealed partial class TextAbsorber
         var yStart = _lineYPositions.Count;
         _currentLineY = double.NaN;
         _currentLineCmTy = 0;
+        _lastRenderedPageY = double.NaN;
+        _lastRenderedCmTy = double.NaN;
         _currentLineEffFs = double.NaN;
         _currentLineIsRotated = false;
         _currentLineDescent = 0.2;
@@ -43,6 +45,9 @@ public sealed partial class TextAbsorber
     public void Visit(Document pdf)
     {
         var pageTexts = new List<string>();
+        _pagesVisited = 0;
+        _trailingPageSeparators = 0;
+        _lastPageHadText = false;
         var isPure = ExtractionOptions?.FormattingMode
             != TextExtractionOptions.TextFormattingMode.Raw;
         pdf.LayOutXfaForm();
@@ -70,13 +75,14 @@ public sealed partial class TextAbsorber
             // a page shows as a blank line between its neighbours.
             pageTexts.Add(pageText);
         }
-        // Trailing text-less pages don't add dangling separators.
-        while (pageTexts.Count > 0 && pageTexts[^1].Length == 0)
-            pageTexts.RemoveAt(pageTexts.Count - 1);
+        // Every page boundary is one separator, the trailing text-less pages included (probed: text on page 1
+        // of eight reads as the text and seven line breaks); the getters keep the trailing ones past their trim.
         _text.Clear();
         _text.Append(string.Join("\r\n", pageTexts));
-        if (pageTexts.Count > 0)
-            _text.Append("\r\n");
+        _pagesVisited = pageTexts.Count;
+        _trailingPageSeparators = 0;
+        while (_trailingPageSeparators < pageTexts.Count - 1 && pageTexts[^(_trailingPageSeparators + 1)].Length == 0)
+            _trailingPageSeparators++;
     }
 
     /// <summary>
@@ -115,6 +121,9 @@ public sealed partial class TextAbsorber
     public void Reset()
     {
         _text.Clear();
+        _pagesVisited = 0;
+        _trailingPageSeparators = 0;
+        _lastPageHadText = false;
         _lineYPositions.Clear();
         _lineXPositions.Clear();
         _lineFontSizes.Clear();
@@ -122,6 +131,8 @@ public sealed partial class TextAbsorber
         _lineDescents.Clear();
         _currentLineY = double.NaN;
         _currentLineCmTy = 0;
+        _lastRenderedPageY = double.NaN;
+        _lastRenderedCmTy = double.NaN;
         _currentLineEffFs = double.NaN;
         _currentLineIsRotated = false;
         _currentLineDescent = 0.2;

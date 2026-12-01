@@ -20,9 +20,10 @@ internal static partial class HtmlToPdfConverter
         Dictionary<string, (int objNum, string embedName)> fontFileCache,
         Stack<(double SavedML, double SavedCW, double TopY, double MinEndY, Page StartPage)> bandStack,
         bool articleFlow, bool uaFlow, double marginBottom, double marginLeft, double marginRight,
-        double marginTop, double pageHeight, double pageWidth)
+        double marginTop, double pageHeight, double pageWidth, double flowTextInsetPt)
     {
         var bt = new BlockTextState();
+        bt.flowTextInsetPt = flowTextInsetPt;
         bt.block = block;
         bt.flow = flow;
         bt.profile = profile;
@@ -130,14 +131,21 @@ internal static partial class HtmlToPdfConverter
             // the line draws in the flow face with only the
             // replacement glyph re-faced, never the whole line.
             && !OnlySpecialsNonAnsi(line) ? ResolveUnicodeFont(bt.uniSource) : null;
-        // The UA serif flow's non-WinAnsi text (Cyrillic, Greek) draws in the UA serif face
-        // itself where that face covers it, not in the sans fallback (measured on a saved
-        // wiki page: every run TimesNewRoman / TimesNewRomanBold, none Arial).
-        // (…and a block that names its own face - the body's Arial - draws it in that face, bold where
-        //  the block is bold: the change-control page's `Kezdeményező szervezet:` label stays ArialBold)
-        if (bt.profile.uaStdSerif && bt.cjkFont is not null
-            && UaSerifFaceCovering(bt.uniSource, bt.block.FontRes == "F2", string.IsNullOrEmpty(bt.block.FontFamily) ? "Times New Roman" : bt.block.FontFamily) is { } uaSerif)
-            bt.cjkFont = uaSerif;
+        // The block's own face draws its non-WinAnsi text (Cyrillic, Greek) where that face covers it,
+        // not a fallback: the UA serif flow's family-free text in the UA serif (measured on a saved
+        // wiki page: every run TimesNewRoman / TimesNewRomanBold, none Arial), a block naming its
+        // face in that face, bold where the block is bold (the change-control page's
+        // `Kezdeményező szervezet:` label stays ArialBold).
+        var ownBold = bt.block.FontRes == "F2" || bt.block.EmBold;
+        if (bt.cjkFont is not null && OwnFaceFamily(bt) is { } ownFamily
+            && UaSerifFaceCovering(bt.uniSource, ownBold, ownFamily) is { } ownFace)
+            bt.cjkFont = ownFace;
+        // A line whose characters outside its face are symbols (a star, a ballot box) draws face by
+        // face: its words in the block's face, each symbol in the fallback that has it - not the whole
+        // line in that fallback (which also wrapped on the block face's widths and overran the edge).
+        else if (bt.cjkFont is not null
+            && OnlySymbolsOutsideFace(line, OwnFaceFamily(bt) is { } family ? CachedFace(ownBold ? family + " Bold" : family).cmap : null))
+            bt.cjkFont = null;
         // A CJK line that also carries Latin words draws face by face: the Latin in the block's own
         // face, each CJK run in the fallback that covers it - and on a CSS-box page every CJK line
         // does, its punctuation in the face the reference picks for that mark.
@@ -166,6 +174,49 @@ internal static partial class HtmlToPdfConverter
         RegisterLineAnchors(bt, line);
         return true;
     }
+
+    /// <summary>The family the block's own face comes from: its named family, else the UA serif of a
+    /// family-free UA block; null when the block draws in the Standard-14 faces.</summary>
+    private static string? OwnFaceFamily(BlockTextState bt)
+    {
+        if (!string.IsNullOrEmpty(bt.block.FontFamily)) return bt.block.FontFamily;
+        return bt.profile.uaStdSerif ? "Times New Roman" : null;
+    }
+
+    /// <summary>Whether every character outside WinAnsi that the block's face (its cmap; null for the
+    /// Standard-14 faces) lacks is a symbol or punctuation, and there is at least one.</summary>
+    private static bool OnlySymbolsOutsideFace(string line, Dictionary<int, int>? ownCmap)
+    {
+        var symbol = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (ch <= 0x7F || Text.Cp1252.TryGetByte(ch) is not null || char.IsWhiteSpace(ch)) continue;
+            if (ownCmap is not null && ownCmap.TryGetValue(ch, out var gid) && gid != 0) continue;
+            // (a mark that only selects or joins the symbols beside it draws nothing of its own)
+            if (IsSymbolJoinerOrSelector(ch)) continue;
+            // (an emoji beyond the first plane is a symbol as a star is: its pair is read as one character)
+            var pair = char.IsSurrogatePair(line, i);
+            if (pair) i++;
+            if (char.GetUnicodeCategory(line, pair ? i - 1 : i) is System.Globalization.UnicodeCategory.MathSymbol
+                or System.Globalization.UnicodeCategory.OtherSymbol
+                or System.Globalization.UnicodeCategory.CurrencySymbol
+                or System.Globalization.UnicodeCategory.ModifierSymbol
+                or System.Globalization.UnicodeCategory.OtherPunctuation
+                or System.Globalization.UnicodeCategory.DashPunctuation
+                or System.Globalization.UnicodeCategory.OpenPunctuation
+                or System.Globalization.UnicodeCategory.ClosePunctuation
+                or System.Globalization.UnicodeCategory.InitialQuotePunctuation
+                or System.Globalization.UnicodeCategory.FinalQuotePunctuation)
+                symbol = true;
+            else return false;
+        }
+        return symbol;
+    }
+
+    /// <summary>A variation selector or a zero-width joiner: it picks the presentation of the symbol before it, or
+    /// joins two symbols into one, and has no ink of its own.</summary>
+    private static bool IsSymbolJoinerOrSelector(char ch) => ch is (>= (char)0xFE00 and <= (char)0xFE0F) or (char)0x200D;
 
     private static bool MixesLatinWithIdeographs(string line)
     {
@@ -276,7 +327,8 @@ internal static partial class HtmlToPdfConverter
                 double dw = 0.75;
                 if (dKind == 1 && bt.profile.dwFormDoc) dw = DwUnderWidthPt;
                 else if (dKind <= 2) dw = RedlineDecorWidthEm * bt.metrics.blockFontSize;
-                var dcol = dKind <= 2 ? DecColorAt(a0) : dC ?? Color.FromArgb(0, 0, 0);
+                // A text-decoration run states its own colour (text-decoration-color) or takes the text's.
+                var dcol = dC ?? (dKind <= 2 ? DecColorAt(a0) : Color.FromArgb(0, 0, 0));
                 dsb.Append(Compat.Format(bt.invc,
                     $"q {dcol.R / 255.0:0.###} {dcol.G / 255.0:0.###} {dcol.B / 255.0:0.###} RG {dw:0.##} w "));
                 if (dKind == 4) dsb.Append("[1.5 0.75] 0 d ");
@@ -297,7 +349,7 @@ internal static partial class HtmlToPdfConverter
         if (bt.profile.uaStdSerif && bt.block.StrikeRuns is { Count: > 0 } uaSRuns && line.Length > 0)
             DrawUaDecorationRuns(bt, line, uaSRuns, RedlineStrikeRiseEm * bt.metrics.blockFontSize);
         if (bt.profile.uaStdSerif && bt.block.UnderlineRuns is { Count: > 0 } uaURuns && line.Length > 0)
-            DrawUaDecorationRuns(bt, line, uaURuns, -bt.metrics.blockFontSize / 10.0);
+            DrawUaDecorationRuns(bt, line, uaURuns, -bt.metrics.blockFontSize / 10.0, bt.block.UnderlineColorRuns);
         if (bt.metrics.firstLineOfBlock && !string.IsNullOrEmpty(bt.block.Marker) && bt.block.MarkerAfter)
             EmitMarkerHere(bt);
 
@@ -316,7 +368,8 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>The UA flow's decoration runs (underline, strike) over this line: a stroke fs/10 thick at
     /// <paramref name="riseFromBaseline"/> over the baseline, spanning each run's measured extent.</summary>
-    private static void DrawUaDecorationRuns(BlockTextState bt, string line, List<(int Start, int Length)> uaURuns, double riseFromBaseline)
+    private static void DrawUaDecorationRuns(BlockTextState bt, string line, List<(int Start, int Length)> uaURuns, double riseFromBaseline,
+        List<(int Start, int Length, Color C)>? ownColours = null)
     {
         int uLineStart = bt.metrics.cumChar, uLineEnd = bt.metrics.cumChar + line.Length;
         // The run's extent is measured on the face the line is DRAWN in: a block with its
@@ -344,6 +397,10 @@ internal static partial class HtmlToPdfConverter
             if (bt.block.ColorRuns is { } uCols)
                 foreach (var (ucs, ucl, ucc) in uCols)
                     if (us1 >= ucs && us1 < ucs + ucl) { uRunCol = ucc; break; }
+            // ...and in the colour the run states for its line (text-decoration-color) over either.
+            if (ownColours is not null)
+                foreach (var (ocs, ocl, occ) in ownColours)
+                    if (us1 >= ocs && us1 < ocs + ocl) { uRunCol = occ; break; }
             var uInk = uRunCol is { } uCol
                 ? Compat.Format(System.Globalization.CultureInfo.InvariantCulture,
                     $"{uCol.R / 255.0:0.###} {uCol.G / 255.0:0.###} {uCol.B / 255.0:0.###}")
@@ -382,8 +439,7 @@ internal static partial class HtmlToPdfConverter
             && (bt.block.FontFamily ?? (bt.profile.uaStdSerif && !bt.profile.printGrid && bt.profile.embedFonts ? "Times New Roman" : null)) is { } uafFam
             && PosFace(uafFam
                     + (bt.block.FontRes == "F2" || bt.block.EmBold ? " Bold" : "")
-                    + ((bt.profile.floatBothSidesDoc || bt.profile.sheetTypographyDoc) && (bt.block.FontRes == "F3" || bt.block.EmItalic)
-                        ? " Italic" : "")).ttf
+                    + (DrawsItalicVariant(bt) ? " Italic" : "")).ttf
                 is { } uafTtf
             && bt.flow.page.Dict.Get("Resources") is Core.PdfDictionary uafRes
             && uafRes.Get("Font") is Core.PdfDictionary uafDict)
@@ -530,13 +586,19 @@ internal static partial class HtmlToPdfConverter
         // A right-floated inline run's lines pin to the content box's right edge.
         else if (bt.profile.uaStdSerif && bt.block.FloatRight && !bt.block.FloatLeft && line.Length > 0)
         {
-            var fw = MeasureFaceText(bt.block.FontRes == "F2" ? "Times New Roman Bold" : "Times New Roman", line, bt.metrics.blockFontSize);
-            bt.lineXPos = Math.Max(bt.marginLeft, bt.marginLeft + bt.flow.contentWidth - UaBodyMarginPt - fw);   // the flow's text box ends one body inset short
+            // (a family the sheet resolved measures in its own face; the box it floats in ends its right inset short -
+            //  Chrome: an invoice sheet's version label stands inside the sheet's 60px padding)
+            var floatFace = bt.block.FontFamily is { } ff && WinMetricsFor(ff) is not null ? BlockDrawFace(bt.block)
+                : bt.block.FontRes == "F2" ? "Times New Roman Bold" : "Times New Roman";
+            var fw = MeasureFaceText(floatFace, line, bt.metrics.blockFontSize);
+            bt.lineXPos = Math.Max(bt.marginLeft, bt.marginLeft + bt.flow.contentWidth - (bt.block.RightInsetPt > 0 ? bt.flowTextInsetPt + bt.block.RightInsetPt : UaBodyMarginPt) - fw);   // the flow's text box ends one body inset short
         }
         else if (bt.profile.uaStdSerif && bt.metrics.metricDrop > 0 && bt.block.AlignRight && line.Length > 0)
         {
             var mw = MeasureFaceText(bt.metrics.metricMeasureFace, line, bt.metrics.blockFontSize);
-            bt.lineXPos = Math.Max(bt.marginLeft, (declared?.Right ?? bt.marginLeft + bt.flow.contentWidth) - mw);
+            // (inside a bordered block the line ends at the frame's inner edge, one border width in)
+            var frameInset = bt.block.BorderColor is not null && !bt.block.BorderTopOnly ? bt.block.BorderWidth : 0.0;
+            bt.lineXPos = Math.Max(bt.marginLeft, (declared?.Right ?? bt.marginLeft + bt.flow.contentWidth - frameInset) - mw);
         }
         // Redline diff document: inline text-align centres/right-pins the
         // measured line (real face advances) in the content box.
@@ -713,14 +775,14 @@ internal static partial class HtmlToPdfConverter
                 (var boldSeg, segEnd) = InRuns(bt.block.BoldRuns, pos, segEnd);
                 (var italSeg, segEnd) = InRuns(bt.block.ItalicRuns, pos, segEnd);
                 var segText = line.Substring(pos - lineStart, segEnd - pos);
-                bt.sb.Append($"/{((boldSeg, italSeg) switch { (true, _) => boldRes, (_, true) => italRes, _ => regRes })} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+                bt.sb.Append($"/{((boldSeg, italSeg) switch { (true, _) => boldRes, (_, true) => italRes, _ => regRes })} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
                 bt.sb.Append($"({EscapePdfString(segText)}) Tj ");
                 pos = segEnd;
             }
         }
         else
         {
-            bt.sb.Append($"/{stdRes} {bt.metrics.blockFontSize.ToString("F1", bt.invc)} Tf ");
+            bt.sb.Append($"/{stdRes} {FontSizeOperand(bt.metrics.blockFontSize)} Tf ");
             bt.sb.Append($"1 0 0 1 {bt.lnX} {bt.lnY} Tm ");
             bt.sb.Append($"({EscapePdfString(line)}) Tj ");
         }

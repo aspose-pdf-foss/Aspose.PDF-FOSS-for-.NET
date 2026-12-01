@@ -68,9 +68,13 @@ editor.Concatenate(
 ```
 
 Concatenation merges the inputs' outlines, page labels and AcroForm fields
-(`KeepFieldsUnique` renames colliding field names). Tagged inputs stay tagged:
-their structure trees are merged into the result, which keeps `/MarkInfo
-/Marked`, so a concatenation of PDF/UA documents remains PDF/UA. Stream and
+(`KeepFieldsUnique` renames a colliding field with `UniqueSuffix`, a plain number
+by default; left off, the colliding field becomes one more widget of the field of
+its name). Tagged inputs stay tagged: their structure trees are merged into the
+result, which keeps `/MarkInfo /Marked`, so a concatenation of PDF/UA documents
+remains PDF/UA; the `Document[]` overloads bring the structure along when
+`CopyLogicalStructure` is set. A concatenation of files reads its inputs where
+they lie and may write a result larger than 2 GB. Stream and
 `Document[]` overloads exist alongside the byte-array and path ones, and the
 path and stream operations have `Try*` twins (`TryConcatenate`, `TryAppend`,
 `TryInsert`, `TryExtract`, `TryDelete`, `TrySplitFromFirst`, `TrySplitToEnd`,
@@ -436,7 +440,8 @@ stamper.Save("stamped.pdf");
 
 ## `PdfJavaScriptStripper`
 
-Remove every JavaScript action from a PDF:
+Remove every JavaScript action from a PDF - the annotations', the form fields',
+the bookmarks', and every action chained after them through `/Next`:
 
 ```csharp
 using Aspose.Pdf.Facades;

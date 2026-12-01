@@ -251,17 +251,29 @@ public sealed partial class PdfSigner
     /// bare RSA signature of the hash (no CMS, so no timestamp); for adbe.pkcs7.sha1 a CMS that
     /// encapsulates the SHA-1 of the signed bytes and signs that (ISO 32000-1 12.8.3.3.1);
     /// else a detached CMS over the hash.</summary>
-    private static byte[] CreateSignatureContents(byte[] signedBytes, byte[] hash, PdfCertificate certificate,
-        DigestHashAlgorithm digest, SignatureOptions options)
+    private static byte[] CreateSignatureContents(SignedRanges signedBytes, byte[] hash, PdfCertificate certificate,
+        DigestHashAlgorithm digest, SignatureOptions options, bool includeChain = true)
     {
         if (options.SubFilter == SubFilterRsaSha1)
             return CmsBuilder.CreateRsaSha1Signature(hash, certificate, options.CustomSignHash);
         if (options.SubFilter != SubFilterPkcs7Sha1)
             return CmsBuilder.CreateDetachedSignature(hash, certificate, digest, options.CustomSignHash,
-                SignatureTimestamp(options));
-        var encapsulated = digest == DigestHashAlgorithm.Sha1 ? hash : HmacSha.Sha1Hash(signedBytes);
+                SignatureTimestamp(options), includeChain: includeChain);
+        var encapsulated = digest == DigestHashAlgorithm.Sha1 ? hash : signedBytes.Sha1();
         return CmsBuilder.CreateDetachedSignature(HashData(encapsulated, digest), certificate, digest,
-            options.CustomSignHash, SignatureTimestamp(options), encapsulated);
+            options.CustomSignHash, SignatureTimestamp(options), encapsulated, includeChain);
+    }
+
+    /// <summary>The signature bytes with the certificate's chain embedded, or, where those do not fit the
+    /// reserved space, with the signer's certificate alone: a fixed reservation (a caller skipping the estimate)
+    /// is sized for the signer's certificate alone, and the chain gives way before the signature does.</summary>
+    private static byte[] CreateSignatureContentsFitting(SignedRanges signedBytes, byte[] hash, PdfCertificate certificate,
+        DigestHashAlgorithm digest, SignatureOptions options, int contentsSize)
+    {
+        var bytes = CreateSignatureContents(signedBytes, hash, certificate, digest, options);
+        if (bytes.Length > contentsSize && certificate.ChainDer.Count > 0)
+            bytes = CreateSignatureContents(signedBytes, hash, certificate, digest, options, includeChain: false);
+        return bytes;
     }
 
     /// <summary>The RFC 3161 request for a signature timestamp, or null when no TSA is set:
@@ -283,10 +295,6 @@ public sealed partial class PdfSigner
         => subFilter is SubFilterPkcs7Sha1 or SubFilterRsaSha1
             ? DigestHashAlgorithm.Sha1
             : DigestHashAlgorithm.Sha256;
-
-    /// <summary>Hash the concatenated ByteRange input with the given digest.</summary>
-    private static byte[] HashByteRange(byte[] input, DigestHashAlgorithm digest)
-        => HashData(input, digest);
 
     /// <summary>Hash arbitrary data with the named digest — the document
     /// timestamp path supports SHA-1/256/384/512 message imprints.</summary>

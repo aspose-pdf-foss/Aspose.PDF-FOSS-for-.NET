@@ -5,6 +5,22 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>The sectioning elements that stand in the selector chain without opening a block here.</summary>
+    private static readonly HashSet<string> SectioningTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "main", "section", "article", "aside", "nav", "header", "footer",
+    };
+
+    /// <summary>The attribute the styled flow marks a sectioning element with when it spells it as a div.</summary>
+    private const string UaSectionTagAttr = "data-ua-tag";
+
+    /// <summary>A sectioning close drops the innermost open element of its tag from the selector chain.</summary>
+    private static void CloseSection(ParseBlocksState pb, string tag)
+    {
+        var at = pb.sectionStack.FindLastIndex(e => e.Elem.Tag.Equals(tag, StringComparison.OrdinalIgnoreCase));
+        if (at >= 0) pb.sectionStack.RemoveAt(at);
+    }
+
     /// <summary>One arm of ParseBlocks' token loop, verbatim; an
     /// arm-level continue/break became a return.</summary>
     private static void HandleBlockClose(ParseBlocksState pb, string tag)
@@ -13,9 +29,10 @@ internal static partial class HtmlToPdfConverter
         // paragraph: it contributes its UA margin (max-collapsed onto
         // the next block) and must NOT pop the enclosing element's
         // style. Browser-UA flow only.
+        if (SectioningTags.Contains(tag)) CloseSection(pb, tag);
         if (tag.Equals("bdo", StringComparison.OrdinalIgnoreCase)) CloseBdoRun(pb);
         if (!CloseParagraphAndEmphasisTags(pb, tag)) return;
-        if (pb.trackBoldRuns && tag.ToLowerInvariant() is "i" or "em")
+        if (tag.ToLowerInvariant() is "i" or "em")
         {
             if (pb.inlineItalicDepth > 0 && --pb.inlineItalicDepth == 0
                 && pb.currentText.Length > pb.inlineItalicStart)
@@ -109,8 +126,10 @@ internal static partial class HtmlToPdfConverter
                 Text = "", IsHardBreak = true, IsLineBreak = true,
                 FontSize = fbk.FontSize, FontFamily = fbk.FontFamily,
                 WidthPx = fbk.WidthPx,
-                // (a UA-grid document's blank break is one line box of its font)
-                ExplicitHeight = pb.uaGridBlocks ? NormalLineHeightPt(breakFontPt) : 0,
+                // (a UA-grid document's blank break is one line box of its font, and so is an in-page
+                // fragment's: its breaks are its authored rhythm, the trailing ones included - probed,
+                // six <br> closing a div seat the paragraph after the fragment five lines lower)
+                ExplicitHeight = pb.uaGridBlocks || pb.inlineEmphasisRuns ? NormalLineHeightPt(breakFontPt) : 0,
             });
             return;
         }
@@ -296,11 +315,26 @@ internal static partial class HtmlToPdfConverter
         pb.imgGutterPt = null;
         if (!PlaceImageBlock(pb, tok)) return;
         var placed = pb.blocks[^1];
+        (placed.ImageBorderPt, placed.ImageBorderColor) = ImageCssBorder(tok);
         placed.ImageJoinsRow = placed.ImageInline && pb.ctlLineId == 0 && pb.blocks.Count > 1
             && pb.blocks[^2] is { IsImage: true, ImageInline: true } && ReferenceEquals(pb.lastInlineImageStyle, pb.styleStack.Peek());
         pb.lastInlineImageStyle = placed.ImageInline ? pb.styleStack.Peek() : null;
         if (pb.ctlLineId != 0) JoinControlLineImage(pb, pb.blocks[^1], tok);
         pb.pendingPageBreak = false;
+    }
+
+    /// <summary>The picture's own CSS border - its style's border shorthand naming a visible style - as a
+    /// width in points and a colour (black when it names none); none for the border ATTRIBUTE, which
+    /// draws nothing (probed: `border="3"` leaves the picture bare, `border:3px solid red` frames it in
+    /// a 2.25 pt red line centred on the box edge, inline and display:block alike).</summary>
+    private static (double Pt, Color? Color) ImageCssBorder(Token tok)
+    {
+        if (tok.Attributes is null || !tok.Attributes.TryGetValue("style", out var style) || string.IsNullOrEmpty(style))
+            return (0, null);
+        var decl = SafeRegex.Match(style!, @"(?<![-\w])border\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
+        if (!decl.Success || BorderStyleKeywordOf(decl.Groups[1].Value) is null or "none" or "hidden") return (0, null);
+        if (TryParseBorderShorthand(style!, "border") is not (var pt, var color) || pt <= 0) return (0, null);
+        return (pt, color ?? Color.Black);
     }
 
     /// <summary>The box a source-less picture element paints: the width, height and background colour of

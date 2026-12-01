@@ -15,13 +15,20 @@ public sealed partial class PdfSigner
     {
         var sg = new SignFlowState();
         sg.pdfData = pdfData;
+        RunSignFlow(sg, certificate, options);
+        return sg.fileBytes;
+    }
+
+    /// <summary>The invisible-signature flow over the bytes or the original the state names; the result is left in the state.</summary>
+    private static void RunSignFlow(SignFlowState sg, PdfCertificate certificate, SignatureOptions? options)
+    {
         sg.certificate = certificate;
         options ??= new SignatureOptions();
         sg.options = options;
         sg.contentsSize = sg.options.ContentsSize;
 
         // Step 1: Parse the original document to find AcroForm and allocate objects
-        using var doc = OpenDoc(sg.pdfData, sg.options.Password);
+        using var doc = OpenSigned(sg.pdfData, sg.original, sg.options.Password);
         sg.doc = doc;
         sg.reader = sg.doc.Reader;
         sg.trailer = sg.reader.Trailer;
@@ -30,7 +37,7 @@ public sealed partial class PdfSigner
         AllocateSignatureObjects(sg);
 
         // Step 2: Build the incremental update with placeholder
-        using var ms = new MemoryStream();
+        using var ms = OpenSignedOutput(sg.original);
         sg.ms = ms;
 
         // Copy original PDF
@@ -44,7 +51,5 @@ public sealed partial class PdfSigner
         WriteCatalogAndXref(sg);
 
         EmbedSignature(sg);
-
-        return sg.fileBytes;
     }
 }

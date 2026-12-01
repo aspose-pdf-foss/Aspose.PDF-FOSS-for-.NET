@@ -257,6 +257,16 @@ internal static class MarkedContentScan
 
         var decoder = new ShownTextDecoder(reader, fonts);
         Piece? open = null;
+        var repeats = new RepeatedGlyphs();
+        parser.OnOperator += (name, _, _) =>
+        {
+            if (name == "q") repeats.Save();
+            else if (name == "Q") repeats.Restore();
+        };
+        parser.OnPathClipped += (_, state, cmds) =>
+        {
+            if (PageContentScan.PathBox(PageContentScan.Shown(state.Ctm, shown), cmds) is { } box) repeats.Clip(box.LLX, box.URX);
+        };
         parser.OnTextShown += (text, bytes, state) =>
         {
             open = null;
@@ -278,13 +288,14 @@ internal static class MarkedContentScan
                 RenderMode = state.RenderingMode,
                 Angle = ((int)Math.Round(Math.Atan2(rm[1], rm[0]) * 180 / Math.PI) + 360) % 360,
             };
-            Add(open);
         };
         parser.OnTextShownEnd += state =>
         {
             if (open is null) return;
             var end = PageContentScan.Shown(GraphicsState.MultiplyMatrices(state.TextMatrix, state.Ctm), shown);
             (open.X1, open.Y1) = (end[4], end[5]);
+            // (a glyph shown again where it stands - a page drawn in strips - is read once)
+            if (repeats.Keep(open)) Add(open);
             open = null;
         };
         parser.OnImageDrawn += (name, state) =>

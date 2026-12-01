@@ -53,6 +53,8 @@ internal static partial class HtmlToPdfConverter
         /// their own (`&lt;p style="font-size:12px">`, headings): the cells lay each block out as a
         /// paragraph segment at its own size, bold per line, a right float on the right.</summary>
         public bool uaBlockCells;
+        /// <summary>The page lays out in its body's one centred wrapper box (see CentredWrapperBox).</summary>
+        public bool wrapperBoxDoc;
         /// <summary>A UA-serif document whose table cells hold text-like form controls (the
         /// worksheet shape: `&lt;td>&lt;input type="text">` beside its labels): every table draws as a
         /// metric grid with the controls as replaced boxes - a text input at its intrinsic or

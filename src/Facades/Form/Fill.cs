@@ -25,15 +25,19 @@ public sealed partial class Form
         }
         else
         {
-            var field = _doc.Form.FindFieldOrNull(fieldName);
-            if (field is null) return false;
-            // The facade fills raw: a value the field's /AA/F formatter cannot
-            // parse is still stored and rendered verbatim (the DOM Value setter
-            // keeps reject-invalid semantics). Markup given to a rich text field is its
-            // rich value, laid out as such, not literal text.
-            if (field is RichTextBoxField rich && RichTextBoxField.LooksLikeRichMarkup(fieldValue)) rich.RichTextValue = fieldValue;
-            else if (field is TextBoxField tb) tb.SetValue(fieldValue, validateFormat: false);
-            else field.Value = fieldValue;
+            var found = _doc.Form.FindFieldOrNull(fieldName);
+            if (found is null) return false;
+            // Every field filed under the name takes the value: copies of a field pasted onto a sheet share it.
+            foreach (var field in _doc.Form.FieldsNamedAs(found).ToList())
+            {
+                // The facade fills raw: a value the field's /AA/F formatter cannot
+                // parse is still stored and rendered verbatim (the DOM Value setter
+                // keeps reject-invalid semantics). Markup given to a rich text field is its
+                // rich value, laid out as such, not literal text.
+                if (field is RichTextBoxField rich && RichTextBoxField.LooksLikeRichMarkup(fieldValue)) rich.RichTextValue = fieldValue;
+                else if (field is TextBoxField tb) tb.SetValue(fieldValue, validateFormat: false);
+                else field.Value = fieldValue;
+            }
             return true;
         }
     }

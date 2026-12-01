@@ -116,9 +116,9 @@ public sealed partial class Document
     /// for text-only transparency).</summary>
     private byte[]? ScanTransparentPaints(byte[] contentBytes, PdfDictionary resources,
         List<double[]> regions, List<(PdfStream form, byte[] bytes)> formRewrites,
-        bool recolor = false)
+        bool recolor = false, bool flatten = false)
         => ScanTransparentPaintsCore(contentBytes, resources, regions, formRewrites,
-            SimMatrix.Identity, 1, 1, "Normal", new HashSet<PdfStream>(), 1, 1, recolor);
+            SimMatrix.Identity, 1, 1, "Normal", new HashSet<PdfStream>(), 1, 1, recolor, flatten);
 
     /// <summary>True when a Form XObject reachable from <paramref name="resources"/>
     /// carries a transparent ExtGState of its own — the signal to scan a page whose
@@ -162,9 +162,10 @@ public sealed partial class Document
     private byte[]? ScanTransparentPaintsCore(byte[] contentBytes, PdfDictionary resources,
         List<double[]> regions, List<(PdfStream form, byte[] bytes)> formRewrites,
         SimMatrix ctm0, double fillA0, double strokeA0, string blend0, HashSet<PdfStream> visited,
-        double fillScale, double strokeScale, bool recolor = false)
+        double fillScale, double strokeScale, bool recolor = false, bool flatten = false)
     {
         var tp = new TransparentScanState();
+        tp.flatten = flatten;
         tp.extGStates = _reader.ResolveDict(resources.Get("ExtGState"));
 
         tp.gsInfo = new Dictionary<string, (double? Ca, double? CA, string? Bm, bool? Sm)>(StringComparer.Ordinal);
@@ -194,7 +195,7 @@ public sealed partial class Document
         // Form-held transparency only matters to the RECOLOUR (Mask) mode — the
         // Default action keeps its historical page-level-only scan, so pages whose
         // alpha lives inside forms neutralise exactly as they always did.
-        if (!tp.anyTransparent && !tp.initialTransparent
+        if (!flatten && !tp.anyTransparent && !tp.initialTransparent
             && !(recolor && HasTransparentFormGs(resources))) return null;
 
         OpenTransparentScan(tp, contentBytes, ctm0, fillA0, strokeA0, blend0);

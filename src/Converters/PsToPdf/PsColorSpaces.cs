@@ -17,8 +17,9 @@ internal static class PsColorSpaces
         var name = NameOf(space);
         return name switch
         {
-            "DeviceGray" or "CalGray" or "G" => PsColorSpace.Gray,
-            "DeviceCMYK" or "CMYK" => PsColorSpace.Cmyk,
+            // A CIE space is read for what its components stand for: one (A) a grey level, four (DEFG) process colour.
+            "DeviceGray" or "CalGray" or "G" or "CIEBasedA" => PsColorSpace.Gray,
+            "DeviceCMYK" or "CMYK" or "CIEBasedDEFG" => PsColorSpace.Cmyk,
             "Pattern" => PsColorSpace.Pattern,
             "Separation" or "DeviceN" => AlternateOf(space),
             _ => PsColorSpace.Rgb,

@@ -19,7 +19,7 @@ public sealed partial class Document
     /// filter pays one search, and none of its objects is loaded for the rule.</summary>
     private void ReplaceLzwCompressionForPdfA(PdfAConvertState pa)
     {
-        if (_data.AsSpan().IndexOf("/LZWDecode"u8) < 0) return;
+        if (FileBytes.AsSpan().IndexOf("/LZWDecode"u8) < 0) return;
 
         var infrastructure = _reader.XRefTable.InfrastructureObjectNumbers();
         foreach (var entry in _reader.XRefTable.Entries.Values.OrderBy(e => e.ObjectNumber).ToList())

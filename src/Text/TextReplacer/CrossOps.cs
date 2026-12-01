@@ -203,6 +203,93 @@ public sealed partial class TextReplacer
         return Math.Abs(pageX - targetX) <= TargetXTolerance;
     }
 
+    /// <summary>
+    /// The search and replacement that edit, in this shown text, only the occurrence starting at
+    /// <see cref="OccurrenceX"/>: that occurrence widened by its neighbours in the same shown string until no
+    /// other place in the text reads the same, with the same neighbours around the replacement. Null when no
+    /// occurrence starts at that X. The pair as given when no X is set, the search does not occur, the run
+    /// cannot be measured, or the occurrence cannot be told apart inside its own string.
+    /// </summary>
+    private (string search, string replacement)? ScopeToOccurrence(ReflowReplaceState rr, PdfArray arr, string text,
+        string search, string replacement, PdfReader reader)
+    {
+        if (OccurrenceX is not double target || _isRegex || MatchAnyOperator || MatchWholeOperator || search.Length == 0)
+            return (search, replacement);
+        var first = text.IndexOf(search, StringComparison.Ordinal);
+        if (first < 0) return (search, replacement);
+        if (ShownChars(arr, rr.currentToUnicode, rr.currentFontDict, rr.currentFontSize, rr.tcSpacing, rr.twSpacing, reader)
+            is not { } chars || chars.Length != text.Length)
+            return (search, replacement);
+        int at = -1;
+        var best = TargetXTolerance;
+        for (var i = first; i >= 0; i = text.IndexOf(search, i + 1, StringComparison.Ordinal))
+        {
+            var lx = chars[i].x;
+            var pageX = rr.ctmA * (rr.tmA * lx + rr.tmTx) + rr.ctmC * (rr.tmB * lx + rr.tmTy) + rr.ctmTx;
+            var d = Math.Abs(pageX - target);
+            if (d <= best) { best = d; at = i; }
+        }
+        if (at < 0) return null;
+        // The window stays inside the shown string that holds the occurrence: a search spanning a kern is
+        // matched by other rules than a string's own text.
+        var element = chars[at].element;
+        if (element < 0 || chars[at + search.Length - 1].element != element) return (search, replacement);
+        int lo = at, hi = at + search.Length;
+        while (lo > 0 && chars[lo - 1].element == element) lo--;
+        while (hi < text.Length && chars[hi].element == element) hi++;
+        int s = at, e = at + search.Length;
+        bool Unique() => text.IndexOf(text[s..e], StringComparison.Ordinal) == s
+            && text.LastIndexOf(text[s..e], StringComparison.Ordinal) == s;
+        while (!Unique() && (s > lo || e < hi))
+        {
+            if (e < hi) e++;
+            if (!Unique() && s > lo) s--;
+        }
+        if (!Unique()) return (search, replacement);
+        return (text[s..e], text[s..at] + replacement + text[(at + search.Length)..e]);
+    }
+
+    /// <summary>Each character of a shown string or kerned array, aligned with its concatenated text: the
+    /// text-space X it starts at and the index of the array element it comes from (-1 for a breaking kern's
+    /// synthetic space). Null when the font cannot be measured or a string's characters do not map one-to-one
+    /// onto its codes.</summary>
+    private static (double x, int element)[]? ShownChars(PdfArray arr, Dictionary<int, string>? toUnicode, PdfDictionary? fontDict,
+        double fontSize, double tc, double tw, PdfReader reader)
+    {
+        if (fontDict is null || fontSize <= 0) return null;
+        FontMetrics? metrics;
+        try { metrics = FontMetrics.FromFontDict(fontDict, reader); } catch { return null; }
+        if (metrics is null) return null;
+        var js = new TjSplitComputeState { metrics = metrics, isCid = metrics.IsCid, fontSize = fontSize, tc = tc, tw = tw };
+        var rule = TjBreakRuleOf(arr, toUnicode, fontDict, reader);
+        var chars = new List<(double x, int element)>();
+        var last = '\0';
+        double x = 0;
+        for (var i = 0; i < arr.Count; i++)
+        {
+            if (arr[i] is PdfString str)
+            {
+                var dec = DecodeString(str.Value, toUnicode, fontDict, reader);
+                if (dec.Length == 0) continue;
+                var width = str.Value.Length == dec.Length ? 1 : str.Value.Length == dec.Length * 2 ? 2 : 0;
+                if (width == 0) return null;
+                for (var c = 0; c < dec.Length; c++)
+                {
+                    chars.Add((x, i));
+                    x += AdvOf(js, str.Value[(c * width)..((c + 1) * width)]);
+                }
+                last = dec[^1];
+            }
+            else
+            {
+                var v = ToDouble(arr[i]);
+                if (rule.Breaks(v) && chars.Count > 0 && last != ' ') { chars.Add((x, -1)); last = ' '; }
+                x += -v * fontSize / 1000.0;
+            }
+        }
+        return chars.ToArray();
+    }
+
     private static double ToDouble(PdfObject obj) => obj switch
     {
         PdfInteger pi => pi.Value,
@@ -367,7 +454,7 @@ public sealed partial class TextReplacer
         try
         {
             var fonts = GetOrCreatePageFontDict(pageDict, reader);
-            var (resName, hexIds) = Type0FontEmbedder.Embed(fonts, ttf, family, text, stripSpacesInBaseFont: true);
+            var (resName, hexIds) = Type0FontEmbedder.Embed(fonts, ttf, family, text, stripSpacesInBaseFont: true, missingCharactersReadBack: false);
             return (resName, hexIds);
         }
         catch { return null; }
@@ -402,7 +489,7 @@ public sealed partial class TextReplacer
         try
         {
             var fonts = GetOrCreatePageFontDict(pageDict, reader);
-            var emb = Type0FontEmbedder.Embed(fonts, ttf, family, text, stripSpacesInBaseFont: true);
+            var emb = Type0FontEmbedder.Embed(fonts, ttf, family, text, stripSpacesInBaseFont: true, missingCharactersReadBack: false);
             RecordSwitchedFont(family);
             return emb;
         }

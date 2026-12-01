@@ -76,9 +76,25 @@ internal sealed partial class PsInterpreter
             i.Pop();
             i.Push(PsValue.Dict(new PsDictionary()));
         });
-        Def("currentsystemparams", i => i.Push(PsValue.Dict(new PsDictionary())));
-        Def("currentuserparams", i => i.Push(PsValue.Dict(new PsDictionary())));
+        // The cache limits a prolog reads to size its own caches (PLRM Appendix C): reported, not
+        // enforced. Missing, `currentsystemparams /MaxPatternCache get` stopped the program.
+        Def("currentsystemparams", i => i.Push(PsValue.Dict(NumberDict(
+            ("MaxFontCache", 1048576), ("CurFontCache", 0), ("MaxFormCache", 1048576), ("CurFormCache", 0),
+            ("MaxPatternCache", 1048576), ("CurPatternCache", 0), ("MaxScreenStorage", 1048576),
+            ("MaxUPathCache", 1048576), ("CurUPathCache", 0), ("MaxOutlineCache", 1048576), ("CurOutlineCache", 0),
+            ("MaxStoredScreenCache", 1048576), ("CurStoredScreenCache", 0)))));
+        Def("currentuserparams", i => i.Push(PsValue.Dict(NumberDict(
+            ("MaxFontItem", 12500), ("MinFontCompress", 100), ("MaxUPathItem", 0), ("MaxFormItem", 100000),
+            ("MaxPatternItem", 20000), ("MaxScreenItem", 48000), ("MaxOpStack", 500), ("MaxDictStack", 20),
+            ("MaxExecStack", 250), ("MaxLocalVM", 1048576), ("VMReclaim", 0), ("VMThreshold", 40000)))));
         Def("deviceinfo", i => i.Push(PsValue.Dict(new PsDictionary())));
+    }
+
+    private static PsDictionary NumberDict(params (string key, int value)[] entries)
+    {
+        var dict = new PsDictionary(entries.Length);
+        foreach (var (key, value) in entries) dict.Put(key, PsValue.Int(value));
+        return dict;
     }
 
     /// <summary>A halftone screen frequency to report when asked. Nothing reads it
@@ -145,6 +161,9 @@ internal sealed partial class PsInterpreter
             i.Push(true);
         });
         Def("handleerror", i => { });
+        // errordict holds handleerror too (PLRM 3.11.1): prologs save it from there before
+        // installing their own (errordict /handleerror get), and a missing key stopped them.
+        if (SystemDict.TryGet("handleerror", out var handleError)) ErrorDict.Put("handleerror", handleError);
         // Whether procedures are stored packed is a memory matter, not a painting one;
         // a program asks so it can put the setting back the way it found it.
         Def("setpacking", i => i.Packing = i.PopBool());
@@ -220,6 +239,9 @@ internal sealed partial class PsInterpreter
     /// entries mirror the probed names, so <c>statusdict /x known</c> answers.</summary>
     public PsDictionary StatusDict { get; } = new();
 
+    /// <summary>The dictionary <c>internaldict</c> hands out.</summary>
+    public PsDictionary InternalDict { get; } = new();
+
     private void RegisterResourceOperators()
     {
         Def("defineresource", DefineResourceOperator);
@@ -230,9 +252,51 @@ internal sealed partial class PsInterpreter
             i.ResourceCategory(category).Remove(key);
         });
         Def("findresource", FindResourceOperator);
+        // `password internaldict dict`: the interpreter's private dictionary, which prologs (the
+        // Illustrator one among them) read and write flags in. One dictionary for the whole job.
+        Def("internaldict", i =>
+        {
+            i.Pop();
+            i.Push(PsValue.Dict(i.InternalDict));
+        });
         Def("resourcestatus", ResourceStatusOperator);
         Def("resourceforall", ResourceForAllOperator);
         Def("execform", PsForms.Execute);
+        ResourceCategory("ProcSet").Put(PsValue.LiteralName("CIDInit"), PsValue.Dict(CidInitProcSet()));
+    }
+
+    /// <summary>The CIDInit procedure set a CMap definition runs under (PLRM 5.11.4): each
+    /// <c>begin...</c> takes the count of entries that follow and its <c>end...</c> consumes them,
+    /// so a prolog that defines its CMaps runs on. The mappings are not kept - this converter
+    /// draws composite text by the font's own rules - but the program is no longer stopped.</summary>
+    private PsDictionary CidInitProcSet()
+    {
+        var procSet = new PsDictionary();
+        var pending = new Stack<int>();
+        void Put(string name, Action<PsInterpreter> action) => procSet.Put(name, PsValue.Op(new PsOperator(name, action)));
+        void Section(string begin, string end, int itemsPerEntry)
+        {
+            Put(begin, i => pending.Push(Math.Max(0, i.PopInt()) * itemsPerEntry));
+            Put(end, i =>
+            {
+                var items = pending.Count > 0 ? pending.Pop() : 0;
+                for (var k = 0; k < items && i.OperandCount > 0; k++) i.Pop();
+            });
+        }
+        Put("begincmap", _ => { });
+        Put("endcmap", _ => { });
+        Put("usecmap", i => i.Pop());
+        Put("usefont", i => i.Pop());
+        Section("begincodespacerange", "endcodespacerange", 2);
+        Section("beginnotdefrange", "endnotdefrange", 3);
+        Section("beginnotdefchar", "endnotdefchar", 2);
+        Section("begincidrange", "endcidrange", 3);
+        Section("begincidchar", "endcidchar", 2);
+        Section("beginbfrange", "endbfrange", 3);
+        Section("beginbfchar", "endbfchar", 2);
+        Section("beginrearrangedfont", "endrearrangedfont", 0);
+        Put("StartData", _ => { });
+        return procSet;
     }
 
     /// <summary>Named resource categories a program has defined into.</summary>
@@ -277,7 +341,65 @@ internal sealed partial class PsInterpreter
             return;
         }
 
-        throw new PsErrorException("undefinedresource");
+        // The Category category (PLRM 3.9.2): a standard category's implementation dictionary, which
+        // a prolog copies to make a category of its own (/Generic /Category findresource dup length
+        // dict copy ... /X /Category defineresource). Without it the whole job stopped there.
+        if (category == "Category" && StandardCategories.Contains(KeyText(key)))
+        {
+            var implementation = CategoryImplementation(KeyText(key));
+            i.ResourceCategory("Category").Put(key, implementation);
+            i.Push(implementation);
+            return;
+        }
+
+        throw new PsErrorException("undefinedresource", "/" + KeyText(key) + " /" + category);
+    }
+
+    private static readonly HashSet<string> StandardCategories = new(StringComparer.Ordinal)
+    {
+        "Category", "Generic", "Font", "CIDFont", "CMap", "FontSet", "Encoding", "Form", "Pattern", "ProcSet", "ColorSpace",
+        "Halftone", "ColorRendering", "IdiomSet", "InkParams", "TrapParams", "OutputDevice", "ControlLanguage",
+        "Localization", "PDL", "HWOptions", "Filter", "ColorSpaceFamily", "Emulator", "IODevice",
+        "ColorRenderingType", "FMapType", "FontType", "FormType", "HalftoneType", "ImageType", "PatternType",
+        "FunctionType", "ShadingType", "TrappingType",
+    };
+
+    /// <summary>A category implementation dictionary: its name, instance type and the six procedures,
+    /// each acting on that category's instances as the resource operators do.</summary>
+    private static PsValue CategoryImplementation(string name)
+    {
+        var dict = new PsDictionary();
+        dict.Put("Category", PsValue.LiteralName(name));
+        dict.Put("InstanceType", PsValue.LiteralName("dicttype"));
+        PsValue Proc(string procName, Action<PsInterpreter> action) => PsValue.Op(new PsOperator(procName, action));
+        dict.Put("DefineResource", Proc("DefineResource", i =>
+        {
+            var instance = i.Pop();
+            var key = i.Pop();
+            i.ResourceCategory(name).Put(key, instance);
+            i.Push(instance);
+        }));
+        dict.Put("UndefineResource", Proc("UndefineResource", i => i.ResourceCategory(name).Remove(i.Pop())));
+        dict.Put("FindResource", Proc("FindResource", i =>
+        {
+            var key = i.Pop();
+            if (!i.ResourceCategory(name).TryGet(key, out var value)) throw new PsErrorException("undefinedresource");
+            i.Push(value);
+        }));
+        dict.Put("ResourceStatus", Proc("ResourceStatus", i =>
+        {
+            var known = i.ResourceCategory(name).TryGet(i.Pop(), out _);
+            if (known) { i.Push(PsValue.Int(0)); i.Push(PsValue.Int(0)); }
+            i.Push(PsValue.Bool(known));
+        }));
+        dict.Put("ResourceForAll", Proc("ResourceForAll", i => { i.Pop(); i.Pop(); i.Pop(); }));
+        dict.Put("ResourceFileName", Proc("ResourceFileName", i =>
+        {
+            var scratch = i.Pop();
+            i.Pop();
+            i.Push(scratch);
+        }));
+        return PsValue.Dict(dict);
     }
 
     private static void ResourceStatusOperator(PsInterpreter i)
@@ -285,7 +407,8 @@ internal sealed partial class PsInterpreter
         var category = i.PopName();
         var key = i.Pop();
         var known = i.ResourceCategory(category).TryGet(key, out _) ||
-                    (category == "Font" && i.Fonts != null && i.Fonts.Knows(KeyText(key)));
+                    (category == "Font" && i.Fonts != null && i.Fonts.Knows(KeyText(key))) ||
+                    (category == "Category" && StandardCategories.Contains(KeyText(key)));
         if (!known)
         {
             i.Push(false);
@@ -346,6 +469,7 @@ internal sealed partial class PsInterpreter
             i.Push(PsValue.File(new PsFile(new byte[0])));
         });
         Def("filter", FilterOperator);
+        Def("eexec", EexecOperator);
         Def("run", i => i.Pop());
         DefDiscard("print", 1);
         DefDiscard("write", 2);
@@ -358,6 +482,85 @@ internal sealed partial class PsInterpreter
         Def("prompt", i => { });
         Def("bind", BindOperator);
         Def("usertime", i => i.Push(i.ElapsedMilliseconds));
+    }
+
+    /// <summary><c>eexec</c>: decrypt the section a font program carries encrypted - what follows in the file up to
+    /// the run of zeros that closes it, or the string given - and run it (Type 1 Font Format §7.2). The file goes on
+    /// after the section: the zeros and the <c>cleartomark</c> that clears them.</summary>
+    private static void EexecOperator(PsInterpreter i)
+    {
+        var source = i.Pop();
+        byte[] cipher;
+        if (source.Type == PsType.String) cipher = source.AsString!.ToArray();
+        else
+        {
+            var file = FileOf(source);
+            var start = file.Position;
+            var rest = file.Read(file.Available);
+            var end = EncryptedSectionEnd(rest);
+            cipher = rest.AsSpan(0, end).ToArray();
+            file.Position = start + end;
+        }
+        i.ExecuteEncrypted(EexecDecrypt(cipher));
+    }
+
+    /// <summary>The zeros a font program writes after its encrypted section, at least this many in a row.</summary>
+    private const int EexecTrailerZeros = 64;
+
+    /// <summary>Where the encrypted section ends: at the first run of <see cref="EexecTrailerZeros"/> zero
+    /// characters (line breaks between them aside), else at the end of the data.</summary>
+    private static int EncryptedSectionEnd(byte[] data)
+    {
+        for (var k = 0; k < data.Length; k++)
+        {
+            if (data[k] != (byte)'0') continue;
+            var zeros = 0;
+            var j = k;
+            while (j < data.Length && zeros < EexecTrailerZeros && (data[j] == (byte)'0' || data[j] is (byte)'\r' or (byte)'\n'))
+            {
+                if (data[j] == (byte)'0') zeros++;
+                j++;
+            }
+            if (zeros >= EexecTrailerZeros) return k;
+            k = j;
+        }
+        return data.Length;
+    }
+
+    private const int EexecKey = 55665, EexecC1 = 52845, EexecC2 = 22719, EexecLeadBytes = 4;
+
+    /// <summary>The plaintext of an <c>eexec</c> section, hex or binary: the cipher runs over the bytes and the
+    /// first four plaintext bytes are padding.</summary>
+    private static byte[] EexecDecrypt(byte[] cipher)
+    {
+        var at = 0;
+        while (at < cipher.Length && cipher[at] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') at++;
+        var hex = at + EexecLeadBytes <= cipher.Length && Enumerable.Range(at, EexecLeadBytes).All(k => Uri.IsHexDigit((char)cipher[k]));
+        byte[] bytes;
+        if (hex)
+        {
+            var digits = cipher.Skip(at).Where(b => Uri.IsHexDigit((char)b)).ToArray();
+            bytes = new byte[digits.Length / 2];
+            for (var k = 0; k < bytes.Length; k++)
+                bytes[k] = (byte)(Convert.ToInt32(((char)digits[2 * k]).ToString(), 16) * 16 + Convert.ToInt32(((char)digits[2 * k + 1]).ToString(), 16));
+        }
+        else
+        {
+            // Binary data starts after the one line break that ends the eexec line.
+            var from = cipher.Length > 1 && cipher[0] == (byte)'\r' && cipher[1] == (byte)'\n' ? 2
+                : cipher.Length > 0 && cipher[0] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' ? 1 : 0;
+            bytes = cipher.AsSpan(from).ToArray();
+        }
+        var plain = new byte[Math.Max(0, bytes.Length - EexecLeadBytes)];
+        var r = EexecKey;
+        for (var k = 0; k < bytes.Length; k++)
+        {
+            var c = bytes[k];
+            var p = (byte)(c ^ (r >> 8));
+            r = ((c + r) * EexecC1 + EexecC2) & 0xFFFF;
+            if (k >= EexecLeadBytes) plain[k - EexecLeadBytes] = p;
+        }
+        return plain;
     }
 
     private static PsFile FileOf(PsValue value)
@@ -389,7 +592,14 @@ internal sealed partial class PsInterpreter
         {
             var b = file.ReadByte();
             if (b < 0) break;
-            if (b == '\n' || b == '\r') break;
+            if (b == '\n') break;
+            if (b == '\r')
+            {
+                // A carriage return and line feed end one line (PLRM readline): the line feed is consumed with it,
+                // or the data read next - a metadata packet of a stated length - would start one byte early.
+                if (file.ReadByte() is var next && next >= 0 && next != '\n') file.Position--;
+                break;
+            }
             target[count++] = (byte)b;
         }
 
@@ -450,11 +660,54 @@ internal sealed partial class PsInterpreter
     private static void FilterOperator(PsInterpreter i)
     {
         var name = i.PopName();
+        // The operands between the source and the name (PLRM 3.8.4): SubFileDecode's EODCount and
+        // EODString, or a parameter dictionary, which any filter may take. Left on the stack, the
+        // source string stayed behind and the filter read its count as its source.
+        var eodCount = 0;
+        byte[]? eodString = null;
+        PsDictionary? parameters = null;
+        if (i.OperandCount > 0 && i.Peek().Type == PsType.Dictionary)
+        {
+            parameters = i.Pop().AsDictionary!;
+            if (parameters.TryGet("EODCount", out var count) && count.IsNumber) eodCount = count.ToInt();
+            if (parameters.TryGet("EODString", out var marker)) eodString = marker.AsString?.ToArray();
+        }
+        else if (name == "SubFileDecode" && i.OperandCount >= 3)
+        {
+            eodString = i.Pop().AsString?.ToArray() ?? new byte[0];
+            eodCount = i.Pop().ToInt();
+        }
         var source = i.Pop();
         if (source.Type != PsType.File)
         {
             var text = source.AsString?.ToArray() ?? new byte[0];
-            i.Push(PsValue.File(new PsFile(PsFilters.Decode(name, text))));
+            var decoded = name == "SubFileDecode" ? SubFile(text, eodCount, eodString) : PsFilters.Decode(name, text);
+            i.Push(PsValue.File(new PsFile(decoded)));
+            return;
+        }
+        // A sub-file of the program's own source ends at its marker (a prolog skips its embedded
+        // XMP packet with `currentfile 0 (marker) /SubFileDecode filter ... flushfile`): it holds what
+        // comes before the marker, and the source carries on just after it.
+        if (name == "SubFileDecode" && eodString is { Length: > 0 } && source.AsFile is { IsReadable: true } program)
+        {
+            var start = program.Position;
+            var rest = program.Read(program.Available);
+            var piece = SubFile(rest, eodCount, eodString);
+            program.Position = piece.Length < rest.Length ? start + piece.Length + eodString.Length : start + rest.Length;
+            i.Push(PsValue.File(new PsFile(piece)));
+            return;
+        }
+
+        // A reusable stream reads its whole source when it is made (PLRM 3.8.4, ReusableStreamDecode), through the
+        // filters its parameters name: over the program's own source the data follows the operator, and the
+        // program carries on after it - left in place, the data ran as PostScript.
+        if (name == "ReusableStreamDecode" && parameters is not null && FilterNames(parameters) is { Count: > 0 } chain
+            && source.AsFile is { IsReadable: true } own)
+        {
+            var through = new PsFile(own, chain[0]);
+            var data = through.Read(through.Available);
+            foreach (var next in chain.Skip(1)) data = PsFilters.Decode(next, data);
+            i.Push(PsValue.File(new PsFile(data)));
             return;
         }
 
@@ -465,6 +718,33 @@ internal sealed partial class PsInterpreter
         // says it does, and the source is left just past it, because everything after
         // it is more PostScript.
         i.Push(PsValue.File(new PsFile(source.AsFile!, name)));
+    }
+
+    /// <summary>The filters a parameter dictionary's /Filter names, a name or an array of them, in order.</summary>
+    private static List<string> FilterNames(PsDictionary parameters)
+    {
+        var names = new List<string>();
+        if (!parameters.TryGet("Filter", out var filter)) return names;
+        if (filter.Type == PsType.Name && filter.Text is { } one) names.Add(one);
+        else if (filter.AsArray is { } many)
+            for (var k = 0; k < many.Length; k++)
+                if (many[k].Text is { } each) names.Add(each);
+        return names;
+    }
+
+    /// <summary>What a SubFileDecode filter reads of <paramref name="data"/>: everything up to the
+    /// (<paramref name="eodCount"/> + 1)th occurrence of the marker, the marker excluded; all of it when
+    /// the marker is empty or never found that often.</summary>
+    private static byte[] SubFile(byte[] data, int eodCount, byte[]? eodString)
+    {
+        if (eodString is not { Length: > 0 }) return data;
+        var seen = 0;
+        for (var at = 0; at + eodString.Length <= data.Length; at++)
+        {
+            if (!data.AsSpan(at, eodString.Length).SequenceEqual(eodString)) continue;
+            if (seen++ == eodCount) return data.AsSpan(0, at).ToArray();
+        }
+        return data;
     }
 
     /// <summary><c>bind</c> replaces operator names in a procedure with the operators

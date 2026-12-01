@@ -34,10 +34,22 @@ internal static partial class HtmlToPdfConverter
             if (cv.profile.bodyZeroMargin && !cv.profile.bodySideOnlyZero) cv.bodyMarT = 0.0;
             cv.marginLeft = (!cv.marginsExplicit || (uaPerSide && !cv.pageMargin!.LeftTouched) ? 90.0 : cv.pageMargin!.Left)
                 + (cv.profile.bodyZeroMargin ? 0.0 : 6.0);
+            // The explicit-margin standard-serif flow keeps the UA body margin on the RIGHT as on
+            // the left: right-aligned text ends one body margin short of the page margin (measured
+            // with page margins of 20 on A4: a right-aligned paragraph ends at 569, a centred one is
+            // centred on 297.5, the sheet 26..569). A zero body margin keeps the bare page margin, an
+            // authored body box brings its own right inset (below), and the custom-font report adds
+            // its own (further down).
+            // (a width:100% body spans the bare page margins - its own arm below)
+            var bodyWidthFull = !(cv.pageInfo?.WidthAssigned ?? false)
+                && SafeRegex.Match(cv.html, @"<body\b[^>]*style\s*=\s*(['""])[^'""]*?(?<![-\w])width\s*:\s*100%[^'""]*\1",
+                    RegexOptions.IgnoreCase).Success;
+            var uaBodyRight = cv.profile.uaStdSerif && cv.marginsExplicit && !cv.edgeToEdgeDoc
+                && !cv.profile.bodyZeroMargin && !cv.customFontFaceDoc && !bodyWidthFull;
             cv.marginRight = (!cv.marginsExplicit || (uaPerSide && !cv.pageMargin!.RightTouched) ? 90.0 : cv.pageMargin!.Right)
                 // Edge-to-edge sheets get the UA body margin on the RIGHT too — a
                 // width:100% table ends exactly one body margin short of the edge.
-                + (cv.edgeToEdgeDoc ? 6.0 : 0.0);
+                + (cv.edgeToEdgeDoc || uaBodyRight ? UaBodyMarginPt : 0.0);
             if (cv.marginsExplicit) cv.marginTop = uaPerSide && !cv.pageMargin!.TopTouched ? 72.0 : cv.pageMargin!.Top;
             else cv.marginTop = 72.0;
             if (cv.marginsExplicit) cv.marginBottom = uaPerSide && !cv.pageMargin!.BottomTouched ? 72.0 : cv.pageMargin!.Bottom;
@@ -56,7 +68,7 @@ internal static partial class HtmlToPdfConverter
             {
                 cv.bodyMarT = cv.bodyBox.Top;
                 cv.marginLeft += cv.bodyBox.Left - UaBodyMarginPt;
-                cv.marginRight += cv.bodyBox.Right - (cv.profile.uaStdSerif && !cv.marginsExplicit ? UaBodyMarginPt : 0.0);
+                cv.marginRight += cv.bodyBox.Right - (cv.profile.uaStdSerif && (!cv.marginsExplicit || uaBodyRight) ? UaBodyMarginPt : 0.0);
                 cv.bodyMarginRightPt = cv.bodyBox.Right;
             }
             if (cv.uaBodyFaceFromAttr && !cv.marginsExplicit && !cv.profile.bodyZeroMargin
@@ -107,9 +119,7 @@ internal static partial class HtmlToPdfConverter
             // the 6 pt UA body inset to its width — the sheet grows by that
             // inset so the offset box still fits (measured:
             // MediaBox 601 = 595 + 6, body box 96..517 = 421 wide).
-            cv.profile.bodyWidthFullDoc = !(cv.pageInfo?.WidthAssigned ?? false)
-                && SafeRegex.Match(cv.html, @"<body\b[^>]*style\s*=\s*(['""])[^'""]*?(?<![-\w])width\s*:\s*100%[^'""]*\1",
-                    RegexOptions.IgnoreCase).Success;
+            cv.profile.bodyWidthFullDoc = bodyWidthFull;
             if (cv.profile.bodyWidthFullDoc)
             {
                 cv.pageWidth += UaBodyMarginPt;

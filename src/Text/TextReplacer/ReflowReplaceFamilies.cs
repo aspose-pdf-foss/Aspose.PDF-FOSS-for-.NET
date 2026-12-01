@@ -22,6 +22,11 @@ public sealed partial class TextReplacer
                     var decoded = DecodeString(str.Value, rr.currentToUnicode, rr.currentFontDict, reader);
                     var normalizedDecoded = NormalizeForSearch(decoded);
                     var effSearch = ResolveRtlSearch(normalizedDecoded, rr.normalizedSearch);
+                    if (normalizedDecoded == decoded)
+                    {
+                        if (ScopeToOccurrence(rr, new PdfArray { str }, decoded, effSearch, replacement, reader) is not { } scoped) break;
+                        (effSearch, replacement) = scoped;
+                    }
                     if (MatchesSearch(normalizedDecoded, effSearch))
                     {
                         var newText = ApplyReplace(normalizedDecoded, effSearch, replacement);
@@ -112,14 +117,45 @@ public sealed partial class TextReplacer
                     var tjOrigText = ConcatenateTJText(arr, rr.currentToUnicode, rr.currentFontDict, reader);
                     var tjNormalizedOrig = NormalizeForSearch(tjOrigText);
                     var tjNormalizedSearch = ResolveRtlSearch(tjNormalizedOrig, NormalizeForSearch(search));
+                    if (tjNormalizedOrig == tjOrigText && tjNormalizedSearch == search)
+                    {
+                        if (ScopeToOccurrence(rr, arr, tjOrigText, search, replacement, reader) is not { } scoped) break;
+                        (search, replacement) = scoped;
+                        tjNormalizedSearch = search;
+                    }
                     if (MatchesSearch(tjNormalizedOrig, tjNormalizedSearch))
                     {
                         RewriteShownArray(rr, arr, tjNormalizedOrig, tjNormalizedSearch, endPos, streamBytes, search, replacement, pageDict, reader);
                     }
+                    else if (tjNormalizedOrig == tjOrigText && tjNormalizedSearch == search)
+                        RewriteAcrossAbsorbedGaps(rr, arr, tjOrigText, endPos, streamBytes, search, replacement, pageDict, reader);
                 }
                 break;
 
         }
+    }
+
+    /// <summary>A search this array shows only as the absorbers read it - a per-glyph run whose word gaps are
+    /// tracked or back-jump kerns: the replacement is rewritten as the characters it changes, so the gaps between
+    /// them keep their kerns; a change spanning such a gap stays unmade, as before.</summary>
+    private void RewriteAcrossAbsorbedGaps(ReflowReplaceState rr, PdfArray arr, string narrowText, int endPos, byte[] streamBytes, string search, string replacement, PdfDictionary pageDict, PdfReader reader)
+    {
+        if (_isRegex || MatchAnyOperator || (ReplaceFirstOnly && _replacementCount > 0) || search.Length == 0
+            || ReadTjAsAbsorbed(arr, rr.currentToUnicode, rr.currentFontDict, reader, rr.currentFontSize, rr.tcSpacing, rr.twSpacing) is not { } wide
+            || wide.Text == narrowText)
+            return;
+        var at = wide.Text.IndexOf(search, StringComparison.Ordinal);
+        if (at < 0 || at != wide.Text.LastIndexOf(search, StringComparison.Ordinal)
+            || (MatchWholeOperator && search.Length != wide.Text.Length)
+            || EditCutBetweenGaps(wide, narrowText, at, search, replacement) is not { } cut)
+            return;
+        var whole = MatchWholeOperator;
+        MatchWholeOperator = false;
+        var lead = 0;
+        while (lead < cut.From.Length && lead < cut.To.Length && cut.From[lead] == cut.To[lead]) lead++;
+        _cutLead = lead;
+        try { RewriteShownArray(rr, arr, narrowText, cut.From, endPos, streamBytes, cut.From, cut.To, pageDict, reader); }
+        finally { MatchWholeOperator = whole; _cutLead = -1; }
     }
 
     /// <summary>The ' operator: advance a line, then replace as Tj does.</summary>

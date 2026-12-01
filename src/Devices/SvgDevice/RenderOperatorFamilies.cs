@@ -105,7 +105,8 @@ public sealed partial class SvgDevice
     }
 
     /// <summary>The colour operators: fill and stroke colour in every colour space the content sets.</summary>
-    private bool RenderSvgColorOperator(SvgRenderState sv, PdfDictionary? resources, PdfReader reader, string op)
+    private bool RenderSvgColorOperator(SvgRenderState sv, PdfDictionary? resources, PdfReader reader, string op,
+        int depth, ISet<string> usedBlendModes)
     {
         switch (op)
         {
@@ -167,34 +168,41 @@ public sealed partial class SvgDevice
                 if (sv.operands.Count >= 1 && sv.operands[0] is PdfName csn)
                 {
                     var resolved = ResolveNamedColorSpace(csn.Value, resources, reader);
+                    var map = ColorMapOf(csn.Value, resources, reader);
                     if (op == "cs")
                     {
                         sv.gs.FillCs = resolved;
+                        sv.gs.FillColorMap = map;
                         sv.gs.FillIsPattern = IsPatternSpace(csn.Value, resources, reader);
                         sv.gs.FillPaint = null;
                     }
-                    else sv.gs.StrokeCs = resolved;
+                    else { sv.gs.StrokeCs = resolved; sv.gs.StrokeColorMap = map; }
                 }
                 break;
             case "sc":
             case "scn":
                 if (sv.gs.FillIsPattern && sv.operands.Count >= 1 && sv.operands[sv.operands.Count - 1] is PdfName patternName)
                 {
-                    // A shading pattern paints the fill with its gradient; any other pattern leaves the
-                    // colour as it was, as before.
-                    sv.gs.FillPaint = ShadingPatternPaint(patternName.Value, resources, reader, sv.gs);
+                    // A shading pattern paints the fill with its gradient, a tiling pattern with its cell repeated;
+                    // a pattern that cannot be read leaves the colour as it was.
+                    sv.gs.FillPaint = ShadingPatternPaint(patternName.Value, resources, reader, sv.gs)
+                        ?? TilingPatternPaint(patternName.Value, resources, reader, sv.gs, sv.operands, depth, usedBlendModes);
                     break;
                 }
                 sv.gs.FillPaint = null;
                 (sv.gs.FillR, sv.gs.FillG, sv.gs.FillB) =
-                    sv.gs.FillCs is { TintTransform: not null } fcs && TintToRgb(fcs, sv.operands) is { } fillTint
+                    sv.gs.FillColorMap is { } fillMap && NumericComponents(sv.operands) is { } fillComponents
+                        ? fillMap(fillComponents)
+                        : sv.gs.FillCs is { TintTransform: not null } fcs && TintToRgb(fcs, sv.operands) is { } fillTint
                         ? fillTint
                         : SetColorFromComponents(sv.operands, sv.gs.FillR, sv.gs.FillG, sv.gs.FillB);
                 break;
             case "SC":
             case "SCN":
                 (sv.gs.StrokeR, sv.gs.StrokeG, sv.gs.StrokeB) =
-                    sv.gs.StrokeCs is { TintTransform: not null } scs && TintToRgb(scs, sv.operands) is { } strokeTint
+                    sv.gs.StrokeColorMap is { } strokeMap && NumericComponents(sv.operands) is { } strokeComponents
+                        ? strokeMap(strokeComponents)
+                        : sv.gs.StrokeCs is { TintTransform: not null } scs && TintToRgb(scs, sv.operands) is { } strokeTint
                         ? strokeTint
                         : SetColorFromComponents(sv.operands, sv.gs.StrokeR, sv.gs.StrokeG, sv.gs.StrokeB);
                 break;

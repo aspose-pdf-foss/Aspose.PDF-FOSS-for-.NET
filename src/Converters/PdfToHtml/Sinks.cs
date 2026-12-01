@@ -96,6 +96,17 @@ public sealed partial class PdfToHtmlConverter
                     entry.FromCallback ? EscapeHrefAmpersands(entry.Href) : Ref(_imagesUrl, entry.Href));
         }
 
+        /// <summary>A layer's SVG as a sidecar file - or, when the caller's resource strategy claims it, as the URL
+        /// the strategy returns - and the reference the HTML makes to it.</summary>
+        public string AddSvgSidecar(byte[] svg)
+        {
+            var name = $"img_{++Counter:00}.svg";
+            var url = DispatchImageResourceCallback(Options, svg, name, CurrentPdfPage, HtmlHostPage);
+            if (url is not null) return EscapeHrefAmpersands(url);
+            _sidecars.Add(new SidecarFile { Name = name, Content = svg, IsImage = true });
+            return Ref(_imagesUrl, name);
+        }
+
         /// <summary>Sequence source for SVG soft-mask ids: shared through the sink so
         /// masks emitted from nested form recursions stay unique per document.</summary>
         public int MaskSeq;
@@ -203,6 +214,8 @@ public sealed partial class PdfToHtmlConverter
         /// <summary>The page container's class attribute: the bare stem token
         /// followed by the page-box class (<c>"stl_ stl_02"</c>).</summary>
         public string PageCls() => _wrapper.Length == 0 ? _stem + " " + Cls("02") : Cls("02");
+        /// <summary>The page container's class attribute for a page box class of its own.</summary>
+        public string PageCls(int box) => _wrapper.Length == 0 ? _stem + " " + Cls(box) : Cls(box);
         public string Attr(params int[] ns) => string.Join(" ", System.Array.ConvertAll(ns, Cls));
         public string Sel(int n) => Sel(Pad(n));
         public string Sel(string name) => _wrapper.Length == 0 ? "." + _stem + name : "." + _wrapper + " ." + _stem + name;
@@ -260,6 +273,36 @@ public sealed partial class PdfToHtmlConverter
 
         public void PinBand(ContentBand band) => Band ??= band;
 
+        private string? _pinnedPageBox;
+        private readonly Dictionary<string, (int Box, int Width, int Height)> _pageBoxes = new();
+
+        private static string PageBoxKey(double widthEm, double heightEm) =>
+            widthEm.ToString("F6", CultureInfo.InvariantCulture) + "|" + heightEm.ToString("F6", CultureInfo.InvariantCulture);
+
+        /// <summary>The page box the structural classes are sized for: the first page's. First caller wins.</summary>
+        public void PinPageBox(double widthEm, double heightEm) => _pinnedPageBox ??= PageBoxKey(widthEm, heightEm);
+
+        /// <summary>The classes a page of this box takes: null for the pinned (first page's) box, whose
+        /// measures the structural classes carry; for any other box a trio of its own - the page box, the
+        /// layer's width and the layer's height - issued at first use, as the fonts are.</summary>
+        public (int Box, int Width, int Height)? PageBox(double widthEm, double heightEm, string pageBoxCss)
+        {
+            var key = PageBoxKey(widthEm, heightEm);
+            if (key == _pinnedPageBox) return null;
+            if (_pageBoxes.TryGetValue(key, out var issued)) return issued;
+            var trio = (Box: _next, Width: _next + 1, Height: _next + 2);
+            _next += 3;
+            _pageBoxes[key] = trio;
+            _rules.Add($"%SEL{trio.Box}% {{\n\tfont-size: 1em;\n\tline-height: 0.0em;\n\twidth: {Em7(widthEm)};\n\theight: {Em7(heightEm)};\n{pageBoxCss}}}\n" +
+                $"\n@supports(-ms-ime-align:auto) {{ %SEL{trio.Box}% {{overflow: hidden;}}}}\n");
+            _rules.Add($"%SEL{trio.Width}% {{\n\tposition: relative;\n\twidth: {Em7(widthEm)};\n}}\n");
+            _rules.Add($"%SEL{trio.Height}% {{\n\theight: {Em7(heightEm / 10.0)};\n}}\n");
+            return trio;
+        }
+
+        /// <summary>A page measure printed as the structural prologue prints it (single precision).</summary>
+        private static string Em7(double v) => ((float)v).ToString("G7", CultureInfo.InvariantCulture) + "em";
+
         public int Font(string family, double sizeEm, string color, string? faceUrl,
             string? fallbackFamily = null)
         {
@@ -267,6 +310,7 @@ public sealed partial class PdfToHtmlConverter
             if (_fonts.TryGetValue(key, out var n)) return n;
             n = _next++;
             _fonts[key] = n;
+            _fontParts[n] = (family, sizeEm, faceUrl, fallbackFamily);
             var face = faceUrl is not null && _faceSeen.Add(family)
                 ? $"@font-face {{\n\tfont-family:\"{family}\";\n\tsrc:url(\"{faceUrl}\") format(\"woff\");\n}}\n"
                 : "";
@@ -276,6 +320,16 @@ public sealed partial class PdfToHtmlConverter
             _rules.Add($"{face}%SEL{n}% {{\n\tfont-size: {Em(sizeEm)};\n\tfont-family: {familyList};\n\tcolor: {color};\n}}\n");
             return n;
         }
+
+        private readonly Dictionary<int, (string Family, double SizeEm, string? FaceUrl, string? Fallback)> _fontParts = new();
+
+        /// <summary>The class of a font class's face and size in the transparent text colour - what a line a
+        /// later fill painted over sets in when shadowed text is saved as transparent text; null for a
+        /// class that is not a font class.</summary>
+        public int? TransparentTwin(int fontClass) =>
+            _fontParts.TryGetValue(fontClass, out var parts)
+                ? Font(parts.Family, parts.SizeEm, TransparentTextColor, parts.FaceUrl, parts.Fallback)
+                : null;
 
         public int LineHeight(double em)
         {

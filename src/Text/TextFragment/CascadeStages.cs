@@ -48,7 +48,7 @@ public partial class TextFragment
             if (cf.domSeg.TextState.FontName is { Length: > 0 } fn) frag.TextState.FontName = fn;
             frag.TextState.FontSize = (float)cf.effFs;
             if (TextState.ForegroundColor is { } fg) frag.TextState.ForegroundColor = fg;
-            frag.Position = new Position(i == 0 ? cf.myLLX : LxAt(cf, i), by);
+            frag.SetPositionModel(new Position(i == 0 ? cf.myLLX : LxAt(cf, i), by));
             cf.tb.AppendText(frag);
         }
         cf.page.ResetContentsCache();

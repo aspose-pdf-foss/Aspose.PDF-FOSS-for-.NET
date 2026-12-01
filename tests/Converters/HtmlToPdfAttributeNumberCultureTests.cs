@@ -187,10 +187,10 @@ public class HtmlToPdfAttributeNumberCultureTests
     [InlineData(CultureScope.SyntheticName)]
     public void AnHtmlFragmentsFontSizesAStepDownAndUpSetTheSizesAsUnderTheInvariantCulture(string culture)
     {
-        // A class attribute keeps the fragment off the one-font layout of the test above: the general
+        // A padded paragraph keeps the fragment off the one-font layout of the test above and off the page flow: the general
         // layout reads a font tag's size where it reads its face.
-        const string html = "<p class=\"note\"><font face=\"Arial\" size=\"-1\">Alpha words</font></p>"
-            + "<p class=\"note\"><font face=\"Arial\" size=\"+1\">Bravo words</font></p>";
+        const string html = "<p style=\"padding:0\"><font face=\"Arial\" size=\"-1\">Alpha words</font></p>"
+            + "<p style=\"padding:0\"><font face=\"Arial\" size=\"+1\">Bravo words</font></p>";
 
         var expected = OnAPage(html, string.Empty, "Alpha", "Bravo");
         Assert.Contains("Alpha: 10 pt", expected, StringComparison.Ordinal); // size 2 of the legacy scale

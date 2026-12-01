@@ -85,6 +85,9 @@ public partial class Field : Aspose.Pdf.Annotations.WidgetAnnotation, ICollectio
     /// <summary>The owning document (for dirty tracking during incremental save).</summary>
     internal Document? OwnerDocument { get; set; }
 
+    /// <summary>The page Form.Add placed the field's widgets on (1-based); 0 before that.</summary>
+    internal int PlacedPage { get; set; }
+
     /// <summary>The field type.</summary>
     public FieldType Type => DetermineType();
 

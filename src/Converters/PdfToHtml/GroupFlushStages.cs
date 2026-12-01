@@ -117,7 +117,8 @@ public sealed partial class PdfToHtmlConverter
     private static void EmitPlainGroup(GroupFlushState fg, StyledGroupState sg)
     {
         var lsEm = fg.ct.charSpacing / Math.Max(0.01, fg.ct.groupFontSize)
-            - fg.ct.groupTjNum / (1000.0 * Math.Max(1, fg.ct.groupChars));
+            - fg.ct.groupTjNum / (1000.0 * Math.Max(1, fg.ct.groupChars))
+            + fg.ct.groupSqueezePt / (Math.Max(0.01, fg.ct.groupFontSize) * Math.Max(1, fg.ct.groupChars));
         var lsNum = fg.styleReg!.LetterSpacing(System.Math.Round(lsEm, 4));
         // A same-colour hairline under (or through) the baseline that
         // covers the run start becomes CSS text-decoration; a
@@ -133,8 +134,8 @@ public sealed partial class PdfToHtmlConverter
             + BidiOverrideCss(fg.groupText.ToString());
         if (decoration is not null)
             fg.sb.Append($" style=\"{groupWeightCss}text-decoration:{decoration};word-spacing:0em;\"");
-        else if (groupWeightCss.Length > 0)
-            fg.sb.Append($" style=\"{groupWeightCss}\"");
+        else if (groupWeightCss.Length + GapWordSpacingCss(fg, lsEm).Length > 0)
+            fg.sb.Append($" style=\"{groupWeightCss}{GapWordSpacingCss(fg, lsEm)}\"");
         fg.sb.Append('>');
         // A non-trivial text rise marks a superscript/subscript run:
         // wrap it in <sup>/<sub> so the markup carries the semantics
@@ -156,6 +157,20 @@ public sealed partial class PdfToHtmlConverter
             fg.sb.Append("</div></div>");
         }
         fg.sb.Append(sg.linkOpen is not null ? "</a></div>\n" : "</div>\n");
+    }
+
+    /// <summary>The word-spacing that seats the words of a line whose shows were placed apart, each word drawn on
+    /// its own: its every space is one the join wrote at a gap, so the gaps, less the space and its letter-spacing,
+    /// are the words' spacing. Empty for any other line, and for one within rounding of no spacing.</summary>
+    private static string GapWordSpacingCss(GroupFlushState fg, double lsEm)
+    {
+        var spaces = 0;
+        foreach (var ch in fg.groupText.ToString()) if (ch == ' ') spaces++;
+        // A line kerned by TJ numbers already spreads them as letter-spacing: its gaps are not words alone.
+        if (fg.ct.groupGapSpaces == 0 || spaces != fg.ct.groupGapSpaces || Math.Abs(fg.ct.groupTjNum) > 0) return "";
+        var fs = Math.Max(0.01, fg.ct.groupFontSize);
+        var wsEm = Math.Round(fg.ct.groupGapPt / (spaces * fs) - NominalWordSpaceEm - lsEm, 4);
+        return Math.Abs(wsEm) >= 0.001 ? $"word-spacing:{wsEm.ToString("0.####", CultureInfo.InvariantCulture)}em;" : "";
     }
 
     /// <summary></summary>

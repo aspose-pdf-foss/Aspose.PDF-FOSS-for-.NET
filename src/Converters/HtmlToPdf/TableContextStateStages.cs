@@ -14,6 +14,7 @@ internal static partial class HtmlToPdfConverter
         ps.uaSheetGrid = uaSheetGrid;
         ps.sheetTdPadZero = uaCellBoxes && ((cfg.docCss is not null && UaSheetZeroesCellPadding(cfg.docCss)) || UaSheetZeroesCellPadding(cfg.css));
         ps.sheetTdBoxRule = SheetDeclaresCellBox(cfg.chainRules);
+        ps.sheetTypographyGrid = cfg.bodyFaceGrid;
         ps.sheetFace = ps.sheetTdBoxRule ? SheetBodyFace(cfg.docCss ?? cfg.css) : null;
         ps.minContentGrid = cfg.tblTag.Success
             && cfg.tblTag.Value.IndexOf(BlockRowGridAttr, StringComparison.OrdinalIgnoreCase) >= 0;

@@ -13,6 +13,75 @@ internal static partial class SystemFontResolver
     private static readonly Dictionary<string, byte[]?> _cache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object _lock = new();
 
+    /// <summary>The face text is drawn in when its own is out of reach with the host's fonts cut off.</summary>
+    private const string SubstituteWithoutHostFonts = "Helvetica";
+
+    // The font programs the name cache holds, counted once each however many names lead to
+    // one, and the files read from disk, one copy a path. Both are let go whole once they
+    // hold more than their bound: a process that meets hundreds of faces over its life -
+    // a server converting other people's documents - kept every one of them for good.
+    private const long MaxResolvedBytes = 96L << 20;
+    private const long MaxFileBytes = 64L << 20;
+    private static readonly Dictionary<(int Length, ulong Hash), byte[]> _programsByContent = new();
+    private static long _resolvedBytes;
+    private static readonly Dictionary<string, byte[]> _files = new(StringComparer.OrdinalIgnoreCase);
+    private static long _fileBytes;
+
+    /// <summary>The bytes of a font file, read once a path (see the bounds above).</summary>
+    internal static byte[] ReadFontFile(string path)
+    {
+        lock (_lock)
+        {
+            if (_files.TryGetValue(path, out var known)) return known;
+        }
+        var data = File.ReadAllBytes(path);
+        lock (_lock)
+        {
+            if (_files.TryGetValue(path, out var raced)) return raced;
+            if (_fileBytes + data.Length > MaxFileBytes) { _files.Clear(); _fileBytes = 0; }
+            _files[path] = data;
+            _fileBytes += data.Length;
+        }
+        return data;
+    }
+
+    /// <summary>Takes a resolved name into the cache and answers the program to hand out for
+    /// it: the copy already held when another name led to the same program (a face cut out of
+    /// a collection is a fresh array every time it is cut), so every name shares one.</summary>
+    private static byte[]? Remember(string name, byte[]? data)
+    {
+        if (data is not null)
+        {
+            var key = (data.Length, SampledHash(data));
+            if (_programsByContent.TryGetValue(key, out var same) && same.AsSpan().SequenceEqual(data)) data = same;
+            else
+            {
+                if (_resolvedBytes + data.Length > MaxResolvedBytes)
+                {
+                    _cache.Clear();
+                    _programsByContent.Clear();
+                    _resolvedBytes = 0;
+                }
+                _programsByContent[key] = data;
+                _resolvedBytes += data.Length;
+            }
+        }
+        _cache[name] = data;
+        return data;
+    }
+
+    // Every so many bytes of a program go into the hash that finds its twin.
+    private const int HashStride = 251;
+    private const ulong FnvOffset = 14695981039346656037;
+    private const ulong FnvPrime = 1099511628211;
+
+    private static ulong SampledHash(byte[] data)
+    {
+        var hash = FnvOffset;
+        for (var i = 0; i < data.Length; i += HashStride) hash = (hash ^ data[i]) * FnvPrime;
+        return hash;
+    }
+
     /// <summary>
     /// Try to load TrueType font data for a PDF base font name.
     /// Returns null if the font cannot be found on the system.
@@ -21,6 +90,13 @@ internal static partial class SystemFontResolver
     {
         baseFontName = NormalizeBaseFontName(baseFontName);
         // No horizontal scaling needed when the correct narrow font is available
+
+        // With the system source taken out of the repository's sources the host's fonts
+        // are out of reach here as they are for FindFont: a face comes from a source that
+        // is still registered, else the text is drawn in the stand-in of the Standard-14
+        // sans, which keeps resolving as the Standard-14 names do there.
+        if (!FontRepository.HostFontsRegistered && !Standard14Fonts.IsCoreName(baseFontName))
+            return FontRepository.FindSourceFaceProgram(baseFontName, includeInstalled: true) ?? Resolve(SubstituteWithoutHostFonts);
 
         lock (_lock)
         {
@@ -36,9 +112,8 @@ internal static partial class SystemFontResolver
 
         lock (_lock)
         {
-            _cache[baseFontName] = data;
+            return Remember(baseFontName, data);
         }
-        return data;
     }
 
     /// <summary>
@@ -611,7 +686,7 @@ internal static partial class SystemFontResolver
     {
         try
         {
-            var data = File.ReadAllBytes(path);
+            var data = ReadFontFile(path);
             if (data.Length < 12) return null;
 
             // Check if it's a TTC (TrueType Collection)

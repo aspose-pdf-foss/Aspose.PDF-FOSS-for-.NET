@@ -82,6 +82,11 @@ internal static partial class HtmlToPdfConverter
             mr.rowAdvance = (!mr.stdSerif && mr.wrapperStacks) || mr.rowCellClassH <= 0
                 ? Math.Max(subAdv, textAdv)
                 : Math.Max(mr.rowAdvance, subAdv);
+            // (...and a middle-aligned cell holds its own height= box open round them)
+            if (mr.stdSerif)
+                foreach (var mc in mr.r)
+                    if (CellCentresInItsHeight(mc))
+                        mr.rowAdvance = Math.Max(mr.rowAdvance, mc.HeightAttrPt + mc.PadTopPt + mc.PadBottomPt + 2 * mr.p);
         }
         mr.cursor.y -= mr.s + mr.rowAdvance;
     }

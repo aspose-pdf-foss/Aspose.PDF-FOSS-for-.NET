@@ -89,6 +89,14 @@ public partial class Field
     /// event that fires whenever any field value changes. Re-entrancy guarded.</summary>
     private protected void TriggerRecalculation()
     {
+        // A form told not to recalculate (a bulk fill) skips the pass; turning it back on runs it once.
+        if (OwnerDocument?.LoadedForm is { AutoRecalculate: false }) return;
+        RunCalculationPass();
+    }
+
+    /// <summary>The calculation pass itself, whatever the form's AutoRecalculate says.</summary>
+    internal void RunCalculationPass()
+    {
         if (_recalculating) return;
         PdfDictionary? acroForm;
         try { acroForm = _reader.ResolveDict(_reader.Catalog?.Get("AcroForm")); }
@@ -123,7 +131,11 @@ public partial class Field
                 if (IsExplicitlyAssigned(fieldDict)) continue;
                 var computed = FieldCalculateScript.ComputeValue(fieldDict, _reader);
                 if (computed is null) continue;
-                new TextBoxField(fieldDict, _reader).ApplyCalculatedValue(computed);
+                // A barcode field draws a computed value as its symbol, as a set one.
+                var target = BarcodeField.IsBarcode(fieldDict, _reader)
+                    ? new BarcodeField(fieldDict, _reader)
+                    : new TextBoxField(fieldDict, _reader);
+                target.ApplyCalculatedValue(computed);
                 MarkFieldTreeDirty(fieldDict);
             }
         }

@@ -154,6 +154,11 @@ public class RadioButtonField : ChoiceField
         option.KidReader = Reader;
         option.OwnerRadio = this;
         _options.Add(option);
+        // A group already placed on its page by Form.Add puts the option's widget there too: an
+        // option added afterwards is otherwise a kid of the field that no page lists.
+        if (OwnerDocument is { } doc && PlacedPage >= 1 && PlacedPage <= doc.Pages.Count
+            && option.PendingRect is { } placed && placed.Width > 0 && placed.Height > 0)
+            PlaceOptionWidget(option, doc.Pages[PlacedPage], placed, laidOut: false);
     }
 
     private readonly System.Collections.Generic.List<RadioButtonOptionField> _options = new();
@@ -203,12 +208,15 @@ public class RadioButtonField : ChoiceField
     private const double CaptionGap = 2;
 
     /// <summary>Writes the caption of every option placed by its own rectangle onto the page beside the
-    /// widget; an option the generator lays out in a table gets its caption from the table instead.</summary>
+    /// widget. Run at save, once the generator has laid the page out: an option it placed in a table
+    /// cell or an inline flow got its caption there, and an option with no rectangle has no widget to
+    /// stand beside.</summary>
     internal void PlaceOptionCaptions(Page page)
     {
         foreach (var option in _options)
         {
-            if (option.Caption is not { } caption || string.IsNullOrEmpty(caption.Text) || option.PendingRect is not { } rect)
+            if (option.Caption is not { } caption || string.IsNullOrEmpty(caption.Text) || option.PendingRect is not { } rect
+                || option.PlacedByLayout || rect.Width <= 0 || rect.Height <= 0)
                 continue;
             var size = caption.TextState.FontSize;
             caption.Position = new Text.Position(rect.URX + CaptionGap, rect.LLY + Math.Max(0, (rect.Height - size) / 2));
@@ -220,10 +228,11 @@ public class RadioButtonField : ChoiceField
     /// space) and register it in <paramref name="page"/>'s /Annots, so a radio option laid out
     /// by the generator round-trips as an interactive widget rather than just a drawn glyph.
     /// Refreshes the option's on/off appearance using its border and marker colours.</summary>
-    internal static void PlaceOptionWidget(RadioButtonOptionField option, Page page, Rectangle rect)
+    internal static void PlaceOptionWidget(RadioButtonOptionField option, Page page, Rectangle rect, bool laidOut = true)
     {
         var kid = option.KidDict;
         if (kid is null) return;
+        option.PlacedByLayout |= laidOut;
         kid.Set("Rect", MakeRectArray(rect));
         // An option whose glyph the table render drew into the page content keeps
         // an /AP-less widget (form-grid option widgets ship without their own

@@ -1,4 +1,4 @@
-using System.IO.Compression;
+﻿using System.IO.Compression;
 using System.Text;
 using Aspose.Pdf.Core;
 using Aspose.Pdf.IO;
@@ -285,6 +285,48 @@ public class PdfReaderRobustnessTests
         var reader = PdfReader.FromBytes(data);
         Assert.True(reader.Options.LenientMode);
         Assert.True(reader.Options.RepairXref);
+    }
+
+    [Fact]
+    public void RecoverXref_ObjStmWithDamagedHeader_RegistersOnlyTheObjectsItHolds()
+    {
+        // A damaged object stream's header reads on past its pairs as numbers run together
+        // ("2028798533 6521766063"): the scan takes no object from there, and a save numbers
+        // its objects from the file's own.
+        var data = BuildPdfWithDamagedObjStmHeaderAndNoXref();
+
+        var reader = PdfReader.FromBytes(data, new PdfReaderOptions { RepairXref = true });
+        Assert.Equal("Catalog", reader.Catalog.GetName("Type"));
+        Assert.Equal([1, 2, 3, 4], reader.XRefTable.Entries.Keys.Where(k => k > 0).OrderBy(k => k));
+
+        using var doc = new Document(new MemoryStream(data));
+        Assert.Single(doc.Pages);
+        var saved = Encoding.ASCII.GetString(doc.ToArray());
+        var size = System.Text.RegularExpressions.Regex.Matches(saved, @"/Size (\d+)").Cast<System.Text.RegularExpressions.Match>().Last();
+        Assert.True(int.Parse(size.Groups[1].Value) < 100, $"the save numbered up to {size.Groups[1].Value}");
+    }
+
+    /// <summary>The page tree in an object stream whose header runs on into a damaged pair, the
+    /// catalog and page outside it, and no cross-reference section the reader can use.</summary>
+    private static byte[] BuildPdfWithDamagedObjStmHeaderAndNoXref()
+    {
+        const string pages = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+        const string header = "2 0 2028798533 6521766063 ";
+        var body = Encoding.ASCII.GetBytes(header + pages);
+        byte[] packed;
+        using (var ms = new MemoryStream())
+        {
+            using (var zlib = new ZLibStream(ms, CompressionLevel.Optimal, leaveOpen: true)) zlib.Write(body);
+            packed = ms.ToArray();
+        }
+
+        using var file = new MemoryStream();
+        void Text(string t) { var b = Encoding.ASCII.GetBytes(t); file.Write(b, 0, b.Length); }
+        Text("%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n");
+        Text($"4 0 obj\n<< /Type /ObjStm /N 2 /First {header.Length} /Filter /FlateDecode /Length {packed.Length} >>\nstream\n");
+        file.Write(packed, 0, packed.Length);
+        Text("\nendstream\nendobj\ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n");
+        return file.ToArray();
     }
 
     // ── ObjStm caching ──────────────────────────────────────────────────

@@ -186,6 +186,35 @@ internal sealed partial class ContentStreamParser
     /// </summary>
     private PdfDictionary? _properties;
 
+    /// <summary>Forget the colour spaces of the last content and take <paramref name="colorSpaces"/>'s.</summary>
+    private void ResetColorSpaces(PdfDictionary? colorSpaces)
+    {
+        _tintColorSpaces.Clear();
+        _patternColorSpaces.Clear();
+        _indexedColorSpaces.Clear();
+        _barePatternColorSpaces.Clear();
+        _labEncColorSpaces.Clear();
+        _labColorSpaces.Clear();
+        RegisterColorSpaces(colorSpaces);
+        _registeredColorSpaces = colorSpaces;
+    }
+
+    private PdfDictionary? _registeredColorSpaces;
+
+    /// <summary>The RGB (0..1) a colour comes to in <paramref name="space"/> - a name in
+    /// <paramref name="colorSpaces"/> or a device family - exactly as `scn` sets the fill: a tint through its
+    /// transform of any function type into its alternate space, Lab, an Indexed entry, process colour through the
+    /// renderers' profile table. For a converter that walks content of its own (HTML, SVG) and must paint the
+    /// colours the renderers paint.</summary>
+    internal (double R, double G, double B) ColorIn(PdfDictionary? colorSpaces, string space, IReadOnlyList<double> components)
+    {
+        if (!ReferenceEquals(colorSpaces, _registeredColorSpaces) || colorSpaces is null) ResetColorSpaces(colorSpaces);
+        var operands = new List<PdfObject>(components.Count);
+        foreach (var c in components) operands.Add(new PdfReal(c));
+        ApplyUnderSpace(space, operands, isFill: true);
+        return (_state.FillR, _state.FillG, _state.FillB);
+    }
+
     public void Parse(byte[] streamBytes, Dictionary<string, PdfDictionary>? fonts = null,
      Dictionary<int, string>? toUnicode = null,
      Dictionary<string, PdfDictionary>? extGStates = null,
@@ -201,13 +230,7 @@ internal sealed partial class ContentStreamParser
         // the array's third element maps to.
         _properties = properties;
         _patterns = patterns;
-        _tintColorSpaces.Clear();
-        _patternColorSpaces.Clear();
-        _indexedColorSpaces.Clear();
-        _barePatternColorSpaces.Clear();
-        _labEncColorSpaces.Clear();
-        _labColorSpaces.Clear();
-        RegisterColorSpaces(colorSpaces);
+        ResetColorSpaces(colorSpaces);
 
         var lexer = new PdfLexer(streamBytes) { Salvaging = Salvaging };
         var operands = new List<PdfObject>();

@@ -12,16 +12,22 @@ public sealed partial class Document
         public bool Bold;
         public bool Italic;
         public bool Underline;
+        /// <summary>The underline's own colour (text-decoration-color); null = the run's colour.</summary>
+        public Color? UnderlineColor;
         public double SizePt;
         public Color? Fore;
         public Color? Back;
         public string? Href;
+        /// <summary>Inside a <c>pre</c>: spaces and newlines are content.</summary>
+        public bool Preformatted;
+        /// <summary>text-transform: 'u' sets the text in capitals, 'l' in small letters; none otherwise.</summary>
+        public char Transform;
         public HtmlInlineStyle Clone() => (HtmlInlineStyle)MemberwiseClone();
     }
 
     /// <summary>What a flow block is: an anonymous run of inline content, a paragraph or
-    /// division, a heading, or a list item.</summary>
-    private enum HtmlFlowBlockKind { Anonymous, Paragraph, Div, Heading, ListItem }
+    /// division, a heading, a list item, or a preformatted block.</summary>
+    private enum HtmlFlowBlockKind { Anonymous, Paragraph, Div, Heading, ListItem, Preformatted }
 
     /// <summary>One block of the UA flow: its inline pieces and the box rules its tag set.</summary>
     private sealed class HtmlFlowBlock
@@ -38,6 +44,9 @@ public sealed partial class Document
         public double MarginTop;
         public double MarginBottom;
         public double FontPt;
+        /// <summary>The family whose face at <see cref="FontPt"/> is the strut of this block's lines (a
+        /// preformatted block's lines stand on its monospace face); null = the fragment's base strut.</summary>
+        public string? StrutFamily;
         /// <summary>Style stack depth to restore when the block closes.</summary>
         public int StyleDepth;
     }
@@ -49,6 +58,12 @@ public sealed partial class Document
         public HtmlFlowBlock cur = new();
         public List<HtmlInlineStyle> stack = new() { new() };
         public List<(bool Ordered, int Counter, double Indent)> lists = new();
+        /// <summary>For each open list, whether it shows no markers (list-style: none).</summary>
+        public List<bool> bareLists = new();
+        /// <summary>The blocks still open around the current one - a division that holds paragraphs,
+        /// a list item that holds a division: the alignment each hands down to the blocks and bare
+        /// text inside it, and the style depth its close restores.</summary>
+        public List<(HorizontalAlignment? Align, int StyleDepth)> wrappers = new();
         public HtmlFragmentLayoutState hl = null!;
         public double basePt;
         public bool paragraphMargins;
@@ -68,29 +83,40 @@ public sealed partial class Document
         RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexLimits.Timeout);
     /// <summary>Tags the UA flow has no model for: their fragment keeps the calibrated engines.</summary>
     private static readonly Regex HtmlUnsupportedFlowTag = new(
-        @"<\s*(table|tr|td|th|blockquote|hr|form|textarea|select|pre|center|dl|dt|dd|svg|iframe|object|section|article|header|footer|nav|aside|main)\b",
+        @"<\s*(table|tr|td|th|blockquote|hr|form|textarea|select|center|dl|dt|dd|svg|iframe|object|section|article|header|footer|nav|aside|main)\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexLimits.Timeout);
-    /// <summary>A style sheet the flow can honour: at most a <c>body</c> rule.</summary>
-    private static readonly Regex HtmlBodyOnlyStyle = new(@"^<style\b[^>]*>\s*(?:body\s*\{[^}]*\}\s*)?</style\s*>$",
-        RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexLimits.Timeout);
+    /// <summary>A selector the sheet cascade writes onto the elements it selects: a tag, a class
+    /// (bare or on a tag) or an id, alone or under one ancestor named the same way.</summary>
+    private static readonly Regex HtmlCascadedSelector = new(
+        @"^(?:[a-z][a-z0-9]*(?:\.[\w-]+)?|\.[\w-]+|#[\w-]+)(?:\s+(?:[a-z][a-z0-9]*(?:\.[\w-]+)?|\.[\w-]+|#[\w-]+))?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexLimits.Timeout);
 
     /// <summary>Whether the fragment holds only content the UA flow models: inline text,
     /// emphasis, spans, fonts, links, breaks, pictures, controls, paragraphs, divisions,
     /// headings and lists, under optional document wrappers and a body-only style sheet.</summary>
-    private static bool IsUaFlowHtml(string html)
+    private static bool IsUaFlowHtml(string html) => IsUaFlowHtml(html, betweenTables: false);
+
+    /// <summary>The same for a text piece between the tables of a mixed fragment, which takes the
+    /// flow only without classes and under a sheet of body and table-part rules: a fragment that
+    /// styles its tables and the text around them by class keeps the calibrated engines whole.</summary>
+    private static bool IsUaFlowHtml(string html, bool betweenTables)
     {
         if (string.IsNullOrWhiteSpace(html)) return false;
+        if (betweenTables && html.Contains("class", StringComparison.OrdinalIgnoreCase) && html.Contains('=')) return false;
         var s = SafeRegex.Replace(HtmlInlineComment, html, "");
-        if (SafeRegex.Matches(s, @"<style\b.*?</style\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline).Any(sm => !SafeRegex.IsMatch(HtmlBodyOnlyStyle, sm.Value) && !IsTableOnlyStyleSheet(sm.Value))) return false;
-        if (SafeRegex.IsMatch(s, @"\bclass\s*=", RegexOptions.IgnoreCase)) return false;
+        if (SafeRegex.Matches(s, @"<style\b.*?</style\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline).Any(sm => (betweenTables || !IsCascadedStyleSheet(sm.Value, s)) && !IsTableOnlyStyleSheet(sm.Value))) return false;
         // A tag broken open inside another (</<strong>) keeps the calibrated engines.
         if (s.Contains("</<")) return false;
         if (SafeRegex.IsMatch(HtmlUnsupportedFlowTag, s)) return false;
         foreach (var groups in SafeRegex.Matches(s, @"<([a-zA-Z][a-zA-Z0-9]*)\b[^>]*\bstyle\s*=\s*(['""])(.*?)\2",
                      RegexOptions.IgnoreCase | RegexOptions.Singleline).Select(tm => tm.Groups))
         {
-            var block = SafeRegex.IsMatch(groups[1].Value, @"^(p|div|h[1-6]|li|ul|ol|body|html)$", RegexOptions.IgnoreCase);
-            if (HasUnsupportedFlowCss(groups[3].Value, block)) return false;
+            var block = SafeRegex.IsMatch(groups[1].Value, @"^(p|div|h[1-6]|li|ul|ol|pre|body|html)$", RegexOptions.IgnoreCase);
+            // (a picture's width and height are its box, which the flow reads)
+            var css = groups[1].Value.Equals("img", StringComparison.OrdinalIgnoreCase)
+                ? SafeRegex.Replace(groups[3].Value, @"(?<![-\w])(width|height)\s*:[^;]*;?", "", RegexOptions.IgnoreCase)
+                : groups[3].Value;
+            if (HasUnsupportedFlowCss(css, block)) return false;
         }
         return true;
     }
@@ -126,6 +152,35 @@ public sealed partial class Document
     /// <summary>display: none on an element hides it and everything inside it.</summary>
     private static bool IsHiddenCss(string style) =>
         SafeRegex.IsMatch(style, @"(?<![-\w])display\s*:\s*none\b", RegexOptions.IgnoreCase);
+
+    /// <summary>A style sheet the flow honours in full: every rule is one the sheet cascade has
+    /// already written onto the elements it selects (their style attributes are what the flow
+    /// reads), or the body's, which the flow reads itself.</summary>
+    private static bool IsCascadedStyleSheet(string styleElement, string html)
+    {
+        var css = SafeRegex.Replace(SafeRegex.Replace(styleElement, @"^<style\b[^>]*>|</style\s*>$", "", RegexOptions.IgnoreCase), @"/\*.*?\*/", "", RegexOptions.Singleline);
+        // (the faces a sheet declares or imports are the flow's to load; they style no element)
+        css = SafeRegex.Replace(css, @"@font-face\s*\{[^{}]*\}", "", RegexOptions.IgnoreCase);
+        if (css.Contains('@')) return false;
+        if (!string.IsNullOrWhiteSpace(SafeRegex.Replace(css, @"[^{}]+\{[^{}]*\}", ""))) return false;
+        var body = SafeRegex.Replace(html, @"<style\b.*?</style\s*>", "", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        return SafeRegex.Matches(css, @"([^{}]+)\{[^{}]*\}").All(rule => rule.Groups[1].Value.Split(',').All(sel =>
+            SafeRegex.IsMatch(HtmlCascadedSelector, sel.Trim()) || SelectsNothingIn(sel.Trim(), body)));
+    }
+
+    /// <summary>A selector the cascade has no rule for is harmless when its subject - the last element
+    /// it names - cannot be in the fragment: its tag opens nowhere, or a class or id it asks for is
+    /// written nowhere (a report sheet's table rules over a fragment that holds no table).</summary>
+    private static bool SelectsNothingIn(string selector, string body)
+    {
+        var subject = SafeRegex.Match(selector, @"([^\s>+~]+)\s*$").Groups[1].Value;
+        subject = SafeRegex.Replace(subject, @"::?[\w-]+(\([^)]*\))?|\[[^\]]*\]", "");
+        var tag = SafeRegex.Match(subject, @"^[a-zA-Z][a-zA-Z0-9]*").Value;
+        if (tag.Length > 0 && !SafeRegex.IsMatch(body, @"<\s*" + Regex.Escape(tag) + @"\b", RegexOptions.IgnoreCase)) return true;
+        foreach (var name in SafeRegex.Matches(subject, @"[.#]([\w-]+)").Select(m => m.Groups[1].Value))
+            if (!SafeRegex.IsMatch(body, @"\b(class|id)\s*=\s*[""']?[^""'>]*(?<![\w-])" + Regex.Escape(name) + @"(?![\w-])", RegexOptions.IgnoreCase)) return true;
+        return false;
+    }
 
     /// <summary>A style sheet whose rules select only table parts (which the flow never lays
     /// out: a piece holding a table keeps the calibrated engines) or the body binds nothing
@@ -183,14 +238,16 @@ public sealed partial class Document
         };
     }
 
-    /// <summary>The body rule of a body-only style sheet: its family and size.</summary>
-    private static (string? Family, double SizePt) HtmlBodyStyleRule(string html)
+    /// <summary>The style the body gives the whole fragment: the sheet's body rules, then the
+    /// body tag's own style attribute.</summary>
+    private static HtmlInlineStyle HtmlBodyStyle(string html)
     {
-        var m = SafeRegex.Match(html, @"<style\b[^>]*>\s*body\s*\{([^}]*)\}", RegexOptions.IgnoreCase | RegexOptions.Singleline);
-        if (!m.Success) return (null, 0);
         var st = new HtmlInlineStyle();
-        ApplyInlineCssStyle(st, m.Groups[1].Value, '\0');
-        return (st.Family, st.SizePt);
+        foreach (var sheet in SafeRegex.Matches(html, @"<style\b[^>]*>(.*?)</style\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline).Select(sm => sm.Groups[1].Value))
+            foreach (var rule in SafeRegex.Matches(sheet, @"(?<![\w.#-])body\s*\{([^}]*)\}", RegexOptions.IgnoreCase).Select(rm => rm.Groups[1].Value))
+                ApplyInlineCssStyle(st, rule, '\0');
+        var tag = SafeRegex.Match(html, @"<body\b[^>]*>", RegexOptions.IgnoreCase);
+        return tag.Success ? InlineElementStyle(st, tag.Value, "body") : st;
     }
 
     /// <summary>Split a fragment into flow blocks of styled pieces. Whitespace collapses to
@@ -201,6 +258,11 @@ public sealed partial class Document
         out bool firstElementIsControl, out HtmlInlineStyle? firstElementStyle)
     {
         var ps = new HtmlFlowParseState { hl = hl, basePt = basePt, paragraphMargins = hl.html.IsParagraphHasMargin };
+        // (the body's face and size are the flow's base already; its other properties inherit from here)
+        var body = HtmlBodyStyle(html);
+        body.Family = null;
+        body.SizePt = 0;
+        ps.stack[0] = body;
         var s = SafeRegex.Replace(HtmlInlineHeadBlock, SafeRegex.Replace(HtmlInlineComment, html, ""), "");
         var i = 0;
         var n = s.Length;
@@ -241,17 +303,27 @@ public sealed partial class Document
             ps.firstElementIsControl = tag == "input";
             ps.firstElementStyle = InlineElementStyle(ps.stack[^1], tagStr, tag);
         }
+        // (the close of a block that wraps other blocks ends the wrapper; it is no element of the bare text before it)
+        if (isClose && ps.cur.Kind == HtmlFlowBlockKind.Anonymous && ps.wrappers.Count > 0
+            && tag is "p" or "div" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "li" && !ps.stack[^1].Preformatted)
+        {
+            CloseFlowWrapper(ps);
+            return;
+        }
         ps.cur.HasElement = true;
         switch (tag)
         {
             case "br": ps.cur.Items.Add(new HtmlInlineItem { Kind = HtmlInlineKind.Break }); return;
             case "img": if (!isClose) { AddInlineImage(ps.cur.Items, ps.stack[^1], tagStr, ps.hl); } return;
             case "input": if (!isClose) { AddInlineControl(ps.cur.Items, tagStr); } return;
-            case "p" or "div" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "li":
+            case "p" or "div" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "li" when ps.stack[^1].Preformatted:
+                EndPreformattedLine(ps);
+                return;
+            case "p" or "div" or "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "li" or "pre":
                 if (isClose) CloseFlowBlock(ps); else OpenFlowBlock(ps, tag, tagStr);
                 return;
             case "ul" or "ol":
-                if (isClose) CloseFlowList(ps); else OpenFlowList(ps, tag == "ol");
+                if (isClose) CloseFlowList(ps); else OpenFlowList(ps, tag == "ol", tagStr);
                 return;
         }
         if (isClose) { if (ps.stack.Count > 1) ps.stack.RemoveAt(ps.stack.Count - 1); }
@@ -279,10 +351,20 @@ public sealed partial class Document
     private static void OpenFlowBlock(HtmlFlowParseState ps, string tag, string tagStr)
     {
         if (tag == "p" && ps.cur.Kind == HtmlFlowBlockKind.Paragraph) CloseFlowBlock(ps);
-        else FlushFlowBlock(ps, trailing: false);
+        else
+        {
+            if (ps.cur.Kind != HtmlFlowBlockKind.Anonymous)
+            {
+                ps.wrappers.Add((ps.cur.Align, ps.cur.StyleDepth));
+                // (the spaces between a wrapping block's tag and the block inside it open no line)
+                if (ps.cur.Items.TrueForAll(it => it.Kind == HtmlInlineKind.Text && it.Text.All(c => c == ' '))) ps.cur.Items.Clear();
+            }
+            FlushFlowBlock(ps, trailing: false);
+        }
         var style = InlineElementStyle(ps.stack[^1], tagStr, tag);
         var b = ps.cur;
         b.StyleDepth = ps.stack.Count;
+        if (ps.wrappers.Count > 0) b.Align = ps.wrappers[^1].Align;
         var attrStyle = InlineAttr(tagStr, "style") ?? "";
         var am = SafeRegex.Match(attrStyle, @"text-align\s*:\s*(left|right|center)", RegexOptions.IgnoreCase);
         if (am.Success)
@@ -302,7 +384,18 @@ public sealed partial class Document
                 break;
             case "li":
                 b.Kind = HtmlFlowBlockKind.ListItem;
-                OpenFlowListItem(ps, b);
+                OpenFlowListItem(ps, b, IsMarkerlessCss(attrStyle));
+                break;
+            case "pre":
+                // (a pre sets in the UA monospace face at its size, one em of margin above and below,
+                //  and its lines stand on that face's strut, not the fragment's)
+                b.Kind = HtmlFlowBlockKind.Preformatted;
+                style.Preformatted = true;
+                if (string.IsNullOrEmpty(style.Family)) style.Family = UaMonospaceFamily;
+                if (style.SizePt <= 0) style.SizePt = basePt * UaMonospaceSizeEm;
+                b.FontPt = style.SizePt;
+                b.StrutFamily = style.Family;
+                b.MarginTop = b.MarginBottom = UaPreMarginEm * b.FontPt;
                 break;
             default:
                 b.Kind = HtmlFlowBlockKind.Heading;
@@ -321,19 +414,24 @@ public sealed partial class Document
         ps.stack.Add(style);
     }
 
-    private static void OpenFlowListItem(HtmlFlowParseState ps, HtmlFlowBlock b)
+    /// <summary>list-style (or its type) set to none: the items keep their indent and show no marker.</summary>
+    private static bool IsMarkerlessCss(string style) =>
+        SafeRegex.IsMatch(style, @"(?<![-\w])list-style(?:-type)?\s*:[^;]*\bnone\b", RegexOptions.IgnoreCase);
+
+    private static void OpenFlowListItem(HtmlFlowParseState ps, HtmlFlowBlock b, bool markerless)
     {
-        if (ps.lists.Count == 0) ps.lists.Add((false, 0, UaListIndentPt));
+        if (ps.lists.Count == 0) { ps.lists.Add((false, 0, UaListIndentPt)); ps.bareLists.Add(false); }
         var (ordered, counter, indent) = ps.lists[^1];
         counter++;
         ps.lists[^1] = (ordered, counter, indent);
         b.IndentPt = indent;
-        b.Marker = ordered ? counter + "." : UaBulletMarker;
+        b.Marker = markerless || ps.bareLists[^1] ? null : ordered ? counter + "." : UaBulletMarker;
         if (counter == 1 && ps.lists.Count == 1) b.MarginTop = UaListMarginEm * ps.basePt;
     }
 
-    private static void OpenFlowList(HtmlFlowParseState ps, bool ordered)
+    private static void OpenFlowList(HtmlFlowParseState ps, bool ordered, string tagStr)
     {
+        ps.bareLists.Add(IsMarkerlessCss(InlineAttr(tagStr, "style") ?? ""));
         FlushFlowBlock(ps, trailing: false);
         var indent = (ps.lists.Count > 0 ? ps.lists[^1].Indent : 0) + UaListIndentPt;
         ps.lists.Add((ordered, 0, indent));
@@ -343,9 +441,19 @@ public sealed partial class Document
     private static void CloseFlowList(HtmlFlowParseState ps)
     {
         FlushFlowBlock(ps, trailing: false);
-        if (ps.lists.Count > 0) ps.lists.RemoveAt(ps.lists.Count - 1);
+        if (ps.lists.Count > 0) { ps.lists.RemoveAt(ps.lists.Count - 1); ps.bareLists.RemoveAt(ps.bareLists.Count - 1); }
         if (ps.lists.Count == 0 && ps.blocks.Count > 0 && ps.blocks[^1].Kind == HtmlFlowBlockKind.ListItem)
             ps.blocks[^1].MarginBottom = System.Math.Max(ps.blocks[^1].MarginBottom, UaListMarginEm * ps.basePt);
+    }
+
+    /// <summary>Close the innermost block that wraps other blocks: the bare text after its last
+    /// inner block is sealed and the style it set ends.</summary>
+    private static void CloseFlowWrapper(HtmlFlowParseState ps)
+    {
+        FlushFlowBlock(ps, trailing: false);
+        var depth = ps.wrappers[^1].StyleDepth;
+        ps.wrappers.RemoveAt(ps.wrappers.Count - 1);
+        while (ps.stack.Count > depth && ps.stack.Count > 1) ps.stack.RemoveAt(ps.stack.Count - 1);
     }
 
     private static void CloseFlowBlock(HtmlFlowParseState ps)
@@ -368,20 +476,58 @@ public sealed partial class Document
         {
             // An anonymous piece of bare inter-block whitespace opens no line.
             if (b.Kind == HtmlFlowBlockKind.Anonymous && !content) b.Items.Clear();
+            if (b.Kind == HtmlFlowBlockKind.Anonymous && ps.wrappers.Count > 0) b.Align ??= ps.wrappers[^1].Align;
             ps.blocks.Add(b);
         }
         ps.cur = new HtmlFlowBlock();
     }
 
+    /// <summary>A numeric character reference written without its closing semicolon.</summary>
+    private static readonly Regex HtmlOpenNumericReference = new(@"&#(?:[xX][0-9a-fA-F]+(?![0-9a-fA-F;])|\d+(?![\d;]))",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexLimits.Timeout);
+
+    /// <summary>The text of a piece of markup with its character references read; a numeric reference
+    /// that lacks its semicolon is read as a browser reads it, where it was printed as written.</summary>
+    private static string DecodeHtmlText(string raw) =>
+        System.Net.WebUtility.HtmlDecode(raw.IndexOf("&#", StringComparison.Ordinal) < 0 ? raw : SafeRegex.Replace(HtmlOpenNumericReference, raw, "$0;"));
+
     private static void AddInlineText(List<HtmlInlineItem> items, HtmlInlineStyle st, string raw)
     {
-        var text = SafeRegex.Replace(HtmlInlineWhitespace, System.Net.WebUtility.HtmlDecode(raw), " ");
+        if (st.Preformatted) { AddPreformattedText(items, st, raw); return; }
+        var text = SafeRegex.Replace(HtmlInlineWhitespace, DecodeHtmlText(raw), " ");
         if (text.Length == 0) return;
-        items.Add(new HtmlInlineItem
+        if (st.Transform == 'u') text = text.ToUpperInvariant();
+        else if (st.Transform == 'l') text = text.ToLowerInvariant();
+        items.Add(NewInlineText(st, text));
+    }
+
+    private static HtmlInlineItem NewInlineText(HtmlInlineStyle st, string text) => new()
+    {
+        Kind = HtmlInlineKind.Text, Text = text, Family = st.Family, Bold = st.Bold, Italic = st.Italic,
+        Underline = st.Underline, UnderlineColor = st.UnderlineColor, SizePt = st.SizePt, Fore = st.Fore, Back = st.Back, Href = st.Href,
+    };
+
+    /// <summary>Preformatted text breaks at every newline and keeps its spaces - as no-break spaces, which
+    /// a line's start does not drop - and a tab's columns; the newline right after the opening tag is not content.</summary>
+    private static void AddPreformattedText(List<HtmlInlineItem> items, HtmlInlineStyle st, string raw)
+    {
+        var text = DecodeHtmlText(raw).Replace("\r\n", "\n").Replace('\r', '\n');
+        if (items.Count == 0 && text.StartsWith('\n')) text = text[1..];
+        var pieces = text.Split('\n');
+        for (var k = 0; k < pieces.Length; k++)
         {
-            Kind = HtmlInlineKind.Text, Text = text, Family = st.Family, Bold = st.Bold, Italic = st.Italic,
-            Underline = st.Underline, SizePt = st.SizePt, Fore = st.Fore, Back = st.Back, Href = st.Href,
-        });
+            if (k > 0) items.Add(new HtmlInlineItem { Kind = HtmlInlineKind.Break });
+            if (pieces[k].Length == 0) continue;
+            items.Add(NewInlineText(st, pieces[k].Replace("\t", new string(' ', PreTabColumns)).Replace(' ', ' ')));
+        }
+    }
+
+    /// <summary>A block tag inside preformatted text only ends the line (a paragraph inside a pre sets
+    /// on its own line, with no margins): a break, unless the line is ended or not begun.</summary>
+    private static void EndPreformattedLine(HtmlFlowParseState ps)
+    {
+        var items = ps.cur.Items;
+        if (items.Count > 0 && items[^1].Kind != HtmlInlineKind.Break) items.Add(new HtmlInlineItem { Kind = HtmlInlineKind.Break });
     }
 
     private static void AddInlineControl(List<HtmlInlineItem> items, string tagStr)
@@ -403,9 +549,18 @@ public sealed partial class Document
         var src = InlineAttr(tagStr, "src");
         if (string.IsNullOrEmpty(src)) return;
         var bytes = LoadInlineImageBytes(src, hl.html.HtmlLoadOptions?.BasePath);
-        if (bytes is null) return;
+        var dataUri = src.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+        if (bytes is null && !dataUri) return;
         double natW = 0, natH = 0;
-        if (TryGetImageNaturalSizePt(bytes, applyResolution: false) is (var pw, var ph)) { natW = pw * CssPxToPt; natH = ph * CssPxToPt; }
+        if (bytes is not null && TryGetImageNaturalSizePt(bytes, applyResolution: false) is (var pw, var ph)) { natW = pw * CssPxToPt; natH = ph * CssPxToPt; }
+        // A data URI whose payload decodes to no picture (empty, not base64, a placeholder string) is a broken
+        // image: the browser's 34 x 34 box stands on the line for it (probed: one image counted).
+        else if (dataUri && (bytes is null || !Converters.HtmlToPdfConverter.IsSvgBytes(bytes)))
+        {
+            var box = Converters.HtmlToPdfConverter.BrokenImageBoxPt;
+            items.Add(new HtmlInlineItem { Kind = HtmlInlineKind.Image, ImageBroken = true, ImageW = box, ImageH = box, Href = st.Href });
+            return;
+        }
         var style = InlineAttr(tagStr, "style") ?? "";
         var w = InlineCssLength(style, "width") ?? ParseHtmlImgDimension(tagStr, "width") * CssPxToPt;
         var h = InlineCssLength(style, "height") ?? ParseHtmlImgDimension(tagStr, "height") * CssPxToPt;
@@ -445,7 +600,39 @@ public sealed partial class Document
         return m.Groups[2].Value.Equals("pt", StringComparison.OrdinalIgnoreCase) ? v : v * CssPxToPt;
     }
 
+    /// <summary>A style attribute's declarations with each property stated once: a later declaration
+    /// of a property replaces an earlier one (the sheet cascade writes a weaker rule's ahead of a
+    /// stronger rule's and of the element's own). A style that repeats nothing comes back as it is.</summary>
+    private static string CssLastDeclarations(string style)
+    {
+        var parts = style.Split(';');
+        var last = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var repeated = false;
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var colon = parts[i].IndexOf(':');
+            if (colon <= 0) continue;
+            var name = parts[i][..colon].Trim();
+            repeated |= last.ContainsKey(name);
+            last[name] = i;
+        }
+        if (!repeated) return style;
+        var kept = new List<string>();
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var colon = parts[i].IndexOf(':');
+            if (colon <= 0 || last[parts[i][..colon].Trim()] == i) kept.Add(parts[i]);
+        }
+        return string.Join(";", kept);
+    }
+
     private static string? InlineAttr(string tagStr, string name)
+    {
+        var value = InlineAttrText(tagStr, name);
+        return value is not null && name == "style" ? CssLastDeclarations(value) : value;
+    }
+
+    private static string? InlineAttrText(string tagStr, string name)
     {
         var m = SafeRegex.Match(tagStr, @"\b" + name + @"\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))", RegexOptions.IgnoreCase);
         if (!m.Success) return null;
@@ -480,12 +667,30 @@ public sealed partial class Document
         return st;
     }
 
+    /// <summary>The font shorthand: optional style and weight words, the size (a line height after
+    /// a slash is not the flow's to set), then the family list.</summary>
+    private static readonly Regex HtmlFontShorthand = new(
+        @"(?<![-\w])font\s*:\s*(?<pre>[^;]*?)(?<size>[\d.]+(?:px|pt|em|%))(?:\s*/\s*[\w.%]+)?\s+(?<fam>[^;]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexLimits.Timeout);
+
+    /// <summary>The longhand declarations a font shorthand stands for.</summary>
+    private static string ExpandFontShorthand(Match m)
+    {
+        var pre = m.Groups["pre"].Value;
+        var weight = SafeRegex.IsMatch(pre, @"\b(bold|[6-9]00)\b", RegexOptions.IgnoreCase) ? "bold" : "normal";
+        var slant = SafeRegex.IsMatch(pre, @"\b(italic|oblique)\b", RegexOptions.IgnoreCase) ? "italic" : "normal";
+        return "font-style:" + slant + ";font-weight:" + weight + ";font-size:" + m.Groups["size"].Value + ";font-family:" + m.Groups["fam"].Value.Trim();
+    }
+
     private static void ApplyInlineCssStyle(HtmlInlineStyle st, string style, char quote)
     {
         var other = quote == '"' ? '\'' : '"';
         var otherCount = 0;
         foreach (var c in style.Where(c => c == other)) otherCount++;
         if (otherCount % 2 == 1 || (quote != '\0' && style.Contains(quote))) return;
+        style = SafeRegex.Replace(HtmlFontShorthand, CssLastDeclarations(style), ExpandFontShorthand);
+        var tt = SafeRegex.Match(style, @"(?<![-\w])text-transform\s*:\s*(uppercase|lowercase|none)", RegexOptions.IgnoreCase);
+        if (tt.Success) st.Transform = tt.Groups[1].Value.ToLowerInvariant() switch { "uppercase" => 'u', "lowercase" => 'l', _ => '\0' };
         var fm = SafeRegex.Match(style, @"(?<![-\w])font-family\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
         if (fm.Success)
         {
@@ -509,7 +714,11 @@ public sealed partial class Document
         else if (SafeRegex.IsMatch(style, @"font-weight\s*:\s*(normal|[1-5]00)", RegexOptions.IgnoreCase)) st.Bold = false;
         if (SafeRegex.IsMatch(style, @"font-style\s*:\s*(italic|oblique)", RegexOptions.IgnoreCase)) st.Italic = true;
         else if (SafeRegex.IsMatch(style, @"font-style\s*:\s*normal", RegexOptions.IgnoreCase)) st.Italic = false;
-        if (SafeRegex.IsMatch(style, @"text-decoration\s*:\s*[^;]*underline", RegexOptions.IgnoreCase)) st.Underline = true;
+        if (SafeRegex.Match(style, @"text-decoration\s*:\s*([^;]*underline[^;]*)", RegexOptions.IgnoreCase) is { Success: true } decoration)
+        {
+            st.Underline = true;
+            st.UnderlineColor = Converters.HtmlToPdfConverter.DecorationColour(style, decoration.Groups[1].Value);
+        }
         else if (SafeRegex.IsMatch(style, @"text-decoration\s*:\s*none", RegexOptions.IgnoreCase)) st.Underline = false;
         var cm = SafeRegex.Match(style, @"(?<![-\w])color\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
         if (cm.Success && Converters.HtmlToPdfConverter.ParseCssColor(cm.Groups[1].Value.Trim()) is { } fc) st.Fore = fc;

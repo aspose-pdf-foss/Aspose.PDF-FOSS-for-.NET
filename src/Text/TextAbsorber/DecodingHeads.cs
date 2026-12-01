@@ -132,7 +132,7 @@ public sealed partial class TextAbsorber
             // per-byte WinAnsi default and Chinese/Japanese/Korean text extracted as
             // Latin-1 mojibake ("由 扫描全能王" → "ÓÉ É¨Ãè…"). Decode through the same
             // codepage tables the renderer already uses (GbkTable/SjisTable/KscTable).
-            if (cidEncoding is not null && GetLegacyCidInfo(fontDict, reader) is { } legacy)
+            if (fontDict.Get("Encoding") is not null && GetLegacyCidInfo(fontDict, reader) is { } legacy)
             {
                 var sb = new StringBuilder();
                 var i = 0;

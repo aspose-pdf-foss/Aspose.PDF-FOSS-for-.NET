@@ -12,6 +12,9 @@ internal static partial class JpxDecoder
         private const int MaximalPrecinctExponent = 15;
         private const int ProgressionLrcp = 0;
         private const int ProgressionRlcp = 1;
+        private const int ProgressionRpcl = 2;
+        private const int ProgressionPcrl = 3;
+        private const int ProgressionCprl = 4;
         private int[] _ppx = Array.Empty<int>();
         private int[] _ppy = Array.Empty<int>();
 
@@ -98,12 +101,55 @@ internal static partial class JpxDecoder
                         for (int c = 0; c < comps; c++)
                             for (int p = 0; p < Precincts(r); p++) order.Add((l, r, c, p));
             }
-            else
+            else if (_progOrder == ProgressionRpcl)
             {
                 for (int r = 0; r < levels; r++)
                     for (int p = 0; p < Precincts(r); p++)
                         for (int c = 0; c < comps; c++)
                             for (int l = 0; l < _numLayers; l++) order.Add((l, r, c, p));
+            }
+            else
+            {
+                // PCRL and CPRL (B.12.1.4, B.12.1.5) walk the reference grid: a precinct is met at
+                // the point its top-left corner maps to (the tile's own start for a precinct the
+                // tile begins inside), rows of positions top to bottom, each row left to right,
+                // and the resolutions that share a position lowest first. CPRL takes one
+                // component at a time; PCRL every component at each position.
+                var placed = new List<(int y, int x, int r, int p)>();
+                for (int r = 0; r < levels; r++)
+                {
+                    var res = _comps[0].Resolutions[r];
+                    int shift = _numLevels - r;
+                    int ppx = PrecinctExponent(_ppx, r), ppy = PrecinctExponent(_ppy, r);
+                    int px0 = res.X0 >> ppx, py0 = res.Y0 >> ppy;
+                    for (int p = 0; p < Precincts(r); p++)
+                    {
+                        int x = Math.Max(res.X0, (px0 + p % res.PrecW) << ppx) << shift;
+                        int y = Math.Max(res.Y0, (py0 + p / res.PrecW) << ppy) << shift;
+                        placed.Add((y, x, r, p));
+                    }
+                }
+                placed.Sort((a, b) => a.y != b.y ? a.y.CompareTo(b.y) : a.x != b.x ? a.x.CompareTo(b.x) : a.r.CompareTo(b.r));
+                if (_progOrder == ProgressionPcrl)
+                {
+                    // position, then component, then resolution: every component's precincts at a
+                    // position come before the next position's, each component's lowest resolution first
+                    for (int start = 0; start < placed.Count;)
+                    {
+                        int end = start;
+                        while (end < placed.Count && placed[end].y == placed[start].y && placed[end].x == placed[start].x) end++;
+                        for (int c = 0; c < comps; c++)
+                            for (int k = start; k < end; k++)
+                                for (int l = 0; l < _numLayers; l++) order.Add((l, placed[k].r, c, placed[k].p));
+                        start = end;
+                    }
+                }
+                else
+                {
+                    for (int c = 0; c < comps; c++)
+                        foreach (var (_, _, r, p) in placed)
+                            for (int l = 0; l < _numLayers; l++) order.Add((l, r, c, p));
+                }
             }
             return order;
         }

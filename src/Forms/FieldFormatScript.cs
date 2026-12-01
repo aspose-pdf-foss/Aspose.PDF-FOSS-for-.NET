@@ -27,6 +27,9 @@ internal static class FieldFormatScript
     {
         var script = ExtractFormatScript(fieldDict, reader);
         if (script is null) return rawValue;
+        // The script itself, run as the viewer runs it; the built-in readings cover what it does not finish.
+        var name = FieldCalculateScript.FullName(fieldDict, reader);
+        if (AcroFormScriptHost.For(reader).Format(fieldDict, name, script, rawValue) is { } scripted) return scripted;
         return TryApply(script, rawValue) is { } formatted ? formatted : rawValue;
     }
 
@@ -120,7 +123,7 @@ internal static class FieldFormatScript
 
     /// <summary>Acrobat's built-in date format strings indexed 0–6 (matches the
     /// dropdown order in the field-properties UI).</summary>
-    private static string BuiltInDatePattern(int idx) => idx switch
+    internal static string BuiltInDatePattern(int idx) => idx switch
     {
         0 => "m/d",
         1 => "m/d/yy",
@@ -132,7 +135,7 @@ internal static class FieldFormatScript
         _ => "m/d/yy",
     };
 
-    private static string BuiltInTimePattern(int idx) => idx switch
+    internal static string BuiltInTimePattern(int idx) => idx switch
     {
         0 => "HH:MM",
         1 => "h:MM tt",
@@ -141,13 +144,21 @@ internal static class FieldFormatScript
         _ => "HH:MM",
     };
 
-    private static string? TryFormatDate(string acrobatPattern, string raw)
+    internal static string? TryFormatDate(string acrobatPattern, string raw)
     {
         string formatted;
         // Acrobat uses lowercase "m/d/yy" etc.; .NET uses "M/d/yy" (uppercase month).
         // Map the patterns: m → M (month, no zero pad), mm → MM (zero-pad), d → d, dd → dd,
         // yy → yy, yyyy → yyyy, HH/MM/ss/tt all map directly.
         var netPattern = ConvertAcrobatDatePattern(acrobatPattern);
+
+        // A date picture reads the raw's numbers in its own field order first, as Acrobat's
+        // AFDate_FormatEx does: under "d mmmm yyyy", "01-08-2024" is the 1st of August, which the
+        // US-first patterns below read as the 8th of January. A raw the picture cannot place (an
+        // ISO date against a day-first picture, a month name) falls through to them.
+        if (acrobatPattern.IndexOfAny(new[] { 'H', 'h' }) < 0
+            && TryScanDate(acrobatPattern, raw, netPattern) is { } inPictureOrder)
+            return inPictureOrder;
 
         // Try a permissive set of input patterns (the user might type "05/15/2015"
         // or "5/15/15" or "2015-05-15") before falling back to general parse.
@@ -286,7 +297,7 @@ internal static class FieldFormatScript
 
     /// <summary>AFNumber_Format: nDec = decimals, sepStyle = thousands/decimal separator pair.
     /// 0 = "1,234.56", 1 = "1234.56", 2 = "1.234,56", 3 = "1234,56".</summary>
-    private static string? TryFormatNumber(int nDec, int sepStyle, int negStyle, string currency,
+    internal static string? TryFormatNumber(int nDec, int sepStyle, int negStyle, string currency,
         bool currencyFirst, string raw)
     {
         if (!double.TryParse(raw, NumberStyles.Float | NumberStyles.AllowThousands,
@@ -326,7 +337,7 @@ internal static class FieldFormatScript
                     NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString());
     }
 
-    private static string? TryFormatPercent(int nDec, int sepStyle, string raw)
+    internal static string? TryFormatPercent(int nDec, int sepStyle, string raw)
     {
         string formatted;
         if (!double.TryParse(raw, NumberStyles.Float | NumberStyles.AllowThousands,

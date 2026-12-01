@@ -32,13 +32,26 @@ internal static partial class HtmlToPdfConverter
         return markup.HasTag(tagOnly);
     }
 
+    /// <summary>A table skin whose every declaration the styled flow's grid draws: no colour, no max-width, and a face
+    /// only where it is the flow's own serif.</summary>
+    private static bool SkinTheStyledGridDraws(Dictionary<string, string> skin)
+        => !skin.ContainsKey("color") && !skin.ContainsKey("max-width")
+            && (!skin.TryGetValue("font-family", out var family)
+                || string.Equals(FirstFontFamily(family), "Times New Roman", StringComparison.OrdinalIgnoreCase));
+
     private static bool TableScopedSelector(string html, ConvertState cv, bool bodyAllTables, bool edgeToEdgePre, string sel)
     {
         // Authored-margin documents (beyond the edge-to-edge zero-margin
         // dialect) were calibrated on the legacy flow — their table skins
-        // must keep disqualifying it.
-        if (cv.marginsExplicit && !edgeToEdgePre) return false;
+        // must keep disqualifying it: all but a class only the table's own
+        // parts carry, which the table renderer reads whole (`.tdwidth35 {
+        // width: 35% !important }` on cells, `.table { width: 100% }` on the table).
+        var authoredMargins = cv.marginsExplicit && !edgeToEdgePre;
         sel = sel.Trim();
+        if (authoredMargins)
+            return SafeRegex.IsMatch(sel, @"^\.[\w-]+$") && MarkupIndex.For(html).TaggedUsesOf(sel[1..]).ToList() is { Count: > 0 } skinUses
+                && skinUses.All(u => u.Tag.ToLowerInvariant() is "table" or "td" or "th" or "tr" or "tbody" or "thead" or "tfoot")
+                && cv.css.TryGetValue(sel, out var skin) && SkinTheStyledGridDraws(skin);
         var selParts = sel.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (selParts.Length == 0) return false;
         var last = selParts[^1];

@@ -28,6 +28,8 @@ private sealed class GdiFormXObjectDrawState
     public byte[] content = null!;
     public Scope formScope = null!;
     public double[]? formMatrix;
+    // The pattern base in force at the Do, restored when the form's content is done.
+    public double[]? savedPatternBase;
     public double[] effectiveCtm = null!;
     public System.Drawing.Drawing2D.GraphicsPath? bboxClip;
     public PdfDictionary? groupDict;

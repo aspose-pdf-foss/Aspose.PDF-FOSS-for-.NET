@@ -42,7 +42,9 @@ internal static partial class HtmlToPdfConverter
         // rows pitch 10.5 = 14 px, where the win sum's 13 px gave 9.75).
         if ((!stdSerif && wrapperStacks) || mps.inlineStatementGrid || mc.FontTagSized || mps.uaBlockCells
             || (stdSerif && mc.FontInline && !mc.FontFromClass && mc.FontSize is not null)
-            || (stdSerif && _quirksRowStrut && mc.FontFromClass && mc.FontSize is not null && mc.Face is not null))
+            || (stdSerif && _quirksRowStrut && mc.FontFromClass && mc.FontSize is not null && (mc.Face is not null || mc.FontClassLength))
+            // (...and a cell whose paragraph the sheet sizes by a length: the paragraph is a block of its own size)
+            || (stdSerif && mc.FontClassLength && mc.FontSize is not null && mc.ParaBlocks > 0))
             cSum0 = HheaLineSumFor(mc.Face ?? face) ?? cSum0;
         return MetricLineHeight(cellFs, cSum0 <= 1.0 ? 1.2 : cSum0);
     }

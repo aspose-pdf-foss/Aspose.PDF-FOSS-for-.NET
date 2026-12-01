@@ -35,6 +35,25 @@ internal static partial class HtmlToPdfConverter
         // 6 px gutter on either side of its bevel (probed on the safety data sheet's header logo:
         // a 72 × 79 px remote gif in a 1 px column draws its bevel 100.55..156.55 and holds the
         // column at 65 = 4.5 + 56 + 4.5; a remote picture WITH alt keeps the alt-text model).
+        // …and a REMOTE picture with alt that states its width alone - or no side - outside full quirks mode, is Chrome's
+        // broken icon and its alt in a box of that width (or after the icon), one icon tall (probed: a 314 px wide picture of a mail's value band holds
+        // its red cell 12 pt tall, the icon at the cell's left and the alt after it; report and form cells keep the
+        // alt-text model)
+        else if (mi.stdSerif && mi.mps.cell.ImgBytes is null && (!_quirksRowStrut || _limitedQuirks)
+            && !mi.reportCells && !mi.mps.uaFormCells && !mi.styleSized
+            && mi.tok.Attributes is { } iaW && !iaW.ContainsKey("height")
+            && (iaW.ContainsKey("width") ? mi.mps.cell.ImgWPt > 0 : mi.mps.cell.ImgWPt <= 0 && mi.mps.cell.ImgHPt <= 0)
+            && iaW.TryGetValue("src", out var wsrc) && wsrc.TrimStart().StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            && iaW.TryGetValue("alt", out var walt) && !string.IsNullOrWhiteSpace(walt)
+            && !ImageWasFetchedByReference(wsrc)
+            && (LoadConverterImage(DecodeEntities(wsrc), mi.loadOptions) is not { Length: > 0 } wBytes || TryReadImagePixelSize(wBytes) is null))
+        {
+            mi.mps.cell.ImgPlaceholder = true;
+            mi.mps.cell.ImgAltText = DecodeEntities(walt).Trim();
+            mi.mps.cell.ImgHPt = BrokenImageIconPt;
+            // (with no width stated the box is the icon, its alt running on to the cell's edge)
+            if (!iaW.ContainsKey("width")) { mi.mps.cell.ImgWPt = BrokenImageIconPt; mi.mps.cell.ImgAltToCellEdge = true; }
+        }
         else if (mi.stdSerif && mi.mps.cell.ImgBytes is null
             && mi.tok.Attributes is { } iaB
             && iaB.TryGetValue("src", out var bsrc)
@@ -60,6 +79,13 @@ internal static partial class HtmlToPdfConverter
                 mi.mps.cell.ImgWPt = BrokenImageBoxPt;
                 mi.mps.cell.ImgHPt = BrokenImageBoxPt;
             }
+            // (one side alone, outside full quirks mode: Chrome draws the broken icon by itself, the stated side unused)
+            else if ((mi.mps.cell.ImgWPt > 0) != (mi.mps.cell.ImgHPt > 0) && (!_quirksRowStrut || _limitedQuirks)
+                && mi.mps.cell.ImgRemoteBroken && !mi.styleSized && iaB.ContainsKey("width") != iaB.ContainsKey("height"))
+            {
+                mi.mps.cell.ImgWPt = BrokenImageIconPt;
+                mi.mps.cell.ImgHPt = BrokenImageIconPt;
+            }
             else
             {
                 if (mi.mps.cell.ImgWPt <= 0) mi.mps.cell.ImgWPt = mi.mps.cell.ImgHPt;
@@ -70,6 +96,56 @@ internal static partial class HtmlToPdfConverter
                 mi.mps.cell.ImgAfterText = !MetricTextIsBlank(mi.text);
             }
         }
+    }
+
+    /// <summary>The lengths the picture's own style states for its box (`style="height: 24px; width: 24px"`): a
+    /// style's length stands over the tag's attribute, as the cascade has it.</summary>
+    private static void ReadMetricImgStyleBox(MetricImgOpenState mi)
+    {
+        if (!mi.stdSerif) return;
+        var cell = mi.mps.cell!;
+        // (the sheet's rule for the pictures under a scope the table stands in: `#overview img { width: 64px }`)
+        var style = "";
+        foreach (var scope in mi.mps.hostTableClassNames.Concat(mi.mps.tableClassNames))
+            if (ScopedRule(mi.css, scope, "img") is { } imgRule) style += DeclsAsStyle(imgRule);
+        if (mi.tok.Attributes is { } attrs && attrs.TryGetValue("style", out var own) && own is not null) style += own;
+        if (style.Length == 0) return;
+        cell.ImgMarginTopPt = LastStyleLength(style, "margin-top") ?? 0;
+        cell.ImgMarginBottomPt = LastStyleLength(style, "margin-bottom") ?? 0;
+        if (LastStyleLength(style, "height") is { } hPt)
+        {
+            cell.ImgHPt = mi.imgH = hPt;
+            mi.styleSized = true;
+        }
+        if (LastStyleLength(style, "width") is { } wPt)
+        {
+            cell.ImgWPt = mi.imgW = wPt;
+            mi.styleSized = true;
+        }
+    }
+
+    /// <summary>The positive length the last declaration of a property states in a style string; null where the
+    /// last one states none (a percent, `auto`).</summary>
+    private static double? LastStyleLength(string style, string property)
+    {
+        var all = SafeRegex.Matches(style, @"(?<![-\w])" + property + @"\s*:\s*([^;]+?)\s*(?:;|$)", RegexOptions.IgnoreCase);
+        return all.Count > 0 && TryParseLength(all[^1].Groups[1].Value.Trim()) is { } pt && pt > 0 ? pt : null;
+    }
+
+    /// <summary>A picture its style sized draws at that box: the file is loaded, and a side the style leaves out
+    /// follows the picture's own aspect.</summary>
+    private static void LoadMetricImgAtStyleBox(MetricImgOpenState mi)
+    {
+        var cell = mi.mps.cell!;
+        if (!mi.styleSized || cell.ImgBytes is not null || cell.ImgPlaceholder
+            || mi.tok.Attributes is not { } attrs || !attrs.TryGetValue("src", out var src)
+            || src.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            || LoadConverterImage(DecodeEntities(src), mi.loadOptions) is not { Length: > 0 } bytes
+            || TryReadImagePixelSize(bytes) is not (var pw, var ph) || pw <= 0 || ph <= 0) return;
+        cell.ImgBytes = bytes;
+        cell.ImgStyleSized = true;
+        if (cell.ImgWPt <= 0) cell.ImgWPt = cell.ImgHPt * pw / ph;
+        if (cell.ImgHPt <= 0) cell.ImgHPt = cell.ImgWPt * ph / pw;
     }
 
     /// <summary>Sizes every picture declared as a percent of its cell to that share of the cell's
@@ -117,7 +193,12 @@ internal static partial class HtmlToPdfConverter
         err.WriteLine($"[imgopen] src={src[..Math.Min(40, src.Length)]} serif={mi.stdSerif} bytes={(mi.mps.cell!.ImgBytes?.Length ?? 0)} w={mi.mps.cell.ImgWPt:0.#} h={mi.mps.cell.ImgHPt:0.#} loaded={(loaded?.Length ?? 0)} alt={(mi.tok.Attributes is { } a && a.TryGetValue("alt", out var al) ? "'" + al + "'" : "-")}");
     }
 
-    private const double BrokenImageBoxPt = 34.0;
+    internal const double BrokenImageBoxPt = 34.0;
+    /// <summary>The broken-image icon a browser draws alone, in pt (16 px).</summary>
+    private const double BrokenImageIconPt = 12.0;
+
+    /// <summary>The gap between a broken picture's icon and the alt it shows after it (Chrome: none past the icon's box).</summary>
+    private const double AltAfterIconGapPt = 0.0;
     /// <summary>The broken-image bevel: 1 pt, dark (#555) top and left, light (#aaa) bottom and right.</summary>
     private const double BrokenImageBevelPt = 1.0;
     /// <summary>The 6 px gutter a remote broken image's bevel keeps on either side in its cell
@@ -139,11 +220,23 @@ internal static partial class HtmlToPdfConverter
             catch { /* malformed base64 - no image */ }
             if (jb is not null && JpegDims(jb) is { w: > 0, h: > 0 } jd)
             {
-                var jNatW = jd.w * PxPt;
-                var jDrawW = Math.Min(jNatW, ImgRuleMaxWidthPt(mi.css) ?? JpegViewportPt);
+                // (a side the tag leaves out follows the picture's aspect; a max-width rule caps the box whole,
+                //  and only a picture that declares no side is held to the viewport)
+                // (a length the tag's own style states is its box as much as an attribute is)
+                var ownStyle = iaJ.TryGetValue("style", out var ownSt) ? ownSt ?? "" : "";
+                // (…and a side the sheet's `img` rule states as auto is the picture's own: the report sheet's
+                //  `img { width: auto; max-width: 175mm; height: auto }` draws a 1024×768 px photo declared
+                //  622×229 at 496.06 × 372.05)
+                var declW = ImgRuleSideAuto(mi.css, "width") ? 0 : mi.imgW > 0 ? mi.imgW : StyleOwnLenPt(ownStyle, "width");
+                var declH = ImgRuleSideAuto(mi.css, "height") ? 0 : mi.imgH > 0 ? mi.imgH : StyleOwnLenPt(ownStyle, "height");
+                var declared = declW > 0 || declH > 0;
+                var jBoxW = declW > 0 ? declW : (declH > 0 ? declH * jd.w / jd.h : jd.w * PxPt);
+                var jBoxH = declH > 0 ? declH : jBoxW * jd.h / jd.w;
+                var jCapW = ImgRuleMaxWidthPt(mi.css) ?? (declared ? jBoxW : JpegViewportPt);
+                if (jBoxW > jCapW) (jBoxW, jBoxH) = (jCapW, jBoxH * jCapW / jBoxW);
                 mi.mps.cell!.ImgBytes = jb;
-                mi.mps.cell.ImgWPt = jDrawW;
-                mi.mps.cell.ImgHPt = jDrawW * jd.h / jd.w;
+                mi.mps.cell.ImgWPt = jBoxW;
+                mi.mps.cell.ImgHPt = jBoxH;
             }
         }
     }

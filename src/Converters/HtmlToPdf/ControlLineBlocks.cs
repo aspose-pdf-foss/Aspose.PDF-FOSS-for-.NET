@@ -85,7 +85,7 @@ internal static partial class HtmlToPdfConverter
         && b.Text.Length > 0 && !b.NoAdvanceY && !b.FloatRight && !b.FloatLeft
         && !b.AlignCenter && !b.AlignCenterCss && !b.AlignCenterAttr && !b.AlignRight && !b.AlignJustify
         && b.BackgroundColor is null && b.BorderWidth <= 0 && b.ExplicitHeight <= 0
-        && b.FsBox == 0 && b.BgSpan == 0 && !b.FsLegend;
+        && b.FsBox == 0 && b.BgSpan == 0 && b.FrameSpan == 0 && !b.FsLegend;
 
     /// <summary>Block boxes the parser reads through like inline tags: their edges still end a control line.</summary>
     private static readonly HashSet<string> ControlLineEdgeTags = new(StringComparer.OrdinalIgnoreCase)
@@ -193,9 +193,9 @@ internal static partial class HtmlToPdfConverter
     private static Block ComboBlock(ParseBlocksState pb, string chosen)
     {
         var st = pb.styleStack.Peek();
-        var entries = pb.selectOptions.FindAll(e => e.Length > 0);
+        var entries = new List<string>(pb.selectOptions);
         var value = chosen;
-        if (value.Length == 0 && entries.Count > 0) value = entries[0];
+        if (!pb.selectHasChosen && entries.Count > 0) value = entries[0];
         return new Block
         {
             IsInputField = true,

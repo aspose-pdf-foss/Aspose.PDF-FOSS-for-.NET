@@ -8,15 +8,16 @@ namespace Aspose.Pdf.Converters;
 public sealed partial class PdfToHtmlConverter
 {
     /// <summary>
-    /// Render the document as ONE self-contained fixed-layout HTML document — the
-    /// stl_ scheme with the stylesheet inline in a <c>&lt;STYLE&gt;</c> block. Used
-    /// for the PNG-page-background raster mode's single-stream saves: file saves
-    /// with <see cref="HtmlSaveOptions.PartsEmbeddingModes.EmbedAllIntoHtml"/> embed
-    /// every resource (page rasters, font files) as a <c>data:</c> URI; a save NOT
-    /// embedding everything (a stream target has no sidecar folder to write into)
-    /// first offers each resource to the caller's
-    /// <see cref="HtmlSaveOptions.CustomResourceSavingStrategy"/> and references the
-    /// URL it returns, inlining only what no strategy took over.
+    /// Render the document as ONE fixed-layout HTML document with no sidecar folder:
+    /// the stl_ scheme of the file save, used by every single-stream save and by the
+    /// self-contained file save. With
+    /// <see cref="HtmlSaveOptions.PartsEmbeddingModes.EmbedAllIntoHtml"/> every resource
+    /// (page graphics, rasters, font files) is carried inside the document as inline
+    /// markup or a <c>data:</c> URI and the stylesheet is a <c>&lt;STYLE&gt;</c> block; a
+    /// save NOT embedding everything first offers each resource to the caller's
+    /// <see cref="HtmlSaveOptions.CustomResourceSavingStrategy"/> (and the stylesheet to
+    /// its CSS strategy) and references the URL it returns, inlining only what no
+    /// strategy took over.
     /// </summary>
     internal string RenderDocumentEmbedded(Document doc, HtmlSaveOptions options, bool pngBackground)
     {
@@ -35,9 +36,18 @@ public sealed partial class PdfToHtmlConverter
         var styleReg = new StyleRegistry();
         var sidecars = new List<SidecarFile>();
         var embedAll = options.PartsEmbeddingMode == HtmlSaveOptions.PartsEmbeddingModes.EmbedAllIntoHtml;
+        // The rasters are placed as the file save places them (an <img>, or a reference
+        // inside the page SVG); a self-contained save's page SVG is inline markup, so the
+        // rasters it references ride inside it as data: URIs.
+        var svgImageRefs = options.RasterImagesSavingMode
+            == HtmlSaveOptions.RasterImagesSavingModes.AsExternalPngFilesReferencedViaSvg;
         var imageSink = new ExternalImageSink(sidecars, imagesUrl: "")
         {
             Options = options,
+            SvgImageRefs = svgImageRefs,
+            EmbedDataUris = options.RasterImagesSavingMode
+                == HtmlSaveOptions.RasterImagesSavingModes.AsPngImagesEmbeddedIntoSvg
+                || (embedAll && svgImageRefs),
             InlineSvgAxes = embedAll,
         };
 
@@ -47,7 +57,7 @@ public sealed partial class PdfToHtmlConverter
             imageSink.HtmlHostPage = pos;
             RenderPageExternalDiv(doc, pageList[pos - 1], body, namer, styleReg, imageSink, sidecars,
                 imagesUrl: "", pngBackground, htmlPageNumber: pos, options: options,
-                dispatchPngBackground: !embedAll, inlineSvg: embedAll,
+                dispatchPngBackground: !embedAll, inlineSvg: embedAll, dispatchSvgBackdrop: !embedAll,
                 // A fully self-contained save renders its background with the text
                 // ink SUPPRESSED (the text lives on as the selectable spans; the
                 // background carries images/graphics only) and frames
@@ -84,7 +94,20 @@ public sealed partial class PdfToHtmlConverter
             sb.AppendLine("<head>");
             sb.AppendLine(CharsetMeta());
             sb.AppendLine(TitleElement());
-            sb.AppendLine($"{StyleOpenTag()}{css}{StyleCloseTag()}");
+            // A save embedding nothing hands the stylesheet to the caller's CSS strategy and
+            // links it at the URL the caller's URL strategy names; otherwise the stylesheet is
+            // a block of the document.
+            if (options.PartsEmbeddingMode == HtmlSaveOptions.PartsEmbeddingModes.NoEmbedding
+                && options.CustomCssSavingStrategy is not null)
+            {
+                var cssUrl = ResolveCssUrl(options, filesUrl: "", part: 0);
+                EmitCssPart(options, sidecars, cssUrl, part: 0, css.ToString());
+                sb.AppendLine($"<link rel=\"stylesheet\" type=\"text/css\" href=\"{cssUrl}\" />");
+            }
+            else
+            {
+                sb.AppendLine($"{StyleOpenTag()}{css}{StyleCloseTag()}");
+            }
             sb.AppendLine("</head>");
             sb.AppendLine("<body>");
             sb.Append(body);
@@ -94,15 +117,37 @@ public sealed partial class PdfToHtmlConverter
         // Inline every sidecar no strategy claimed as a data: URI where the markup
         // and @font-face rules reference its default (quoted) name. The all-formats
         // rule names its EOT file a second time behind a query suffix, embedded the same.
-        var html = sb.ToString();
+        // One pass over the markup: a replace per sidecar copied the whole (growing) document once per
+        // page, so the memory a 100-page save took climbed with the square of its pages.
+        var byQuotedName = new Dictionary<string, SidecarFile>(StringComparer.Ordinal);
         foreach (var f in sidecars)
         {
-            var dataUri = "\"data:" + MimeFor(f.Name) + ";base64," + System.Convert.ToBase64String(f.Content) + "\"";
-            html = html.Replace("\"" + f.Name + "\"", dataUri);
+            byQuotedName.TryAdd("\"" + f.Name + "\"", f);
             if (f.Name.EndsWith(EotExtension, StringComparison.Ordinal))
-                html = html.Replace("\"" + f.Name + EotLegacyQuery + "\"", dataUri);
+                byQuotedName.TryAdd("\"" + f.Name + EotLegacyQuery + "\"", f);
         }
-        return html;
+        if (byQuotedName.Count == 0) return sb.ToString();
+        // The references are found in the markup as it stands before anything is inlined (it names the
+        // files, it does not hold them), then the document is written once with each one replaced.
+        var markup = sb.ToString();
+        var hits = new List<(int at, string key)>();
+        foreach (var key in byQuotedName.Keys)
+            for (var at = markup.IndexOf(key, StringComparison.Ordinal); at >= 0; at = markup.IndexOf(key, at + key.Length, StringComparison.Ordinal))
+                hits.Add((at, key));
+        hits.Sort((a, b) => a.at.CompareTo(b.at));
+        var html = new StringBuilder(markup.Length);
+        var copied = 0;
+        foreach (var (at, key) in hits)
+        {
+            if (at < copied) continue;
+            var file = byQuotedName[key];
+            html.Append(markup, copied, at - copied)
+                .Append("\"data:").Append(MimeFor(file.Name)).Append(";base64,")
+                .Append(System.Convert.ToBase64String(file.Content)).Append('"');
+            copied = at + key.Length;
+        }
+        html.Append(markup, copied, markup.Length - copied);
+        return html.ToString();
     }
 
     /// <summary>

@@ -76,7 +76,7 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>One arm of BuildTableFromHtml's token loop, verbatim; an
     /// arm-level continue/break became a return.</summary>
-    private static void HandleImgOpen(TableParseState ps, Table table, Token tok, HtmlLoadOptions? options, double cellFontSize, bool dwFormCells, bool fullWidthCjkMin, bool widenProbe, bool redlineCells, bool cellFontShorthand, bool overDeclaredDraw, double padSide, bool liftNestedTables, double pad, List<byte[]>? inlineSvgs, bool wordMailCells = false, (double Fraction, bool Important, double LengthPt) sheetImgMax = default)
+    private static void HandleImgOpen(TableParseState ps, Table table, Token tok, HtmlLoadOptions? options, double cellFontSize, bool dwFormCells, bool fullWidthCjkMin, bool widenProbe, bool redlineCells, bool cellFontShorthand, bool overDeclaredDraw, double padSide, bool liftNestedTables, double pad, List<byte[]>? inlineSvgs, bool wordMailCells = false, (double Fraction, bool Important, double LengthPt) sheetImgMax = default, bool authoredCellChrome = false)
     {
         var ci = new CellImgState();
         ci.ps = ps;
@@ -93,6 +93,7 @@ internal static partial class HtmlToPdfConverter
         ci.overDeclaredDraw = overDeclaredDraw;
         ci.padSide = padSide;
         ci.liftNestedTables = liftNestedTables;
+        ci.authoredCellChrome = authoredCellChrome;
         ci.pad = pad;
         ci.inlineSvgs = inlineSvgs;
         // An image inside a cell (a logo, an inline-<svg> placeholder, an SVG

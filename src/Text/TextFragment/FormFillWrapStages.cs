@@ -36,7 +36,7 @@ public partial class TextFragment
             frag.TextState.Font = fw.writeFont;
             frag.TextState.FontSize = (float)fw.fs;
             if (TextState.ForegroundColor is { } fg) frag.TextState.ForegroundColor = fg;
-            frag.Position = new Position(fw.x0, by);
+            frag.SetPositionModel(new Position(fw.x0, by));
             fw.tb.AppendText(frag);
             double lw = Measure(fw, fw.wrapped[i]);
             fw.laidOut.Add((fw.wrapped[i], by, lw));
@@ -55,7 +55,7 @@ public partial class TextFragment
             seg.TextState.FontName = fw.writeFont.FontName;
             seg.TextState.Font = fw.writeFont;
             seg.Owner = this;
-            seg.Position = new Position(fw.x0, ln.by);
+            seg.SetPositionModel(new Position(fw.x0, ln.by));
             seg.TextState.OwnerSegment = seg;
             _segments.Add(seg);
         }

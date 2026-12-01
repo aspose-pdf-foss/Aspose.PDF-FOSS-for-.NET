@@ -135,6 +135,14 @@ public sealed partial class Document
             .ToString("yyyy-MM-ddTHH:mm:sszzz", System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    /// <summary>True for an XMP date: ISO 8601 as XMP writes it, from a bare year down to
+    /// fractional seconds with a zone (<c>2019</c>, <c>2019-11-15T11:41:00Z</c>,
+    /// <c>2019-11-15T11:41:00.5+02:00</c>).</summary>
+    private static bool IsXmpDate(string? value) =>
+        !string.IsNullOrEmpty(value)
+        && SafeRegex.IsMatch(value.Trim(),
+            @"^\d{4}(-\d\d(-\d\d(T\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)?)?)?)?$");
+
     /// <summary>
     /// Save the document incrementally to a stream: keeps original bytes + appends only
     /// modified/new objects. Uses IncrementalWriter for a true incremental update that

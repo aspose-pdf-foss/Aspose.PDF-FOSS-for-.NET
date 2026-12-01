@@ -64,11 +64,48 @@ public sealed partial class PageCollection
             if (isSameSourceDuplicate)
                 return true;
 
-            // Different source — rename the field
-            var newName = DeduplicateFieldName(im.partialName, im.existingNames);
+            // Different source: the widget folds into the field of its name when the import says so,
+            // else the field is renamed - with the import's suffix, or the plain number.
+            if (ImportFieldNaming is { Fold: true } && FoldIntoFieldOfTheName(im, i)) return true;
+            var newName = ImportFieldNaming is { Suffix: { } suffix }
+                ? SuffixedFieldName(im.partialName, suffix, im.existingNames)
+                : DeduplicateFieldName(im.partialName, im.existingNames);
             im.annotDict.Set("T", new PdfString(Compat.Latin1.GetBytes(newName)));
             im.partialName = newName;
         }
         return false;
+    }
+
+    /// <summary>The imported widget becomes one more widget of the top-level field already named as it
+    /// is (a Concatenate with KeepFieldsUnique = false: one field for each name, a widget for every document carrying it):
+    /// the field is promoted to a pure field when it was still a merged field-widget, and the widget
+    /// hangs under it with the field-level entries dropped. False when no top-level field has the name.</summary>
+    private bool FoldIntoFieldOfTheName(FormFieldImportState im, int i)
+    {
+        if (im.annotObj is not PdfIndirectRef kidRef) return false;
+        for (var k = 0; k < im.fieldsArr.Count; k++)
+        {
+            if (im.fieldsArr[k] is not PdfIndirectRef fieldRef || ResolveForImport(fieldRef) is not { } fieldDict
+                || GetFieldPartialName(fieldDict) != im.partialName)
+                continue;
+            var owner = (fieldRef, fieldDict, k, fieldDict.Get("Kids") is not null);
+            if (!owner.Item4) owner = PromoteImportedWidgetToField(owner, im.fieldsArr);
+            foreach (var key in PromotedFieldKeys) im.annotDict.Remove(key);
+            im.annotDict.Set("Parent", owner.Item1);
+            ((PdfArray)owner.Item2.Get("Kids")!).Add(kidRef);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>The name with the suffix whose %NUM% is the first ordinal that makes it new to the form
+    /// (`_X%NUM%` names the second PrimarySignature PrimarySignature_X1, the third _X2).</summary>
+    private static string SuffixedFieldName(string baseName, string suffix, HashSet<string> existing)
+    {
+        for (var n = 1; ; n++)
+        {
+            var candidate = baseName + suffix.Replace("%NUM%", n.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (!existing.Contains(candidate)) return candidate;
+        }
     }
 }

@@ -49,8 +49,8 @@ internal static partial class HtmlToPdfConverter
             // spacing (grid chrome), and generated `content` (the flow renders the text it
             // states or nothing) - none of them lays the flow out
             or "word-wrap" or "overflow-wrap" or "border-spacing" or "content"
-            // (…and a keep-together pagination hint, like the page-break directives above)
-            or "page-break-inside") return true;
+            // (…and a keep-together pagination hint, like the page-break directives above, in either spelling)
+            or "page-break-inside" or "break-inside") return true;
         // a width floor on a pseudo-class rule (`span:first-child.narrow { min-width: 8% }`) is the
         // label column dialect's, which the flow renders where it renders it at all
         if (prop is "min-width" && kv.Key.Contains(':')) return true;

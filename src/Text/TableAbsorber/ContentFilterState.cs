@@ -13,6 +13,14 @@ private sealed class ContentFilterState
 {
     public PdfLexer lexer = null!;
     public List<PdfObject> operands = null!;
+    // Where the first operand of the operator being read starts: a removal that opens at
+    // an operator takes its operands with it
+    public int operandStart;
+    // The forms the stream may draw (its /XObject resources), the reader they resolve
+    // through, and how many forms deep this stream stands
+    public PdfDictionary? xobjects;
+    public PdfReader reader = null!;
+    public int formDepth;
     public List<(int start, int end)> removals = null!;
     // CTM state - initialized to the page rotation matrix
     public Stack<(double a, double b, double c, double d, double e, double f)> ctmStack = null!;
@@ -42,5 +50,7 @@ private sealed class ContentFilterState
     public bool wholeBlocksOnly;
     public bool textOnly;
     public bool decorationOnly;
+    // How far outside the rectangle a point still counts as touching it
+    public double reach;
 }
 }

@@ -79,6 +79,21 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
         return null;
     }
 
+    /// <summary><paramref name="field"/> and every other field of the form under the same full name: a field
+    /// copied onto a sheet (a label pasted three times) is a field dictionary of its own that shares the
+    /// original's name, and a value filled in by name belongs in each. The widgets of one field are not
+    /// fields of their own (they carry no /T) and are left to it.</summary>
+    internal IEnumerable<Field> FieldsNamedAs(Field field)
+    {
+        yield return field;
+        foreach (var other in _fields)
+            if (!ReferenceEquals(other, field) && !ReferenceEquals(other.Dict, field.Dict)
+                && other.Dict.ContainsKey("T") && field.Dict.ContainsKey("T")
+                && other.GetType() == field.GetType()
+                && string.Equals(other.FullName, field.FullName, StringComparison.Ordinal))
+                yield return other;
+    }
+
     /// <summary>The last segment of a dotted SOM/AcroForm path, honouring "\." escapes: a
     /// field whose own name contains dots ("F_0.P1_0.TextField1_2_") is ONE segment, so a
     /// request for it can only match a field carrying the whole dotted name.</summary>

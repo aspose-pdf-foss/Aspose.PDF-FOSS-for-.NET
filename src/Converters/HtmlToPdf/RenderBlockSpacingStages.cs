@@ -50,6 +50,12 @@ internal static partial class HtmlToPdfConverter
     /// a 12 pt run, which is the extent the text absorber reports for the line.</summary>
     private const double UaFirstLineBoxPt = 1.1 * 12;
 
+    /// <summary>How far short of the content width the styled flow's text box ends on the default sheet: the body
+    /// inset the right side mirrors (see the wrap box in the block text stages).</summary>
+    private static double UaFlowTextInsetPt(ConvertState cv)
+        => cv.profile.uaStdSerif && !cv.marginsExplicit && !cv.profile.bodyZeroMargin && !cv.profile.msoFilteredDoc && !cv.profile.wrapperBoxDoc
+            && !(cv.profile.ptStyledFragment || cv.profile.redlineDiffDoc || cv.profile.floatBothSidesDoc) ? UaBodyMarginPt : 0;
+
     private static bool? LayoutBackgroundSpanMarker(ConvertState cv, Block block)
     {
         if (block.BgSpan == 1)
@@ -58,15 +64,24 @@ internal static partial class HtmlToPdfConverter
             {
                 if (Environment.GetEnvironmentVariable("ASPOSE_TRACE_BGSPAN") == "1")
                     Console.Error.WriteLine($"[bgspan] RENDER OPEN flow.y={cv.flow.y:0.##} rasterTop={cv.pageHeight - cv.flow.y:0.##} pageH={cv.pageHeight:0.##} mTop={cv.marginTop:0.##}");
-                cv.bgSpanStack.Push((cv.flow.page, cv.flow.y, fill, block.BgBoxWidthPt,
-                    block.BgSpanWidthFrac, block.BgPadTopPt, block.BgPadBottomPt, block.BgPadLeftPt));
+                // (a filled container of the styled flow: its own box - from its left edge, its stated width or the
+                //  flow's text box less its right inset wide; its paddings are space the flow has spent inside it)
+                if (block.UaPadBox)
+                {
+                    var boxW = block.BgBoxWidthPt > 0 ? block.BgBoxWidthPt
+                        : cv.flow.contentWidth - UaFlowTextInsetPt(cv) - block.LeftIndent - block.RightInsetPt;
+                    cv.bgSpanStack.Push((cv.flow.page, cv.flow.y, fill, boxW, 0, 0, 0, 0, cv.marginLeft + block.LeftIndent));
+                }
+                else
+                    cv.bgSpanStack.Push((cv.flow.page, cv.flow.y, fill, block.BgBoxWidthPt,
+                        block.BgSpanWidthFrac, block.BgPadTopPt, block.BgPadBottomPt, block.BgPadLeftPt, double.NaN));
             }
             cv.flow.lastWasHardBreak = false;
             return false;
         }
         if (cv.bgSpanStack.Count > 0)
         {
-            var (bgPage, bgTop, bgFill, bgW, bgFrac, bgPadT, bgPadB, bgPadL) = cv.bgSpanStack.Pop();
+            var (bgPage, bgTop, bgFill, bgW, bgFrac, bgPadT, bgPadB, bgPadL, bgLeftX) = cv.bgSpanStack.Pop();
             if (Environment.GetEnvironmentVariable("ASPOSE_TRACE_BGSPAN") == "1")
                 Console.Error.WriteLine($"[bgspan] RENDER CLOSE flow.y={cv.flow.y:0.##} rasterBottom={cv.pageHeight - cv.flow.y:0.##} prevMB={cv.flow.prevFlowMarginBottom:0.##} uaPrevMB={cv.flow.uaPrevMarginBottom:0.##} uaTopPending={cv.flow.uaTopMarginPending}");
             // A box the flow carried onto further pages is one rectangle per page: from its top to the
@@ -75,7 +90,7 @@ internal static partial class HtmlToPdfConverter
             if (!ReferenceEquals(bgPage, cv.flow.page) || bgTop > cv.flow.y)
             {
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
-                var bgX = cv.marginLeft;
+                var bgX = double.IsNaN(bgLeftX) ? cv.marginLeft : bgLeftX;
                 // A percentage resolves against the BODY's content box - the sheet inside its
                 // page margins, inset by the UA body margin on BOTH sides - which is the box the
                 // container is a child of. A point width is taken as declared; with neither, the
@@ -94,6 +109,7 @@ internal static partial class HtmlToPdfConverter
                     (_, > 0) => bgW,
                     _ => cv.pageWidth - cv.marginLeft - cv.marginRight,
                 }) + bgPadL;
+                if (!double.IsNaN(bgLeftX)) bgWidth = bgW;
                 void Fill(Page page, double top, double bottom)
                 {
                     if (top <= bottom) return;
@@ -114,8 +130,71 @@ internal static partial class HtmlToPdfConverter
                 }
                 cv.flow.contentPage = cv.flow.page;
             }
+            // (a filled box of the styled flow: its bottom margin - and the bottom padding of a box it closes the last of -
+            //  stand under its fill, outside it)
+            if (block.MarginBottom + block.PadBottomPt > 0) cv.flow.y -= block.MarginBottom + block.PadBottomPt;
         }
         cv.flow.lastWasHardBreak = false;
+        return false;
+    }
+
+    /// <summary>A framed container of the styled flow: the open spends its top edge, the close its bottom edge and strokes
+    /// the sides it states - from its left edge, its stated width or the flow's text box less its right inset wide - one
+    /// piece per page it crosses, the top edge on the page it opened on and the bottom one where it closes.</summary>
+    private static bool? LayoutFrameSpanMarker(ConvertState cv, RenderBlockState rb, Block block)
+    {
+        cv.flow.lastWasHardBreak = false;
+        if (block.FrameSides is not { Length: 4 } w || block.FrameSideColors is not { Length: 4 } c) return false;
+        if (block.FrameSpan == 1)
+        {
+            // (the element's top margin first: with the page top at the document's start, else with the box above -
+            //  or the closing gap of the box above when the element states none)
+            if (block.MarginTop > 0 && cv.flow.uaTopMarginPending && !cv.profile.floatBothSidesDoc)
+            {
+                ApplyUaTopMarginDrop(cv, block);
+                cv.flow.pendingTopDrop = false;
+            }
+            else if (cv.flow.y < cv.pageHeight - cv.marginTop - 1e-3)
+                cv.flow.y -= Math.Max(0, (block.MarginTop > 0 ? block.MarginTop : rb.uaClosingGap) - rb.uaPrevMB);
+            cv.frameSpanStack.Push((cv.flow.page, cv.flow.y));
+            cv.frameEdges.Push((cv.marginLeft + block.LeftIndent, block.BgBoxWidthPt > 0
+                ? cv.marginLeft + block.LeftIndent + block.BgBoxWidthPt
+                : cv.marginLeft + cv.flow.contentWidth - UaFlowTextInsetPt(cv) - block.RightInsetPt));
+            cv.flow.y -= w[0];
+            return false;
+        }
+        if (cv.frameSpanStack.Count == 0 || cv.frameEdges.Count == 0) return false;
+        var (page, top) = cv.frameSpanStack.Pop();
+        var (left, right) = cv.frameEdges.Pop();
+        cv.flow.y -= w[2];
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        void Line(StringBuilder sb, int side, double x0, double y0, double x1, double y1)
+        {
+            if (w[side] <= 0 || c[side] is not { } col) return;
+            sb.Append(Compat.Format(inv, $"{col.R / 255.0:0.###} {col.G / 255.0:0.###} {col.B / 255.0:0.###} RG {w[side]:0.##} w {x0:0.##} {y0:0.##} m {x1:0.##} {y1:0.##} l S "));
+        }
+        void Stroke(Page on, double yTop, double yBottom, bool topEdge, bool bottomEdge)
+        {
+            var sb = new StringBuilder("q ");
+            if (topEdge) Line(sb, 0, left, yTop - w[0] / 2, right, yTop - w[0] / 2);
+            if (bottomEdge) Line(sb, 2, left, yBottom + w[2] / 2, right, yBottom + w[2] / 2);
+            Line(sb, 3, left + w[3] / 2, yTop, left + w[3] / 2, yBottom);
+            Line(sb, 1, right - w[1] / 2, yTop, right - w[1] / 2, yBottom);
+            on.AddContentStream(Encoding.ASCII.GetBytes(sb.Append("Q\n").ToString()));
+        }
+        if (ReferenceEquals(page, cv.flow.page)) Stroke(page, top, cv.flow.y, true, true);
+        else
+        {
+            var pageTop = FreshPageTopY(cv.profile, cv.pageHeight, cv.marginTop) + UaFirstLineBoxPt;
+            Stroke(page, top, cv.marginBottom, true, false);
+            for (var n = page.Number + 1; n < cv.flow.page.Number; n++) Stroke(cv.doc.Pages[n], pageTop, cv.marginBottom, false, false);
+            Stroke(cv.flow.page, pageTop, cv.flow.y, false, true);
+        }
+        cv.flow.contentPage = cv.flow.page;
+        // (the bottom padding of the box the frame is the last of stands under the frame, inside that box's margin)
+        if (block.PadBottomPt > 0) cv.flow.y -= block.PadBottomPt;
+        // (a framed box's bottom margin collapses with the top margin of the box after it)
+        if (block.MarginBottom > 0) { cv.flow.y -= block.MarginBottom; cv.flow.uaPrevMarginBottom = block.MarginBottom; }
         return false;
     }
 
@@ -127,6 +206,7 @@ internal static partial class HtmlToPdfConverter
     {
         if (Environment.GetEnvironmentVariable("ASPOSE_TRACE_BLOCKS") == "1")
             Console.WriteLine($"[frame] box={block.FsBox} w={block.FrameW} col={block.FrameCol} contentW={block.FrameBoxW} live={cv.flow.frameContentW} stack={cv.fsStack.Count} y={cv.flow.y:0.##} cw={cv.flow.contentWidth:0.##}");
+        if (block.FrameStyled) return LayoutStyledFrameMarker(cv, block);
         if (block.FsBox == 1 && cv.flow.frameContentW > 0) return false;
         if (block.FsBox == 1)
         {
@@ -167,6 +247,44 @@ internal static partial class HtmlToPdfConverter
         return false;
     }
 
+    /// <summary>The styled flow's framed wrapper: the open spends its top frame and padding and lays everything it holds -
+    /// text, tables, boxes - inside its content box, the page margin and text width taken over; the close spends its
+    /// bottom padding and frame, stands the box at least its stated height and strokes it (Chrome: a receipt's 18 cm
+    /// border-box `.sheet`, padded 0.5 cm inside a 1 px frame, 26.5 cm tall round its table and signature boxes).</summary>
+    private static bool? LayoutStyledFrameMarker(ConvertState cv, Block block)
+    {
+        cv.flow.lastWasHardBreak = false;
+        if (block.FsBox == 1)
+        {
+            var pads = block.FramePads ?? new double[4];
+            var bw = block.FrameW;
+            var edges = 2 * bw + pads[1] + pads[3];
+            var outerW = block.FrameBoxW > 0 ? (block.FrameBorderBox ? block.FrameBoxW : block.FrameBoxW + edges) : cv.flow.contentWidth;
+            var minH = block.FrameMinH <= 0 ? 0 : block.FrameBorderBox ? block.FrameMinH : block.FrameMinH + 2 * bw + pads[0] + pads[2];
+            cv.styledFrames.Push((cv.flow.page, cv.flow.y, bw, block.FrameCol, cv.marginLeft, cv.flow.contentWidth, outerW, pads[2], minH));
+            cv.flow.y -= bw + pads[0];
+            cv.marginLeft += bw + pads[3];
+            cv.flow.contentWidth = Math.Max(1, outerW - edges);
+            return false;
+        }
+        if (cv.styledFrames.Count == 0) return false;
+        var f = cv.styledFrames.Pop();
+        cv.flow.y -= f.PadBottom + f.Frame;
+        if (ReferenceEquals(f.Page, cv.flow.page) && f.MinH > 0 && f.Top - cv.flow.y < f.MinH) cv.flow.y = f.Top - f.MinH;
+        if (ReferenceEquals(f.Page, cv.flow.page) && f.Frame > 0)
+        {
+            var col = f.Colour ?? Color.Black;
+            var half = f.Frame / 2;
+            f.Page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(CultureInfo.InvariantCulture,
+                $"q {col.R / 255.0:0.###} {col.G / 255.0:0.###} {col.B / 255.0:0.###} RG {f.Frame:0.##} w " +
+                $"{f.MarginLeft + half:F2} {cv.flow.y + half:F2} {f.OuterW - f.Frame:F2} {f.Top - cv.flow.y - f.Frame:F2} re S Q\n")));
+            cv.flow.contentPage = cv.flow.page;
+        }
+        cv.marginLeft = f.MarginLeft;
+        cv.flow.contentWidth = f.ContentW;
+        return false;
+    }
+
     /// <summary>The UA fieldset frame: four 0.75 pt #808080 lines just inside the box, the top one broken around the legend.</summary>
     private static void DrawUaFieldsetFrame(ConvertState cv, Page fsPage, double fsTopY, double gapX0, double gapX1)
     {
@@ -199,6 +317,7 @@ internal static partial class HtmlToPdfConverter
         // Container background markers: the open records the box top at the cursor, the close
         // fills from there to the cursor. Prepended, so the content it wraps draws over it.
         if (block.BgSpan != 0) return LayoutBackgroundSpanMarker(cv, block);
+        if (block.FrameSpan != 0) return LayoutFrameSpanMarker(cv, rb, block);
         // A legend re-pins its frame's top: the border runs under the
         // legend's baseline (probed: baseline drop + 4.86 below the line top).
         if (block.FsLegend && cv.fsStack.Count > 0 && !string.IsNullOrEmpty(block.Text))
@@ -477,12 +596,39 @@ internal static partial class HtmlToPdfConverter
             // An inline px line-height fixes the LINE BOX outright; the
             // baseline keeps its half-leading seat inside the bigger box.
             if (cv.uaFlow && block.LineBoxPt > 0) rb.metrics.lineHeight = block.LineBoxPt;
-            // (…and a percent line-height's factor paces the block's lines at its own size)
-            else if (cv.uaFlow && block.UaLineFactor > 0) rb.metrics.lineHeight = rb.metrics.blockFontSize * block.UaLineFactor;
+            // (…and a percent line-height's factor paces the block's lines at its own size, as on the styled flow a rule's unitless one)
+            else if (UaLineFactorOf(cv, block) is > 0 and var lineFactor) rb.metrics.lineHeight = rb.metrics.blockFontSize * lineFactor;
             rb.metrics.metricDrop = MetricBaselineDrop(rb.metrics.blockFontSize, rb.metrics.lineHeight, blockFaceFm);
             if (block.FontRes == "F2") rb.metrics.metricMeasureFace = cv.profile.metricFace + "-Bold";
+            // (the styled flow sets a line - right, centred - by its advance in the face the block draws in)
+            if (cv.uaNoFontDoc && block.FontFamily is { Length: > 0 } ownFace
+                && ownFace + (block.FontRes == "F2" ? " Bold" : "") is var ownMeasureFace && WinMetricsFor(ownMeasureFace) is not null)
+                rb.metrics.metricMeasureFace = ownMeasureFace;
         }
         return null;
+    }
+
+    /// <summary>The factor a UA-flow block paces its lines by at its own size: its percent line-height's, or on the styled
+    /// flow its rule's unitless one (`h1, h2, h3 { line-height: 1.1 }`); 0 for none.</summary>
+    private static double UaLineFactorOf(ConvertState cv, Block block)
+        => cv.uaFlow && block.UaLineFactor > 0 ? block.UaLineFactor : cv.uaNoFontDoc && block.SheetLineFactor > 0 ? block.SheetLineFactor : 0;
+
+    /// <summary>The line-height the sheet's body rule states, as the factor its descendants inherit: a unitless number, a
+    /// percentage or an em of the body's size; a length as its NEGATED line box in points; 0 for none (or `normal`). Read
+    /// once per conversion.</summary>
+    private static double StyledBodyLineFactor(ConvertState cv)
+    {
+        if (cv.styledBodyLineFactor is { } known) return known;
+        double f = 0;
+        if (cv.css.TryGetValue("body", out var body) && body.TryGetValue("line-height", out var lh)
+            && SafeRegex.Match(StripImportant(lh).Trim(), @"^([\d.]+)\s*(%|em)?$", RegexOptions.IgnoreCase) is { Success: true } m
+            && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v)
+            && v > 0)
+            f = m.Groups[2].Value == "%" ? v / 100.0 : v;
+        else if (body is not null && body.TryGetValue("line-height", out var lhLen) && TryParseLength(StripImportant(lhLen).Trim()) is > 0 and var boxPt)
+            f = -boxPt;
+        cv.styledBodyLineFactor = f;
+        return f;
     }
 
     /// <summary>The gap after a table row, the body line-factor drop and the wiki export's list and heading spacing.</summary>
@@ -503,6 +649,15 @@ internal static partial class HtmlToPdfConverter
         //  typography: every block that states none of its own paces on it)
         else if (cv.uaBodyFaceFromAttr && cv.bodyLineFactor > 0 && block.UaLineFactor <= 0)
             block.UaLineFactor = cv.bodyLineFactor;
+        // (...and on the styled flow the body RULE's - `body { line-height: 1.42857143 }` - paces every block that states
+        //  no line of its own, as the factor it inherits as: Chrome sets a framework form's 14 px lines 20 px apart)
+        else if (cv.uaNoFontDoc && block.UaLineFactor <= 0 && block.SheetLineFactor <= 0 && block.LineBoxPt <= 0
+                 && StyledBodyLineFactor(cv) is > 0 and var styledBodyFactor)
+            block.UaLineFactor = styledBodyFactor;
+        // (...a length - `body { line-height: 20px }` - is the line box they all inherit)
+        else if (cv.uaNoFontDoc && block.UaLineFactor <= 0 && block.SheetLineFactor <= 0 && block.LineBoxPt <= 0
+                 && StyledBodyLineFactor(cv) < 0)
+            block.LineBoxPt = -StyledBodyLineFactor(cv);
         // MediaWiki UA rhythm (measured; era-stable
         // against the shipped templates): a dropdown LABEL line indents 15
         // and leads 1.2 extra (its cdx-button line box); the pin-button pair
@@ -636,7 +791,7 @@ internal static partial class HtmlToPdfConverter
             // drawn at that width wherever the ambient content box ends.
             var boxWidth = block.BoxWidthPt > 0 ? block.BoxWidthPt : cv.flow.contentWidth;
             cv.boxStack.Push((cv.marginLeft, cv.flow.y + block.BoxAscentPt, boxWidth, block.BoxBorderPt, cv.flow.page,
-                block.BoxBorderGray, block.BoxPadSidePt, cv.marginLeft, cv.flow.contentWidth));
+                block.BoxBorderGray, block.BoxBorderColor, block.BoxPadSidePt, cv.marginLeft, cv.flow.contentWidth));
             cv.flow.y -= block.BoxPadTopPt;
             if (block.BoxWidthPt > 0)
             {
@@ -670,9 +825,7 @@ internal static partial class HtmlToPdfConverter
                 if (block.BoxMarginBottomPt > 0) cv.flow.y -= block.BoxMarginBottomPt;
                 return false;
             }
-            var strokeG = box.Gray > 0
-                ? box.Gray.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + " G"
-                : "0 G";
+            var strokeG = BoxStrokeInk(box.Gray, box.Ink);
             if (ReferenceEquals(cv.flow.page, box.Page) && box.BorderPt > 0 && box.TopY - cv.flow.y > 1)
             {
                 var rect = Compat.Format(CultureInfo.InvariantCulture,
@@ -681,20 +834,53 @@ internal static partial class HtmlToPdfConverter
             }
             else if (!ReferenceEquals(cv.flow.page, box.Page) && box.BorderPt > 0)
             {
-                // The box's content spilled past its start page: the visible part of the
-                // border is an open-bottom frame — top edge plus both sides running to
-                // just below the bottom content margin (the cut
-                // box's sides stop ~10 pt into the margin, not at the page edge).
-                var xr = box.XLeft + box.Width;
-                var yb = Math.Max(0, cv.marginBottom - 10);
-                var frame = Compat.Format(CultureInfo.InvariantCulture,
-                    $"q {box.BorderPt:0.##} w {strokeG} {box.XLeft:0.##} {yb:0.##} m {box.XLeft:0.##} {box.TopY:0.##} l {xr:0.##} {box.TopY:0.##} l {xr:0.##} {yb:0.##} l S Q\n");
-                box.Page.AddContentStream(System.Text.Encoding.ASCII.GetBytes(frame));
+                CloseSpilledBorderBox(cv, block, box, strokeG);
             }
             if (block.BoxMarginBottomPt > 0) cv.flow.y -= block.BoxMarginBottomPt;
             return false;
         }
         return null;
+    }
+
+    /// <summary>The stroke colour of a box border: a chromatic colour in its own RGB, a grey (or none)
+    /// as the grey level the frame always had.</summary>
+    private static string BoxStrokeInk(double gray, Color? ink)
+    {
+        if (ink is { } c && (c.R != c.G || c.G != c.B))
+            return Compat.Format(CultureInfo.InvariantCulture, $"{c.R / 255.0:0.###} {c.G / 255.0:0.###} {c.B / 255.0:0.###} RG");
+        return gray > 0 ? gray.ToString("0.###", CultureInfo.InvariantCulture) + " G" : "0 G";
+    }
+
+    /// <summary>A border box whose content spilled past its start page: that page shows an open-bottom
+    /// frame (the top edge and both sides running to just below the bottom content margin - the cut
+    /// box's sides stop ~10 pt into the margin, not at the page edge), each page between shows the
+    /// sides alone, and the end page the sides from just above the top content margin down to the
+    /// bottom edge, which closes the frame where the content ends - or where a declared height runs
+    /// out, the flow leaving the box there.</summary>
+    private static void CloseSpilledBorderBox(ConvertState cv, Block block,
+        (double XLeft, double TopY, double Width, double BorderPt, Page Page, double Gray, Color? Ink, double PadSide, double SavedML, double SavedCW) box, string strokeG)
+    {
+        var xl = box.XLeft;
+        var xr = box.XLeft + box.Width;
+        var yb = Math.Max(0, cv.marginBottom - 10);
+        var yt = Math.Min(cv.pageHeight, cv.pageHeight - cv.marginTop + 10);
+        var pen = $"q {box.BorderPt:0.##} w {strokeG} ";
+        box.Page.AddContentStream(System.Text.Encoding.ASCII.GetBytes(Compat.Format(CultureInfo.InvariantCulture,
+            $"{pen}{xl:0.##} {yb:0.##} m {xl:0.##} {box.TopY:0.##} l {xr:0.##} {box.TopY:0.##} l {xr:0.##} {yb:0.##} l S Q\n")));
+        var first = cv.doc.Pages.IndexOf(box.Page);
+        var last = cv.doc.Pages.IndexOf(cv.flow.page);
+        for (var n = first + 1; n < last; n++)
+            cv.doc.Pages[n].AddContentStream(System.Text.Encoding.ASCII.GetBytes(Compat.Format(CultureInfo.InvariantCulture,
+                $"{pen}{xl:0.##} {yb:0.##} m {xl:0.##} {yt:0.##} l {xr:0.##} {yt:0.##} m {xr:0.##} {yb:0.##} l S Q\n")));
+        var bottom = cv.flow.y;
+        if (block.BoxHeightPt > 0)
+        {
+            var shown = (box.TopY - yb) + Math.Max(0, last - first - 1) * (yt - yb);
+            bottom = yt - (block.BoxHeightPt + 2 * box.BorderPt - shown);
+            cv.flow.y = Math.Min(cv.flow.y, bottom);
+        }
+        cv.flow.page.AddContentStream(System.Text.Encoding.ASCII.GetBytes(Compat.Format(CultureInfo.InvariantCulture,
+            $"{pen}{xl:0.##} {yt:0.##} m {xl:0.##} {bottom:0.##} l {xr:0.##} {bottom:0.##} l {xr:0.##} {yt:0.##} l S Q\n")));
     }
 
     /// <summary>Remember where the block entered, the table/text order flags, and lay out the keep-with-image and SharePoint matrix sections.</summary>
@@ -714,6 +900,12 @@ internal static partial class HtmlToPdfConverter
         rb.breakAfterTable = cv.flow.lastWasMetricTable;
         rb.afterTable = cv.flow.lastBlockWasTable;
         cv.flow.lastBlockWasTable = block.IsTable;
+        // (a box of another kind ends what the last text block left of its seat)
+        if (block.IsTable || block.IsImage || block.IsHorizontalRule || block.Pre is not null)
+        {
+            cv.flow.sheetCursorOnBoxBottom = false;
+            cv.flow.sheetBaselineAbovePt = 0;
+        }
         rb.tableAfterSpacer = cv.flow.lastBreakWasUaSpacer;
         // Only the FIRST break after the table stands in for the table
         // wrapper's margin - a chain of breaks must not re-charge it.

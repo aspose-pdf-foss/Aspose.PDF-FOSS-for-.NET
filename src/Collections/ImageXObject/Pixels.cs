@@ -140,8 +140,18 @@ public partial class ImageXObject
         var bpc = BitsPerComponent;
 
         // JPEG 2000 (JPXDecode): decode the codestream to raw samples.
+        // Its mask - a soft mask, or a stencil such as the JBIG2 text layer a scan's colour plane is drawn
+        // through - is its transparency, as for every other codec: without it the plane fills its whole box.
         if (IsJpeg2000 && IO.Filters.JpxDecoder.TryDecode(decoded) is (var jp, var jw, var jh, var jc))
-            return IO.PngEncoder.Encode(jp, jw, jh, jc >= 3 ? 2 : 0, 8, level);
+        {
+            var jpxComponents = jc >= 3 ? 3 : 1;
+            if (MaskAlpha(jw, jh) is { } jpxMask)
+            {
+                var (withAlpha, alphaColorType) = InterleaveAlpha(jp, jpxMask, jw, jh, jpxComponents);
+                return IO.PngEncoder.Encode(withAlpha, jw, jh, alphaColorType, 8, level);
+            }
+            return IO.PngEncoder.Encode(jp, jw, jh, jpxComponents == 3 ? 2 : 0, 8, level);
+        }
 
         // JPEG (DCTDecode): DecodeStream leaves the codestream encoded; decode it to
         // RGB/gray samples (JpegDecoder converts CMYK/YCCK to RGB and reports 3
@@ -152,6 +162,13 @@ public partial class ImageXObject
             {
                 var (pj, pjw, pjh, pjc) = IO.Filters.JpegDecoder.Decode(decoded);
                 var jpegComponents = pjc >= 3 ? 3 : 1;
+                // A one-plate JPEG in a spot colour holds its tint plate, not grey: it is read through the space as
+                // raw samples are below - written as it was, a spot photo came out as its own negative.
+                if (pjc == 1 && ExportSamples(pj, pjw, pjh, EightBits) is var (spotSamples, spotChannels))
+                {
+                    pj = spotSamples;
+                    jpegComponents = spotChannels;
+                }
                 // A soft mask is the picture's transparency whatever its codec: a masked logo
                 // exported without it is the opaque rectangle of its colour.
                 if (MaskAlpha(pjw, pjh) is { } jpegMask)
@@ -205,21 +222,7 @@ public partial class ImageXObject
         if (bpc == 1)
         {
             // 1-bit image (CCITT, JBIG2, etc.)
-            var blackIs1 = false;
-            var decodeArr = _reader.Resolve(_stream.Dict.Get("Decode"));
-            if (decodeArr is PdfArray da && da.Count >= 2)
-            {
-                var first = da[0] switch { PdfInteger i => i.Value, PdfReal r => (long)r.Value, _ => 0 };
-                blackIs1 = first == 1;
-            }
-            // Also check BlackIs1 in DecodeParms
-            var parms = _reader.ResolveDict(_stream.Dict.Get("DecodeParms"));
-            if (parms is not null)
-            {
-                var bi1 = parms.Get("BlackIs1");
-                if (bi1 is PdfBoolean b) blackIs1 = b.Value;
-            }
-            return IO.PngEncoder.Encode1Bit(decoded, w, h, blackIs1, level);
+            return IO.PngEncoder.Encode1Bit(decoded, w, h, BlackIs1(), level);
         }
 
         var components = ComponentCount;
@@ -318,7 +321,7 @@ public partial class ImageXObject
         return alpha;
     }
 
-    // A 1-bit grey image: the bilevel paths read it, honouring /Decode and /BlackIs1.
+    // A 1-bit grey image: the bilevel paths read it, honouring /Decode.
     private bool IsOneBitGray => BitsPerComponent == 1 && ComponentCount == 1;
 
     private static byte[] CmykToRgb(byte[] cmyk, int width, int height)

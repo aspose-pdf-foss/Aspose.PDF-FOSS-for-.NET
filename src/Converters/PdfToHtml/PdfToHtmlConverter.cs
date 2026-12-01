@@ -81,61 +81,6 @@ public sealed partial class PdfToHtmlConverter
 
     private string StyleCloseTag() => Xhtml ? "</style>" : "</STYLE>";
 
-    /// <summary>
-    /// Hand every distinct font of the document to the caller's
-    /// <see cref="HtmlSaveOptions.CustomResourceSavingStrategy"/>. Each font that has a
-    /// TrueType program — an embedded FontFile2 (simple or Type0/CID), or, under
-    /// <see cref="HtmlSaveOptions.FontSavingModes.AlwaysSaveAsTTF"/>, a system face
-    /// resolved by BaseFont name — is dispatched once (deduped by BaseFont) as a
-    /// <see cref="SaveOptions.ResourceSavingInfo"/> with ResourceType=Font, the proposed
-    /// file name, and the program bytes. Embedded non-TrueType programs (CFF/Type1)
-    /// have no TTF form and are not dispatched.
-    /// </summary>
-    internal static void DispatchFontResourceCallbacks(Document doc, HtmlSaveOptions options)
-    {
-        var strategy = options.CustomResourceSavingStrategy;
-        if (strategy is null) return;
-        var resolveSystem = options.FontSavingMode == HtmlSaveOptions.FontSavingModes.AlwaysSaveAsTTF;
-        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 1; i <= doc.PageCount; i++)
-        {
-            var page = doc.Pages[i];
-            var reader = page.Reader;
-            if (reader is null) continue;
-            var resources = PageResources(page.Dict, reader);
-            var fontDict = resources is not null ? reader.ResolveDict(resources.Get("Font")) : null;
-            if (fontDict is null) continue;
-            foreach (var key in fontDict.Keys)
-            {
-                var font = reader.ResolveDict(fontDict.Get(key));
-                var baseFont = font?.GetName("BaseFont");
-                if (font is null || string.IsNullOrEmpty(baseFont) || !seen.Add(baseFont)) continue;
-
-                var ttf = GetEmbeddedTtf(font, reader);
-                if (ttf is null && resolveSystem) ttf = TryResolveSystemTtf(baseFont);
-                if (ttf is null) continue;
-
-                var info = new SaveOptions.ResourceSavingInfo
-                {
-                    ResourceType = SaveOptions.NodeLevelResourceType.Font,
-                    SupposedFileName = SanitizeFontFileName(baseFont) + ".ttf",
-                    ContentStream = new System.IO.MemoryStream(ttf),
-                    ContentStreamData = ttf,
-                };
-                string returnedPath;
-                try { returnedPath = strategy(info); }
-                catch { continue; /* a failing caller callback must not abort the save */ }
-
-                // The path the caller hands back is written verbatim into an href/url
-                // attribute; quote and newline chars would break out of that context,
-                // so a returned path containing them is rejected.
-                if (returnedPath != null && returnedPath.IndexOfAny(ForbiddenResourcePathChars) >= 0)
-                    throw new System.ArgumentException(
-                        "Custom resource saving method returned resource path that contains char(s) forbidden in that context (('\"' or ''' or '\n' or '\r')).");
-            }
-        }
-    }
-
     /// <summary>Characters a <see cref="HtmlSaveOptions.ResourceSavingStrategy"/> may not
     /// return in a resource path (they would break the surrounding href/url attribute).</summary>
     private static readonly char[] ForbiddenResourcePathChars = { '"', '\'', '\n', '\r' };
@@ -197,48 +142,6 @@ public sealed partial class PdfToHtmlConverter
             return tag is 0x4F54544F or 0x00010000 or 0x74727565 ? bytes : null;
         }
         catch { return null; }
-    }
-
-    /// <summary>Resolve a non-embedded BaseFont to an installed TrueType program, trying
-    /// the common PDF name spellings ("ArialNarrow-Bold" → "Arial Narrow Bold",
-    /// "CourierNewPSMT" → "Courier New").</summary>
-    private static byte[]? TryResolveSystemTtf(string baseFont)
-    {
-        var name = baseFont;
-        var plus = name.IndexOf('+');
-        if (plus >= 0 && plus + 1 < name.Length) name = name[(plus + 1)..];
-        foreach (var candidate in FontNameCandidates(name))
-        {
-            try
-            {
-                if (Text.FontRepository.GetTtfData(candidate) is { Length: > 0 } ttf) return ttf;
-            }
-            catch { /* a font that cannot be found or read leaves the fallback in place */ }
-        }
-        return null;
-    }
-
-    private static System.Collections.Generic.IEnumerable<string> FontNameCandidates(string name)
-    {
-        yield return name;
-        // Strip PostScript name suffixes ("CourierNewPSMT" → "CourierNew").
-        var stripped = SafeRegex.Replace(name, @"(PSMT|PS|MT)$", "");
-        if (stripped != name) yield return stripped;
-        // Hyphenated style → spaced ("ArialNarrow-Bold" → "ArialNarrow Bold").
-        var spacedStyle = stripped.Replace("-", " ");
-        if (spacedStyle != stripped) yield return spacedStyle;
-        // Split camel-case words ("ArialNarrow Bold" → "Arial Narrow Bold").
-        var camel = SafeRegex.Replace(spacedStyle, @"(\p{Ll})(\p{Lu})", "$1 $2");
-        if (camel != spacedStyle) yield return camel;
-    }
-
-    /// <summary>A BaseFont name reduced to filesystem-safe characters for SupposedFileName.</summary>
-    private static string SanitizeFontFileName(string baseFont)
-    {
-        var sb = new StringBuilder(baseFont.Length);
-        foreach (var ch in baseFont)
-            sb.Append(char.IsLetterOrDigit(ch) || ch is '-' or '_' or '+' ? ch : '_');
-        return sb.ToString();
     }
 
     /// <summary>

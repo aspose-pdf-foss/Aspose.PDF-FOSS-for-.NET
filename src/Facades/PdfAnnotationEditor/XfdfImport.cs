@@ -72,7 +72,15 @@ public sealed partial class PdfAnnotationEditor
             // rect is the imported one and stays.
             var importedRect = dict.Get("Rect");
             new InkAnnotation(dict, page.Reader).UpdateAppearances();
-            if (importedRect is not null) dict.Set("Rect", importedRect);
+            if (importedRect is not null)
+            {
+                dict.Set("Rect", importedRect);
+                // The strokes are drawn in page space; a BBox at their bounds would be stretched
+                // onto the imported /Rect. A BBox equal to the rect maps them 1:1 onto the page.
+                if (page.Reader.ResolveDict(dict.Get("AP")) is { } ap
+                    && page.Reader.ResolveStream(ap.Get("N")) is { } normal)
+                    normal.Dict.Set("BBox", importedRect);
+            }
         }
 
         // Stamp image appearance: an XFDF <imagedata> child carries the rubber

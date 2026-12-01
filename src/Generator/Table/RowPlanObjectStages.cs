@@ -208,7 +208,11 @@ public partial class Table
         if (UaCellBoxes) ri.imgLinePt = ri.imgBoxH;
         else if (NestedTableRender) ri.imgLinePt = ri.imgBoxH / ri.imgLines;
         else ri.imgLinePt = pc.defaultFontSize;
-        Consider(rp, ri.imgLineH, ri.imgLineH);
+        // A generator cell's picture is priced from its own box, so it sets no pitch for the
+        // row's text: beside it a cell's lines step by their size, as they do in a row of text
+        // alone (at the picture's 1.2 em they ran out of the row under it).
+        var pitch = GeneratorCellModel ? pc.defaultFontSize : ri.imgLineH;
+        Consider(rp, pitch, pitch);
         for (var k = 0; k < ri.imgLines; k++)
             pc.lines.Add(new CellLine { Text = "", FontSize = ri.imgLinePt, ImgReserve = true });
     }
@@ -253,6 +257,16 @@ public partial class Table
                 ri.dispH = fh;
             }
         }
+        else if (GeneratorDialect && cellImg.ImageScale > 0 && !ri.svgData && !ri.svgSource
+                 && ImageDimensions.Read(ri.imgBytes) is (var scaledPxW, var scaledPxH) && scaledPxW > 0 && scaledPxH > 0)
+        {
+            // An ImageScale sizes the picture from its pixels (1 px = 1 pt, times the scale) in
+            // any row, as a fixed-height row already does below: a 400 x 150 px logo at 0.26 draws
+            // 104 x 39 in an auto-height row too. The column still clamps its width.
+            ri.dispW = scaledPxW * cellImg.ImageScale;
+            ri.dispH = scaledPxH * cellImg.ImageScale;
+            if (ri.imgAvailWidth > 0 && ri.dispW > ri.imgAvailWidth) ri.dispW = ri.imgAvailWidth;
+        }
         else if (NaturalCellImageSizePt(ri) is (var natW, var natH) && natW > 0 && natH > 0)
         {
             // Generator dialects: 1 source pixel = 1 pt, regardless of the
@@ -262,8 +276,9 @@ public partial class Table
             // resolution, because a CSS pixel is three quarters of a point.
             // ⚠ A VECTOR source is exempt: its intrinsic size is already in
             // points, and the pixels here are our rasteriser's choice, not
-            // the author's.
-            if (GeneratorDialect && !ri.svgData && !ri.svgSource)
+            // the author's. So is a picture that asks for its resolution: a 48 px
+            // image at 96 dpi draws 36 pt, at 144 dpi 24 (it drew 48 whatever its DPI).
+            if (GeneratorDialect && !ri.svgData && !ri.svgSource && !cellImg.IsApplyResolution)
             {
                 var (pxW, pxH) = ImageDimensions.Read(ri.imgBytes);
                 if (pxW > 0 && pxH > 0)
@@ -295,7 +310,8 @@ public partial class Table
                 // point-height (aspect is not preserved — a wide image is squeezed to
                 // the column and rendered at full height). Explicit Fix* sizing above
                 // is the documented way to avoid this stretch.
-                ri.dispW = ri.imgAvailWidth > 0 && natW > ri.imgAvailWidth ? ri.imgAvailWidth : natW;
+                // (a picture capped to a share of its cell's box stays whole here: the cap shrinks both sides)
+                ri.dispW = ri.imgAvailWidth > 0 && natW > ri.imgAvailWidth && cellImg.BoxMaxWidthFraction <= 0 ? ri.imgAvailWidth : natW;
                 ri.dispH = natH;
                 // …and the height is capped by the PAGE: an unsized picture
                 // never grows past the band from the table's top down to the

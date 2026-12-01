@@ -104,25 +104,6 @@ public sealed partial class Document
         _versionOverride = version;
     }
 
-    /// <summary>Resolve the structure-element kids (/K) of a structure dictionary.</summary>
-    private static System.Collections.Generic.List<PdfDictionary> ResolveStructKids(
-        PdfDictionary structDict, PdfReader reader)
-    {
-        var result = new System.Collections.Generic.List<PdfDictionary>();
-        var k = reader.Resolve(structDict.Get("K"));
-        if (k is PdfArray arr)
-        {
-            foreach (var item in arr)
-                if (reader.ResolveDict(item) is { } d && d.GetName("Type") is null or "StructElem")
-                    result.Add(d);
-        }
-        else if (k is PdfDictionary single && single.GetName("Type") is null or "StructElem")
-        {
-            result.Add(single);
-        }
-        return result;
-    }
-
     private static string PdfStringToHex(PdfString s)
     {
         var bytes = s.Value;

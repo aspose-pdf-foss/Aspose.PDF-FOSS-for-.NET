@@ -42,6 +42,9 @@ public partial class Table
         else if (plan.CssContentH > 0) contentH = CssRowContentH(plan);
         else contentH = (plan.LineCount - 1) * plan.LineHeight + plan.TightLine;
         var sliceH = plan.LineCount == 0 || plan.IsBlankRow ? contentH : contentH + plan.VertPadding;
+        // A FixedRowHeight row is that tall wherever it stands, as the body slices it: repeated on
+        // a continuation page it shrank to its text (25 pt header rows drew 11 pt tall).
+        if (plan.Row.FixedRowHeight > 0 && plan.LineCount > 0) return plan.Row.FixedRowHeight;
         var floor = MinRowFloor(plan);
         return floor > sliceH ? floor : sliceH;
     }

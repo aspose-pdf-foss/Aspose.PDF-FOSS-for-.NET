@@ -34,7 +34,8 @@ public sealed partial class TextReplacer
     /// is unambiguous (1 byte/char simple encoding or 2 bytes/char CID). Returns null
     /// when the match isn't found or the boundaries can't be mapped to bytes.
     /// </summary>
-    private static TjSplitPlan? ComputeTjSplit(PdfArray arr, string search, Dictionary<int, string>? toUnicode, PdfDictionary? fontDict, double fontSize, double tc, double tw, PdfReader reader)
+    private static TjSplitPlan? ComputeTjSplit(PdfArray arr, string search, Dictionary<int, string>? toUnicode, PdfDictionary? fontDict, double fontSize, double tc, double tw, PdfReader reader,
+        int keepLead = 0)
     {
         var js = new TjSplitComputeState();
         js.arr = arr;
@@ -76,7 +77,11 @@ public sealed partial class TextReplacer
         js.concat = js.sb.ToString();
         js.matchStart = js.concat.IndexOf(js.search, StringComparison.Ordinal);
         if (js.matchStart >= 0)
+        {
             js.matchEnd = js.matchStart + js.search.Length;
+            // (the match's first keepLead characters are kept as drawn, in the head)
+            js.matchStart += Math.Min(keepLead, js.search.Length - 1);
+        }
         else
         {
             // Normalized fallback (Arabic presentation forms): offsets aren't
@@ -195,12 +200,17 @@ public sealed partial class TextReplacer
         Dictionary<int, string>? toUnicode, PdfDictionary? fontDict, string? fontName, double fontSize,
         double tmA, double tmB, double tmC, double tmD, double tmTx, double tmTy,
         double tc, double tw, PdfReader reader, PdfDictionary pageDict, bool restoreTlm,
-        bool anchored)
+        bool anchored, int keepLead = -1)
     {
         if (string.IsNullOrEmpty(fontName)) return false;
-        var plan = ComputeTjSplit(arr, search, toUnicode, fontDict, fontSize, tc, tw, reader);
+        // keepLead >= 0: a cut between gaps (RewriteAcrossAbsorbedGaps) - its first keepLead characters are
+        // unchanged context, drawn as they were, and the head is kept even with nothing after the match, since
+        // flattening the run would close the gaps the cut stands between.
+        var lead = Math.Min(Math.Max(keepLead, 0), Math.Max(search.Length - 1, 0));
+        var plan = ComputeTjSplit(arr, search, toUnicode, fontDict, fontSize, tc, tw, reader, lead);
         // No trailing text → nothing to re-anchor → let the caller flatten.
-        if (plan is null || plan.Suffix.Count == 0) return false;
+        if (plan is null || (plan.Suffix.Count == 0 && keepLead < 0)) return false;
+        replacement = replacement[Math.Min(lead, replacement.Length)..];
 
         // Under a reflowing mode the run normally flattens (trailing text closes up
         // behind the replacement). But a trailing run separated by a COLUMN-width
@@ -230,7 +240,8 @@ public sealed partial class TextReplacer
         // Trailing run back in the original font, re-anchored at its original
         // absolute position independent of the replacement width.
         result.Write(Encoding.ASCII.GetBytes($"/{fontName} {fs} Tf"));
-        WriteReanchoredSuffix(result, plan, tmA, tmB, tmC, tmD, tmTx, tmTy, restoreTlm);
+        if (plan.Suffix.Count > 0)
+            WriteReanchoredSuffix(result, plan, tmA, tmB, tmC, tmD, tmTx, tmTy, restoreTlm);
         return true;
     }
 
@@ -241,7 +252,9 @@ public sealed partial class TextReplacer
     /// (unchanged behaviour for Latin replacements). Restores the original font
     /// afterwards. <paramref name="showOp"/> is "Tj" or "'".
     /// </summary>
-    private static void WriteFontSwitchedReplacement(MemoryStream result, string newText,
+    /// <summary>Returns the font resource the replacement was written in and the bytes shown in it, for the
+    /// caller to measure the run as that face draws it.</summary>
+    private static (string resName, byte[] shown) WriteFontSwitchedReplacement(MemoryStream result, string newText,
         PdfDictionary? currentFontDict, string? currentFontName, double currentFontSize,
         PdfDictionary pageDict, PdfReader reader, string showOp, bool allowGlyphFallback = false,
         string? forcedCidFamily = null)
@@ -259,7 +272,7 @@ public sealed partial class TextReplacer
                 result.Write(Encoding.ASCII.GetBytes($"/{c.resName} {fs} Tf <"));
                 result.Write(Encoding.ASCII.GetBytes(Compat.ToHexString(c.hexIds)));
                 result.Write(Encoding.ASCII.GetBytes($"> {showOp} /{currentFontName} {fs} Tf"));
-                return;
+                return c;
             }
         }
         // Latin replacement whose glyphs are absent from the source subset font: substitute
@@ -273,7 +286,7 @@ public sealed partial class TextReplacer
                 result.Write(Encoding.ASCII.GetBytes($"/{t.resName} {fs} Tf <"));
                 result.Write(Encoding.ASCII.GetBytes(Compat.ToHexString(t.hexIds)));
                 result.Write(Encoding.ASCII.GetBytes($"> {showOp} /{currentFontName} {fs} Tf"));
-                return;
+                return t;
             }
         }
         // Standard-font substitution for a run the source subset can't faithfully show (its
@@ -292,5 +305,6 @@ public sealed partial class TextReplacer
         var latin = Compat.Latin1.GetBytes(newText);
         WriteStringOperand(result, latin, false);
         result.Write(Encoding.ASCII.GetBytes($" {showOp} /{currentFontName} {fs} Tf"));
+        return (fallbackFont, latin);
     }
 }

@@ -37,7 +37,7 @@ public sealed partial class TextReplacer
                 var pageFonts = GetOrCreatePageFontDict(rf.page.Dict, rf.reader);
                 var (resName, hexIds) = Type0FontEmbedder.Embed(
                     pageFonts, rf.switchedFace.TtfData, rf.switchedFamily, sw2,
-                    stripSpacesInBaseFont: true);
+                    stripSpacesInBaseFont: true, missingCharactersReadBack: false);
                 rf.result.Write(Encoding.ASCII.GetBytes(
                     $"/{resName} {N(o.FontSize)} Tf <{Compat.ToHexString(hexIds)}> Tj /{o.FontName} {N(o.FontSize)} Tf"));
             }

@@ -5,6 +5,9 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>The collapsed grid's rule width: one CSS pixel.</summary>
+    private const double GridRulePt = 0.75;
+
     /// <summary>Metric rows: the collapsed grid's shared row and column rules drawn for this row.</summary>
     private static void DrawCollapsedGridRules(MetricRowsState mr)
     {
@@ -13,7 +16,10 @@ internal static partial class HtmlToPdfConverter
         if (mr.mps.collapsedGrid)
         {
             var gInv = System.Globalization.CultureInfo.InvariantCulture;
-            var gW = mr.availW - mr.symInsetPt;
+            // (the grid is as wide as its columns and its two outer rules - no wider than the line it stands on)
+            var colsW = 2 * GridRulePt + mr.s;
+            for (var gc = 0; gc < mr.nCols; gc++) colsW += mr.colW[gc] + 2 * mr.p + mr.s;
+            var gW = Math.Min(mr.availW - mr.symInsetPt, colsW);
             var gsb = new StringBuilder(Compat.Format(gInv,
                 $"q {mr.mps.collapsedCol.R / 255.0:0.###} {mr.mps.collapsedCol.G / 255.0:0.###} {mr.mps.collapsedCol.B / 255.0:0.###} RG 0.75 w "));
             gsb.Append(Compat.Format(gInv,
@@ -27,6 +33,8 @@ internal static partial class HtmlToPdfConverter
             {
                 gx += (gc == 0 ? mr.s : 0) + mr.colW[gc] + 2 * mr.p + mr.s;
                 var gxe = gc == mr.nCols - 1 ? mr.tableX + gW - 0.38 : gx + 0.38;
+                // (a cell spanning across the boundary is one box: the slot after it is its colspan filler)
+                if (gc < mr.nCols - 1 && gc + 1 < mr.r.Count && mr.r[gc + 1] is { Phantom: true, RowSpanCovered: false }) continue;
                 gsb.Append(Compat.Format(gInv,
                     $"{gxe:F2} {mr.cursor.y:F2} m {gxe:F2} {mr.cursor.y - mr.s - mr.rowBoxH:F2} l S "));
             }
@@ -54,6 +62,7 @@ internal static partial class HtmlToPdfConverter
     /// <summary>Metric rows: the row moves whole to a fresh page when its box would cross the bottom margin.</summary>
     private static void BreakMetricRowPage(MetricRowsState mr)
     {
+        const int BandOrphanLines = 2, BandWidowLines = 2;   // the lines a broken block keeps before and after its break
         // Pagination: the row moves whole to the next page when its box bottom
         // would cross the bottom margin; the continuation page resumes at the raw
         // content top (no body top margin).
@@ -69,9 +78,15 @@ internal static partial class HtmlToPdfConverter
         {
             var hasGrid = false;
             var ownLinesH = 0.0;
+            // (a banded cell breaks its own lines only where the break leaves two lines on either side of
+            //  it, as a paragraph's does: a row too short for that, or one the page cannot take two lines
+            //  of, moves whole, every cell with it - probed on 60 one-line rows with a div in a cell, and
+            //  on two-line rows of divs and headings: the row at the page foot opens the next page complete)
+            var breaksInside = mr.rowBoxH - 2 * mr.p >= (BandOrphanLines + BandWidowLines) * mr.lineH
+                && mr.cursor.y - mr.s - 2 * mr.p - mr.marginBottom >= BandOrphanLines * mr.lineH;
             foreach (var fc in mr.r)
             {
-                if (fc.Flow is { Count: > 0 } || BandCellPaginates(mr, fc)) return;
+                if (fc.Flow is { Count: > 0 } || (breaksInside && BandCellPaginates(mr, fc))) return;
                 if (fc.SubTables is { Count: > 0 }) hasGrid = true;
                 ownLinesH = Math.Max(ownLinesH, fc.Lines.Length * mr.lineH + fc.PadTopPt + fc.PadBottomPt);
             }
@@ -156,6 +171,7 @@ internal static partial class HtmlToPdfConverter
             double cellClassH;
             if (mr.stdSerif && mr.mps.collapsedGrid && mc.HeightStylePt > 0 && (mc.PadTopPt > 0 || mc.PadBottomPt > 0))
                 cellClassH = Math.Max(mc.HeightPt, mc.HeightStylePt + mc.PadTopPt + mc.PadBottomPt + (mr.mps.collapsedGrid ? 0.75 : 0));
+            else if (mc.HeightIsContentBox) cellClassH = mc.HeightPt + 2 * mr.p + (mr.mps.collapsedGrid ? 0.75 : 0);
             else cellClassH = mc.HeightPt;
             if (mc.RowSpan <= 1 || !mr.stdSerif) mr.rowCellClassH = Math.Max(mr.rowCellClassH, cellClassH);
             // A cell holds its ink in SEGMENTS and images as well as in text, and a
@@ -184,6 +200,12 @@ internal static partial class HtmlToPdfConverter
             else if (mr.rowClassH > mr.rowBoxH) mr.rowBoxH = mr.rowClassH;
         }
         else if (ri < mr.mps.rowHeights.Count && mr.mps.rowHeights[ri] > mr.rowBoxH) mr.rowBoxH = mr.mps.rowHeights[ri];
+        // (a UA cell that asks for the middle of its own height= box: that height is its content box, its paddings stand
+        //  outside it - Chrome: a mail's hero cell `height=263` padded 20px on top is 283px, its 60px header cells 70px)
+        if (mr.stdSerif)
+            foreach (var mc in mr.r)
+                if (CellCentresInItsHeight(mc))
+                    mr.rowBoxH = Math.Max(mr.rowBoxH, mc.HeightAttrPt + mc.PadTopPt + mc.PadBottomPt + 2 * mr.p);
         // A report grid's WIDTH-SETTER row (every cell empty, inline
         // WIDTH+MIN-WIDTH pairs, no height anywhere) sizes the columns
         // and occupies NO band of its own.
@@ -220,6 +242,11 @@ internal static partial class HtmlToPdfConverter
         mr.bandCenterPad = mr.mps.tableStyleHPt > 0 && mr.rowBoxH > mr.rowNaturalBoxH
             ? (mr.rowBoxH - mr.rowNaturalBoxH) / 2 : 0.0;
     }
+
+    /// <summary>A one-row cell that states its own height and asks for the middle: it centres its content in that height,
+    /// its paddings round it.</summary>
+    private static bool CellCentresInItsHeight(MetricCell mc)
+        => mc.HeightAttrPt > 0 && mc.VAlignMiddle && mc.RowSpan <= 1;
 
     /// <summary>Metric rows: the row's content height measured from its cells' own line boxes.</summary>
     private static void MeasureMetricRowContent(MetricRowsState mr, int ri)

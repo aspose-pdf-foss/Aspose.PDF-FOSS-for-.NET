@@ -192,6 +192,9 @@ internal static partial class HtmlToPdfConverter
         if (mt.mps.nestDepth > 0) return;         // nested rows merge into the outer row
         CloseRow(mt.mps, mt.rows, mt.text, mt.reportCells, mt.stdSerif);
         mt.mps.row = new List<MetricCell>();
+        mt.mps.rowOrdinal++;
+        ApplyMetricRowSheetRule(mt);
+        ApplyMetricRowPositionRules(mt);
         if (tok.Attributes is { } trba && trba.TryGetValue("bgcolor", out var trbg)
             && AttrColor(trbg) is { } trbgc)
             mt.mps.rowBg = trbgc;
@@ -258,6 +261,9 @@ internal static partial class HtmlToPdfConverter
                 }
                 if (mt.css.TryGetValue("." + tc + " td", out var tdBag))
                     (mt.mps.rowTdBags ??= new List<Dictionary<string, string>>()).Add(tdBag);
+                // (…spelt with the row's tag too: `tr.detail td { font-size: 9pt }`)
+                if (mt.stdSerif && mt.css.TryGetValue("tr." + tc + " td", out var trTdBag))
+                    (mt.mps.rowTdBags ??= new List<Dictionary<string, string>>()).Add(trTdBag);
             }
         ApplyMetricRowStyleAttribute(mt, tok);
     }
@@ -499,7 +505,9 @@ internal static partial class HtmlToPdfConverter
             // holds, `padding-left: 100px` insets them, `text-align: right; margin-right: 55px` seats
             // them 41.25 in from the cell's right edge, `margin-top: -43px` pulls the block up).
             if (mt.stdSerif && !boxStated) ReadUaCellBlockStyle(seg, tok, mt.mps.cell.FontSize ?? mt.mps.fontSize);
-            if (mt.stdSerif) mt.mps.divStyleStack.Add(seg);
+            // (the stack keeps the block's STATED style, apart from the band its ink fills: a bold inline
+            //  that is the band's whole ink bolds the band, not the blocks nested after it)
+            if (mt.stdSerif) mt.mps.divStyleStack.Add(seg.CloneShallow());
             mt.mps.divBoxStack.Add(boxStated);
             // An absolutely positioned div (left:N%) is OUT of the
             // band flow — its image draws at the offset instead.

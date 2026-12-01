@@ -35,7 +35,10 @@ internal static partial class HtmlToPdfConverter
             && tblRule.TryGetValue("border", out var tblBv)
             && tblBv.Contains("solid", StringComparison.OrdinalIgnoreCase)
             && !(tblRule.TryGetValue("border-collapse", out var tblBc)
-                 && tblBc.Contains("collapse", StringComparison.OrdinalIgnoreCase)))
+                 && tblBc.Contains("collapse", StringComparison.OrdinalIgnoreCase))
+            // (a table rule's border is the BOX's: where no cell rule borders the cells it frames the grid
+            // alone - measured: `table { border: 7px solid gray }` strokes four sides, not every cell)
+            && !SheetFramesTableBox(mt, SafeRegex.Match(mt.tableHtml, @"<table\b[^>]*>", RegexOptions.IgnoreCase).Value))
         {
             mt.mps.bordered = true;
             if (ParseCssColor(tblBv) is { } tblBcol) mt.mps.borderColor = tblBcol;
@@ -57,6 +60,12 @@ internal static partial class HtmlToPdfConverter
         }
     }
 
+    /// <summary>A grid of text cells alone: no cell spans rows or columns, holds a block (a paragraph, a div, a list,
+    /// a heading) or a grid of its own.</summary>
+    private static bool IsPlainGrid(string tableHtml)
+        => !SafeRegex.IsMatch(tableHtml, @"\b(?:row|col)span\s*=|<(?:p|div|ul|ol|h[1-6])\b", RegexOptions.IgnoreCase)
+            && SafeRegex.Matches(tableHtml, @"<table\b", RegexOptions.IgnoreCase).Count == 1;
+
     /// <summary>The row's box width comes off the collapsed grid, or off the wrapper stack's own table rule.</summary>
     private static void ResolveMetricRowBoxWidth(MetricTableState mt)
     {
@@ -66,10 +75,11 @@ internal static partial class HtmlToPdfConverter
                     && egBc.Contains("collapse", StringComparison.OrdinalIgnoreCase))
                 || (mt.css.TryGetValue("table", out var egTbl) && egTbl.TryGetValue("border-collapse", out var egTbc)
                     && egTbc.Contains("collapse", StringComparison.OrdinalIgnoreCase)
-                    // (the CLASS-scoped shape only - `table.list { border-collapse }` folded by ScopedTableCss; a
-                    // bare `table { border-collapse }` over a `table tr td { border }` chain keeps its
-                    // calibrated separate grid: the div-list document draws at the 1.5 spacing)
-                    && SafeRegex.IsMatch(SafeRegex.Match(mt.tableHtml, @"<table\b[^>]*>", RegexOptions.IgnoreCase).Value, @"\bclass\s*=", RegexOptions.IgnoreCase)))
+                    // (a class-scoped table rule - `table.list { border-collapse }` folded by ScopedTableCss - or a plain
+                    // grid's: one whose cells span rows or columns, hold blocks or a grid of their own keeps its
+                    // calibrated separate grid)
+                    && (SafeRegex.IsMatch(SafeRegex.Match(mt.tableHtml, @"<table\b[^>]*>", RegexOptions.IgnoreCase).Value, @"\bclass\s*=", RegexOptions.IgnoreCase)
+                        || IsPlainGrid(mt.tableHtml))))
             && egTd.TryGetValue("border", out var egB)
             && egB.Contains("solid", StringComparison.OrdinalIgnoreCase))
         {

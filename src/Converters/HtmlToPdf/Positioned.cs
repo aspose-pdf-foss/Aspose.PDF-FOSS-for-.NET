@@ -335,7 +335,7 @@ internal static partial class HtmlToPdfConverter
 
     private static (byte[]? ttf, Text.GlyphOutlineParser? parser, double upm) PosFace(string name)
     {
-        if (_posFaceCache.TryGetValue(name, out var e)) return e;
+        if (Text.FontRepository.FaceCache(_posFaceCache, name).TryGetValue(name, out var e)) return e;
         byte[]? ttf = null; Text.GlyphOutlineParser? parser = null; double upm = 1000;
         try
         {
@@ -355,7 +355,7 @@ internal static partial class HtmlToPdfConverter
         }
         catch { ttf = null; parser = null; }
         e = (ttf, parser, upm);
-        _posFaceCache[name] = e;
+        Text.FontRepository.FaceCache(_posFaceCache, name)[name] = e;
         return e;
     }
 

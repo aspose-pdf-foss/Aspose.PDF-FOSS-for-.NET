@@ -196,58 +196,80 @@ public sealed partial class Form
         Dictionary<string, string>? existingDs = null;
         foreach (var field in _fields)
         {
-            // Only terminal value-bearing fields map to a datasets leaf. Subform /
-            // container nodes (the base Field hierarchy entries) carry no value, and
-            // writing an empty value to a container path would wipe its whole subtree.
-            // CheckboxField.Value is a `new` shadow → dispatch explicitly; the others
-            // override Value and resolve through the base reference.
-            string? val;
-            switch (field)
-            {
-                case CheckboxField cb:
-                    // An arbitrary non-state value assigned to an XFA checkbox
-                    // (e.g. Field.Value = "1234") is stored VERBATIM in the datasets,
-                    // even though the AcroForm appearance normalised it to "Off".
-                    if (cb.RawNonStateValue is string rawCb)
-                    {
-                        val = rawCb;
-                        break;
-                    }
-                    // Preserve the datasets' own on/off token (XFA forms conventionally
-                    // bind "1"/"0") when the checkbox state already agrees with it — only
-                    // overwrite on a genuine state change. Otherwise the AcroForm off
-                    // export-name ("Off") would clobber an imported "0".
-                    var cbName = field.FullName;
-                    existingDs ??= BuildDatasetsValueMap();
-                    if (cbName is not null && existingDs.TryGetValue(cbName, out var curVal))
-                    {
-                        bool curOn = !(string.IsNullOrEmpty(curVal) || curVal == "0"
-                            || curVal.Equals("Off", StringComparison.OrdinalIgnoreCase));
-                        if (curOn == cb.Checked) continue; // datasets token already matches → keep it
-                    }
-                    val = cb.Value;
-                    break;
-                case ChoiceField ch:
-                    // Resolve the canonical group field (a radio kid instance carries
-                    // no /Opt list) and use the selected option's export value — the
-                    // field's own /V can lag the selection for radio groups.
-                    var group = FindFieldOrNull(ch.FullName ?? "") as ChoiceField ?? ch;
-                    var sel = group.Selected;
-                    val = sel >= 1 && sel <= group.Options.Count ? group.Options[sel].Value : group.Value;
-                    break;
-                case TextBoxField:
-                    val = field.Value;
-                    break;
-                default:
-                    val = null;
-                    break;
-            }
+            var val = XfaValueOf(field, ref existingDs);
             if (val is null) continue;
             var name = field.FullName;
             if (string.IsNullOrEmpty(name) || !seen.Add(name)) continue;
             pairs.Add(new KeyValuePair<string, string>(name, val));
         }
         if (pairs.Count > 0) SetXfaFieldValues(pairs);
+    }
+
+    /// <summary>For a static XFA form, push the named field's AcroForm value into the datasets before
+    /// the XFA side is read: a value set on the field shows through the XFA indexer at once, as a
+    /// viewer shows it, not only after a save. Nothing is written when the two already agree.</summary>
+    internal void SyncAcroFieldToXfa(string name)
+    {
+        if (Type != FormType.Static || string.IsNullOrEmpty(name)) return;
+        var field = _fields.FirstOrDefault(f => string.Equals(f.FullName, name, StringComparison.Ordinal));
+        Dictionary<string, string>? existingDs = null;
+        if (field is null || XfaValueOf(field, ref existingDs) is not { } val) return;
+        if (string.Equals(GetXfaFieldValueOrWidget(name), val, StringComparison.Ordinal)) return;
+        SetXfaFieldValues(new[] { new KeyValuePair<string, string>(name, val) });
+    }
+
+    /// <summary>The value a field gives its datasets leaf, or null when it gives none: only terminal
+    /// value-bearing fields map to a leaf, and a checkbox whose state the datasets token already
+    /// shows keeps that token.</summary>
+    private string? XfaValueOf(Field field, ref Dictionary<string, string>? existingDs)
+    {
+        // Only terminal value-bearing fields map to a datasets leaf. Subform /
+        // container nodes (the base Field hierarchy entries) carry no value, and
+        // writing an empty value to a container path would wipe its whole subtree.
+        // CheckboxField.Value is a `new` shadow → dispatch explicitly; the others
+        // override Value and resolve through the base reference.
+        string? val;
+        switch (field)
+        {
+            case CheckboxField cb:
+                // An arbitrary non-state value assigned to an XFA checkbox
+                // (e.g. Field.Value = "1234") is stored VERBATIM in the datasets,
+                // even though the AcroForm appearance normalised it to "Off".
+                if (cb.RawNonStateValue is string rawCb)
+                {
+                    val = rawCb;
+                    break;
+                }
+                // Preserve the datasets' own on/off token (XFA forms conventionally
+                // bind "1"/"0") when the checkbox state already agrees with it — only
+                // overwrite on a genuine state change. Otherwise the AcroForm off
+                // export-name ("Off") would clobber an imported "0".
+                var cbName = field.FullName;
+                existingDs ??= BuildDatasetsValueMap();
+                if (cbName is not null && existingDs.TryGetValue(cbName, out var curVal))
+                {
+                    bool curOn = !(string.IsNullOrEmpty(curVal) || curVal == "0"
+                        || curVal.Equals("Off", StringComparison.OrdinalIgnoreCase));
+                    if (curOn == cb.Checked) return null; // datasets token already matches → keep it
+                }
+                val = cb.Value;
+                break;
+            case ChoiceField ch:
+                // Resolve the canonical group field (a radio kid instance carries
+                // no /Opt list) and use the selected option's export value — the
+                // field's own /V can lag the selection for radio groups.
+                var group = FindFieldOrNull(ch.FullName ?? "") as ChoiceField ?? ch;
+                var sel = group.Selected;
+                val = sel >= 1 && sel <= group.Options.Count ? group.Options[sel].Value : group.Value;
+                break;
+            case TextBoxField:
+                val = field.Value;
+                break;
+            default:
+                val = null;
+                break;
+        }
+        return val;
     }
 
     /// <summary>For a static XFA form, push a value written to the XFA datasets

@@ -170,6 +170,9 @@ public sealed class SubPath : GraphicElement
     private readonly Rectangle _rectangle;
     private readonly SubPathStyle _style;
 
+    /// <summary>The colours and stroke the sub-path was painted with.</summary>
+    internal SubPathStyle Style => _style;
+
     internal SubPath(Aspose.Pdf.Matrix ctm,
         System.Collections.Generic.List<Aspose.Pdf.Operator> construction,
         Aspose.Pdf.Operator paint, Rectangle rectangle, SubPathStyle? style = null)

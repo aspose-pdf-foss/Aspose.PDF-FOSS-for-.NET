@@ -61,8 +61,12 @@ public sealed partial class TextAbsorber
         }
         if (GridDebug)
             Console.Error.WriteLine($"[tm] newY={mo.newTmY:F1} refY={mo.refY:F1} same={mo.tmSameRow} rot={mo.xs.tmRotated} lastRendY={mo.xs.lastRenderedY:F1} prevTmY={mo.xs.prevTmY:F1}");
-        mo.tmFiltered = !mo.xs.tmRotated
-            && (mo.tmSameRow ? mo.xs.openLineSkip : LineFiltered(mo.xs, mo.newTmY));
+        // A same-row Tm is a column reposition on the row the last text RENDERED on - a
+        // kept row by definition, whatever filtered rows the stream visited in between.
+        // A new row is judged where it starts, and that verdict is what the Td/T* moves
+        // along it inherit.
+        mo.tmFiltered = !mo.xs.tmRotated && !mo.tmSameRow && LineFiltered(mo.xs, mo.newTmY);
+        if (!mo.xs.tmRotated) mo.xs.openLineSkip = mo.tmFiltered;
         if ((mo.xs.tmD > 0 || mo.xs.tmRotated) && !double.IsNaN(mo.refY) && !mo.tmSameRow &&
             !mo.tmFiltered && _text.Length > 0 && _text[^1] != '\n')
         {
@@ -81,7 +85,6 @@ public sealed partial class TextAbsorber
             _currentLineY = mo.newTmY;
             _currentLineCmTy = mo.xs.tmRotated ? 0 : LineCmAdjust(mo.xs.depth, mo.xs.localCmD, mo.xs.localCmTy, _currentLineY);
             mo.xs.prevTmY = mo.newTmY;
-            mo.xs.openLineSkip = false;
         }
     }
 }

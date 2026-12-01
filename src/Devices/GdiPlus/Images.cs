@@ -62,7 +62,7 @@ public sealed partial class GdiPlusPageRenderer
                 if (small is not null)
                 {
                     var sm2 = state.SoftMask is { } smk ? GetSoftMaskAlpha(smk) : null;
-                    BlitImage(small, state.Ctm, overprint: false, state.FillAlpha, sm2);
+                    BlitImage(small, state.Ctm, overprint: false, state.FillAlpha, sm2, Rasterizer.BlendModes.Parse(state.BlendMode));
                     return;
                 }
             }
@@ -78,7 +78,8 @@ public sealed partial class GdiPlusPageRenderer
         var bmp = decoded ?? TilingCellImage(xobj, state, jpegScale);
         if (bmp is null) return;
         var softMask = state.SoftMask is { } sm ? GetSoftMaskAlpha(sm) : null;
-        BlitImage(bmp, state.Ctm, state.OverprintFill && IsSubtractiveImage(xobj.Dict), state.FillAlpha, softMask);
+        BlitImage(bmp, state.Ctm, state.OverprintFill && IsSubtractiveImage(xobj.Dict), state.FillAlpha, softMask,
+            Rasterizer.BlendModes.Parse(state.BlendMode));
     }
 
     private Bitmap? DecodeImage(PdfStream xobj, GraphicsState state, int jpegScale)
@@ -220,7 +221,8 @@ public sealed partial class GdiPlusPageRenderer
         using var bmp = ImageDecoder.TryDecodeInline(dict, data, state, _reader, _pdfxOverprintSim);
         if (bmp is null) return;
         var softMask = state.SoftMask is { } sm ? GetSoftMaskAlpha(sm) : null;
-        BlitImage(bmp, state.Ctm, state.OverprintFill && IsSubtractiveImage(dict), state.FillAlpha, softMask);
+        BlitImage(bmp, state.Ctm, state.OverprintFill && IsSubtractiveImage(dict), state.FillAlpha, softMask,
+            Rasterizer.BlendModes.Parse(state.BlendMode));
     }
 
     /// <summary>
@@ -241,7 +243,8 @@ public sealed partial class GdiPlusPageRenderer
     /// maps the bitmap's top row to unit-square y=1, so GDI+ resamples and orients
     /// the image — handling any CTM rotation/flip/skew natively.
     /// </summary>
-    private void BlitImage(Bitmap bmp, double[] ctm, bool overprint = false, double alpha = 1.0, byte[]? softMask = null)
+    private void BlitImage(Bitmap bmp, double[] ctm, bool overprint = false, double alpha = 1.0, byte[]? softMask = null,
+        Rasterizer.BlendMode blend = Rasterizer.BlendMode.Normal)
     {
         // Heavy-downscale prefilter: a very large source mapped onto a much smaller
         // device area (a 300+ MP 1-bit halftone scan on an A4 page) must be AREA-
@@ -267,14 +270,15 @@ public sealed partial class GdiPlusPageRenderer
         if (shrunk is not null) bmp = shrunk;
         try
         {
-            BlitImageCore(bmp, ctm, overprint, alpha, softMask);
+            BlitImageCore(bmp, ctm, overprint, alpha, softMask, blend);
         }
         finally { shrunk?.Dispose(); }
     }
 
-    private void BlitImageCore(Bitmap bmp, double[] ctm, bool overprint, double alpha, byte[]? softMask)
+    private void BlitImageCore(Bitmap bmp, double[] ctm, bool overprint, double alpha, byte[]? softMask,
+        Rasterizer.BlendMode blend)
     {
-        BlitImageWithMasks(bmp, ctm, softMask, overprint, alpha);
+        BlitImageWithMasks(bmp, ctm, softMask, overprint, alpha, blend);
     }
 
     /// <summary>A /ca at or above this draws an image as opaque.</summary>

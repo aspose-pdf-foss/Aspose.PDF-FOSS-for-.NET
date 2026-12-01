@@ -69,6 +69,13 @@ internal static class ArabicTextShaper
         ['و'] = new LetterShape(Join.Right, 0xFEED, 0xFEEE, 0, 0),                 // WAW
         ['ى'] = new LetterShape(Join.Right, 0xFEEF, 0xFEF0, 0, 0),                 // ALEF MAKSURA
         ['ي'] = new LetterShape(Join.Dual, 0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4),        // YEH
+        // The letters Persian and Urdu add; their shapes stand in Arabic Presentation Forms-A.
+        ['\u067E'] = new LetterShape(Join.Dual, 0xFB56, 0xFB57, 0xFB58, 0xFB59),        // PEH
+        ['\u0686'] = new LetterShape(Join.Dual, 0xFB7A, 0xFB7B, 0xFB7C, 0xFB7D),        // TCHEH
+        ['\u0698'] = new LetterShape(Join.Right, 0xFB8A, 0xFB8B, 0, 0),                 // JEH
+        ['\u06A9'] = new LetterShape(Join.Dual, 0xFB8E, 0xFB8F, 0xFB90, 0xFB91),        // KEHEH
+        ['\u06AF'] = new LetterShape(Join.Dual, 0xFB92, 0xFB93, 0xFB94, 0xFB95),        // GAF
+        ['\u06CC'] = new LetterShape(Join.Dual, 0xFBFC, 0xFBFD, 0xFBFE, 0xFBFF),        // FARSI YEH
     };
 
     // LAM + ALEF-variant → [isolated ligature, final ligature].

@@ -64,7 +64,7 @@ public sealed partial class SoftwarePageRenderer
         else if (di.bpc == 1 && di.smask is not null)
             BlitGray(di.ctx, UnpackGraySamples(di.decoded, di.imgW, di.imgH, di.bpc, GrayDecodeInverts(di.dict)), di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, di.smask, di.smaskW, di.smaskH, di.state.FillAlpha, di.flipY, di.flipX);
         else if (di.bpc == 1)
-            BlitBilevel(di.ctx, di.decoded, di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, GrayDecodeInverts(di.dict));
+            BlitBilevel(di.ctx, di.decoded, di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, GrayDecodeInverts(di.dict), di.flipY, di.flipX);
         // No fallback — a solid gray rectangle over an unrecognised image is false
         // content. Leaving the area white (page background) is less damaging
         // than painting a false rectangle over the area's real content.

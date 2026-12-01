@@ -17,6 +17,8 @@ internal static partial class HtmlToPdfConverter
         public double X;                                        // pen offset in its line, set at flush
         public bool IsSpace, IsBreak, IsSpacer, VAlignTop;
         public FbBox? Box;
+        public FbInlineFrame? Frame;                            // a spacer at a framed element's start or end (FloatBoxInlineFrame.cs)
+        public bool FrameStart, FrameEnd;
 #pragma warning restore S3218
         public bool IsContent => !IsSpace && !IsBreak && !IsSpacer;
         public static FbItem Break() => new() { IsBreak = true, St = new FbStyle() };
@@ -86,7 +88,8 @@ internal static partial class HtmlToPdfConverter
             var j = i;
             while (j < text.Length && text[j] != ' ') j++;
             var word = text[i..j];
-            run.Add(new FbItem { Text = word, St = st, Adv = FbMeasure(st, word), Above = above, Below = below });
+            if (st.Own is { } own && FbFaceLacksGlyphs(own, word)) FbAddFallbackSegments(fb, run, word, st, own, above, below);
+            else run.Add(new FbItem { Text = word, St = st, Adv = FbMeasure(st, word), Above = above, Below = below });
             i = j;
         }
     }
@@ -97,6 +100,10 @@ internal static partial class HtmlToPdfConverter
         return false;
     }
 
+    /// <summary>Does the run make lines: content, or - under the column claim - a line break, each of which ends a
+    /// line box of the strut's height (`table<br><br>table` stands two lines apart, as browsers set it).</summary>
+    private static bool FbRunMakesLines(FbState fb, List<FbItem> run) => FbRunHasContent(run) || (fb.columns && run.Exists(it => it.IsBreak));
+
     /// <summary>Flush the run as lines at the cursor: each line takes the free segment beside the
     /// floats crossing its top, wraps greedily on the words (never inside a no-break run), stands on
     /// the block's strut with its items' own extents, aligns per the block's text-align, and a line
@@ -106,7 +113,7 @@ internal static partial class HtmlToPdfConverter
         if (run.Count == 0) return;
         var items = new List<FbItem>(run);
         run.Clear();
-        if (!FbRunHasContent(items)) return;
+        if (!FbRunMakesLines(fb, items)) return;
         var strutAbove = FbAbovePt(fb, box.St);
         var strutBelow = FbBelowPt(fb, box.St);
         var pos = 0;
@@ -130,7 +137,7 @@ internal static partial class HtmlToPdfConverter
             }
             // (quirks: a line holding only replaced boxes has no strut - the block is exactly the box)
             var strutless = fb.quirks && !FbLineHasText(items, pos, end);
-            var line = FbBuildLine(items, pos, end, s0, lineW, strutless ? 0 : strutAbove, strutless ? 0 : strutBelow, box.St.Align);
+            var line = FbBuildLine(items, pos, end, s0, lineW, strutless ? 0 : strutAbove, strutless ? 0 : strutBelow, box.St.Align, fb.columns);
             var pageBottom = FbPageBottom(fb, FbPageOf(fb, cursor).page);
             if (cursor < pageBottom - FbEpsilon && cursor + line.Height > pageBottom + FbEpsilon && line.Height <= fb.laterPageStep)
             {
@@ -142,6 +149,8 @@ internal static partial class HtmlToPdfConverter
             box.Lines.Add(line);
             cursor += line.Height;
             pos = end;
+            // (the column claims: the spaces a line ends on hang - a break after them ends this line, not one of its own)
+            while (fb.columns && pos < items.Count && items[pos].IsSpace) pos++;
             while (pos < items.Count && items[pos].IsBreak) { pos++; if (pos >= items.Count || items[pos].IsBreak) cursor += strutAbove + strutBelow; }
         }
     }
@@ -175,8 +184,11 @@ internal static partial class HtmlToPdfConverter
             if (it.IsBreak) break;
             if (it.IsSpace) { x += it.Adv; continue; }
             // (the column claim: a spaced dash never opens a line - the word before it goes down with it)
-            var needed = it.Adv + (dashStaysWithWord ? FbTrailingDashAdvance(items, i) : 0);
-            if (!nowrap && end > pos && x + needed > lineW + FbEpsilon && it.Text != FbSpacedDash) break;
+            var needed = it.Adv + (dashStaysWithWord ? FbTrailingDashAdvance(items, i) : 0) + FbUnspacedTailAdvance(items, i);
+            // (text set against text with no space between - `9.9<span>%</span>` - offers no break: the piece
+            // goes down whole, or overflows whole)
+            var unspaced = i > pos && FbIsText(items[i - 1]) && FbIsText(it);
+            if (!nowrap && end > pos && !unspaced && x + needed > lineW + FbEpsilon && it.Text != FbSpacedDash) break;
             x += it.Adv;
             end = i + 1;
         }
@@ -184,6 +196,18 @@ internal static partial class HtmlToPdfConverter
     }
 
     private const string FbSpacedDash = "-";
+
+    private static bool FbIsText(FbItem it) => it.IsContent && it.Box is null;
+
+    /// <summary>The advance of the text that follows a word with no space between them (the next inline's first
+    /// word), which the word carries to its line.</summary>
+    private static double FbUnspacedTailAdvance(List<FbItem> items, int word)
+    {
+        var adv = 0.0;
+        if (!FbIsText(items[word])) return adv;
+        for (var i = word + 1; i < items.Count && FbIsText(items[i]); i++) adv += items[i].Adv;
+        return adv;
+    }
 
     /// <summary>The advance of a spaced dash that follows a word (the space and the dash), zero without one.</summary>
     private static double FbTrailingDashAdvance(List<FbItem> items, int word)
@@ -194,7 +218,7 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>Build a line from the items: the pens, the strut and the items' extents (a
     /// top-aligned box only deepens the line), the alignment shift.</summary>
-    private static FbLine FbBuildLine(List<FbItem> items, int pos, int end, double x0, double lineW, double strutAbove, double strutBelow, string align)
+    private static FbLine FbBuildLine(List<FbItem> items, int pos, int end, double x0, double lineW, double strutAbove, double strutBelow, string align, bool startWhenOverfull = false)
     {
         var line = new FbLine { X = x0, W = lineW, Above = strutAbove, Below = strutBelow };
         var last = end - 1;
@@ -214,6 +238,8 @@ internal static partial class HtmlToPdfConverter
         if (topHeight > line.Height) line.Below = topHeight - line.Above;
         line.Advance = x;
         var slack = lineW - x;
+        // (the column claim: a line too long for its box starts at its start edge and overflows the end, as CSS aligns it)
+        if (startWhenOverfull && slack < 0) slack = 0;
         var shift = align switch { "center" => slack / 2, "right" => slack, _ => 0 };
         if (shift != 0) foreach (var it in line.Items) it.X += shift;
         return line;

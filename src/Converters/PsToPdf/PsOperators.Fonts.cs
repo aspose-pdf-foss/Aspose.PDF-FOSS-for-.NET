@@ -43,9 +43,10 @@ internal sealed partial class PsInterpreter
             i.PopName() == "ISOLatin1Encoding" ? PsEncodings.IsoLatin1Array() : PsEncodings.StandardArray())));
         Def("composefont", i =>
         {
-            i.Pop();
-            i.Pop();
-            i.Push(PsValue.Dict(new PsDictionary()));
+            var descendants = i.PopArray();
+            var cmap = i.Pop();
+            var name = i.Pop();
+            i.Push(PsCidFonts.Compose(i, name, cmap, descendants));
         });
         RegisterShowOperators();
         RegisterGlyphMetricOperators();
@@ -251,6 +252,12 @@ internal sealed partial class PsInterpreter
         var font = g.State.Font;
         if (!g.TryGetCurrentPoint(out var x, out var y)) throw new PsErrorException("nocurrentpoint");
         if (font is null) throw new PsErrorException("invalidfont");
+        if (PsCidFonts.Applies(font))
+        {
+            g.MoveTo(x + PsCidFonts.Show(i, font, text, x, y), y);
+            return;
+        }
+
         if (PsCompositeFonts.Applies(font))
         {
             g.MoveTo(x + PsCompositeFonts.Show(i, font, text, x, y), y);
@@ -274,12 +281,13 @@ internal sealed partial class PsInterpreter
     {
         var text = i.PopString();
         var proc = i.PopProc();
-        for (var k = 0; k < text.Length; k++)
+        var step = PsCidFonts.CodeLength(i.Graphics.State.Font);
+        for (var k = 0; k + step <= text.Length; k += step)
         {
-            ShowString(i, new PsString(new[] { text[k] }));
-            if (k + 1 >= text.Length) continue;
-            i.Push(text[k]);
-            i.Push(text[k + 1]);
+            ShowString(i, text.Interval(k, step));
+            if (k + 2 * step > text.Length) continue;
+            i.Push(CodeAt(text, k, step));
+            i.Push(CodeAt(text, k + step, step));
             i.ExecuteProcedure(proc);
         }
     }
@@ -290,17 +298,22 @@ internal sealed partial class PsInterpreter
     public static double PaintString(PsInterpreter i, PsFontInstance font, PsString text,
         double x, double y)
     {
+        if (PsType42Fonts.Applies(font)) return PsType42Fonts.Show(i, font, text, x, y);
         var g = i.Graphics;
         var width = i.MeasureString(font, text);
         var resource = g.Marking ? i.ResourceNameFor(font) : null;
-        if (resource != null)
-        {
-            var placement = font.Matrix.Concat(PsMatrix.Translation(x, y)).Concat(g.State.Ctm);
-            g.Writer.ShowText(NormaliseTextMatrix(placement, font.Size), resource,
-                font.Size, text.ToArray(), g.State);
-        }
-
+        if (resource != null) PaintCodes(i, font, resource, text.ToArray(), x, y);
         return width;
+    }
+
+    /// <summary>Write a show of <paramref name="codes"/> in a font resource at a point, placed by the font's matrix
+    /// under the CTM.</summary>
+    public static void PaintCodes(PsInterpreter i, PsFontInstance font, string resource, byte[] codes, double x, double y,
+        bool hexCodes = false)
+    {
+        var g = i.Graphics;
+        var placement = font.Matrix.Concat(PsMatrix.Translation(x, y)).Concat(g.State.Ctm);
+        g.Writer.ShowText(NormaliseTextMatrix(placement, font.Size), resource, font.Size, codes, g.State, hexCodes);
     }
 
     /// <summary>The text is written at a fixed size, so the size must be divided back
@@ -354,12 +367,13 @@ internal sealed partial class PsInterpreter
     private static void ShowAdjusted(PsInterpreter i, PsString text, double ax, double ay,
         int selected, double cx, double cy)
     {
-        for (var k = 0; k < text.Length; k++)
+        var step = PsCidFonts.CodeLength(i.Graphics.State.Font);
+        for (var k = 0; k + step <= text.Length; k += step)
         {
-            ShowString(i, new PsString(new[] { text[k] }));
+            ShowString(i, text.Interval(k, step));
             var dx = ax;
             var dy = ay;
-            if (text[k] == selected)
+            if (CodeAt(text, k, step) == selected)
             {
                 dx += cx;
                 dy += cy;
@@ -381,13 +395,14 @@ internal sealed partial class PsInterpreter
         var perChar = (readX ? 1 : 0) + (readY ? 1 : 0);
         var g = i.Graphics;
         var had = g.TryGetCurrentPoint(out var startX, out var startY);
-        for (var k = 0; k < text.Length; k++)
+        var step = PsCidFonts.CodeLength(g.State.Font);
+        for (int k = 0, n = 0; k + step <= text.Length; k += step, n++)
         {
-            var one = new PsString(new[] { text[k] });
+            var one = text.Interval(k, step);
             if (!g.TryGetCurrentPoint(out var x, out var y)) throw new PsErrorException("nocurrentpoint");
             ShowString(i, one);
-            var dx = ReadDisplacement(displacements, k * perChar, readX);
-            var dy = ReadDisplacement(displacements, k * perChar + (readX ? 1 : 0), readY);
+            var dx = ReadDisplacement(displacements, n * perChar, readX);
+            var dy = ReadDisplacement(displacements, n * perChar + (readX ? 1 : 0), readY);
             g.MoveTo(x + dx, y + dy);
         }
 
@@ -396,6 +411,14 @@ internal sealed partial class PsInterpreter
         // displacement show with no moveto between the two starts over from the same
         // place, which is where the reference conversion puts the notes of a stave.
         if (had) g.MoveTo(startX, startY);
+    }
+
+    /// <summary>The character code at <paramref name="at"/>: one byte, or the two bytes of a CID font's code.</summary>
+    private static int CodeAt(PsString text, int at, int step)
+    {
+        var code = 0;
+        for (var b = 0; b < step; b++) code = (code << 8) | text[at + b];
+        return code;
     }
 
     private static double ReadDisplacement(PsArray array, int index, bool present)
@@ -546,6 +569,8 @@ internal sealed partial class PsInterpreter
     public double MeasureString(PsFontInstance? font, PsString? text)
     {
         if (font is null || text is null) return 0;
+        if (PsCidFonts.Applies(font)) return PsCidFonts.Measure(this, font, text);
+        if (PsType42Fonts.Applies(font)) return PsType42Fonts.Measure(this, font, text);
         var program = PsFontLibrary.IsBase14(font.Face) && !PsEncodings.IsSymbolic(font.Face)
             ? null
             : ProgramFor(font.Face);
@@ -571,17 +596,21 @@ internal sealed partial class PsInterpreter
     public string? ResourceNameFor(PsFontInstance? font)
     {
         if (font?.Name is null) return null;
-        var key = font.Face + "\0" + EncodingKey(font.Encoding);
+        return FontResource(font.Face + "\0" + EncodingKey(font.Encoding), () => BuildResourceDictionary(font));
+    }
+
+    /// <summary>The page-resource name of the font built for <paramref name="key"/>, allocating one on first use;
+    /// null when nothing can be built. A resource belongs to ONE page, so a font first used on an earlier page is
+    /// declared again on this one: the name is remembered, the entry is not.</summary>
+    private string? FontResource(string key, Func<PdfDictionary?> build)
+    {
         if (_fontResourceNames.TryGetValue(key, out var existing))
         {
-            // A resource belongs to ONE page, so a face first used on an earlier page
-            // has to be written again on this one: the name is remembered, the entry
-            // is not.
             if (existing != null && _fontResources.TryGetValue(key, out var written))
                 Graphics.Writer.AddResource("Font", existing, written);
             return existing;
         }
-        var dict = BuildResourceDictionary(font);
+        var dict = build();
         if (dict is null)
         {
             _fontResourceNames[key] = null;
@@ -593,6 +622,69 @@ internal sealed partial class PsInterpreter
         _fontResources[key] = dict;
         Graphics.Writer.AddResource("Font", name, dict);
         return name;
+    }
+
+    private readonly Dictionary<PsDictionary, (int Count, PsFontProgram? Program, byte[]? Data)> _cidPrograms = new();
+    private readonly Dictionary<string, int> _cidResourceCounts = new(StringComparer.Ordinal);
+
+    /// <summary>The TrueType program a downloaded CID font amounts to so far, put together again whenever its glyph
+    /// directory has grown since; null when it cannot be read.</summary>
+    public PsFontProgram? CidFontProgram(PsDictionary cidFont)
+    {
+        var count = PsCidFonts.GlyphCount(cidFont);
+        if (_cidPrograms.TryGetValue(cidFont, out var cached) && cached.Count == count) return cached.Program;
+        var data = PsCidFonts.AssembleTrueType(cidFont);
+        var program = data is null ? null : PsFontProgram.FromBytes(data);
+        _cidPrograms[cidFont] = (count, program, data);
+        return program;
+    }
+
+    /// <summary>The page-resource name of the font a downloaded CID font is written as. One font per CID font: its
+    /// program and widths are refreshed each time more glyphs have arrived, and the document, written once the
+    /// program has run, carries them all.</summary>
+    public string? CidFontResource(PsDictionary cidFont)
+    {
+        if (CidFontProgram(cidFont) is not { } program || !_cidPrograms.TryGetValue(cidFont, out var cached)
+            || cached.Data is null)
+            return null;
+        var name = cidFont.TryGet("CIDFontName", out var n) ? n.Text : null;
+        var key = "CID\0" + name;
+        var resource = FontResource(key, () => PsCidFontType2.Build(name, cached.Data, program, PsCidFonts.GlyphIds(cidFont)));
+        if (resource is null) return null;
+        if (_cidResourceCounts.TryGetValue(key, out var written) && written != cached.Count
+            && _fontResources.TryGetValue(key, out var dict))
+            PsCidFontType2.Refresh(dict, cached.Data, program, PsCidFonts.GlyphIds(cidFont));
+        _cidResourceCounts[key] = cached.Count;
+        return resource;
+    }
+
+    private readonly Dictionary<object, PsType42Store> _type42Stores = new();
+
+    /// <summary>The glyph store a type 42 font and its copies share, made on first use; null for a font with none.</summary>
+    private PsType42Store? Type42StoreOf(PsDictionary font)
+    {
+        if (PsType42Fonts.GlyphStore(font) is not { } key) return null;
+        if (!_type42Stores.TryGetValue(key, out var store))
+            _type42Stores[key] = store = new PsType42Store(_type42Stores.Count);
+        return store;
+    }
+
+    /// <summary>The TrueType program a type 42 font amounts to so far; null when it cannot be read.</summary>
+    public PsFontProgram? Type42Program(PsDictionary font) => Type42StoreOf(font)?.ProgramFor(font);
+
+    /// <summary>The page-resource name of the font a type 42 font is written as: one font per glyph store, its
+    /// program, widths and text refreshed each time the store has gained glyphs or text.</summary>
+    public string? Type42FontResource(PsDictionary font)
+    {
+        if (Type42StoreOf(font) is not { } store || store.ProgramFor(font) is not { } program || store.Data is not { } data)
+            return null;
+        store.Learn(font);
+        var key = "T42 " + store.Id;
+        var resource = FontResource(key, () => PsCidFontType2.Build(PsType42Fonts.FaceName(font), data, program,
+            PsType42Fonts.GlyphIds(font), store.Text));
+        if (resource is not null && store.TakeChange() && _fontResources.TryGetValue(key, out var dict))
+            PsCidFontType2.Refresh(dict, data, program, PsType42Fonts.GlyphIds(font), store.Text);
+        return resource;
     }
 
     private int _fontResourceCount;

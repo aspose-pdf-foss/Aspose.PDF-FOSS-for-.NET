@@ -44,7 +44,7 @@ public sealed partial class RichTextBoxField : TextBoxField
     internal override void GenerateAppearance()
     {
         if (string.IsNullOrEmpty(Value) && Reader.ResolveDict(Dict.Get("AP")) is null
-            && RichTextValue is { Length: > 0 } rich && ParseRichLines(rich) is { Count: > 0 } lines)
+            && RichTextValue is { Length: > 0 } rich && ParseRichLines(rich, FieldRichStyle()) is { Count: > 0 } lines)
         {
             RegenerateMarkupAppearance(lines);
             return;

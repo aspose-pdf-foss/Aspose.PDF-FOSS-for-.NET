@@ -16,9 +16,14 @@ public sealed partial class Document
 {
     /// <summary>Image paragraph: one frame's drawn width and height settled from Fix box, SVG viewport or natural size.</summary>
     private static (double imgW, double imgH) MeasureImageFrame(ImageParagraphState ip, byte[] frameData)
+        => MeasureImageBox(ip, TryGetImageNaturalSizePt(frameData, ip.img.IsApplyResolution) ?? (0, 0));
+
+    /// <summary>A frame's drawn width and height from its natural size in points (zero when
+    /// unknown): the Fix box, the SVG viewport, a fit, else that size scaled and fitted to the band.</summary>
+    private static (double imgW, double imgH) MeasureImageBox(ImageParagraphState ip, (double w, double h) natural)
     {
         double imgW, imgH;
-        var (fixNatW, fixNatH) = TryGetImageNaturalSizePt(frameData, ip.img.IsApplyResolution) ?? (0, 0);
+        var (fixNatW, fixNatH) = natural;
         var haveNat = fixNatW > 0 && fixNatH > 0;
         if (ip.img.FixWidth > 0 || ip.img.FixHeight > 0)
         {
@@ -176,7 +181,8 @@ public sealed partial class Document
     {
         ip.hdr0 = ip.imgData!.Length > 0 ? ip.imgData[0] : (byte)0;
         ip.hdr1 = ip.imgData.Length > 1 ? ip.imgData[1] : (byte)0;
-        ip.isJpeg = ip.hdr0 == 0xFF && ip.hdr1 == 0xD8 && !IsProgressiveJpeg(ip.imgData);
+        // A JPEG goes into the file as it came, progressive or baseline: DCTDecode carries both.
+        ip.isJpeg = ip.hdr0 == 0xFF && ip.hdr1 == 0xD8;
         ip.isPng = ip.imgData.Length >= 4 && ip.hdr0 == 0x89 && ip.hdr1 == 0x50
                     && ip.imgData[2] == 0x4E && ip.imgData[3] == 0x47;
         ip.isJpx = (ip.imgData.Length >= 12 && ip.hdr0 == 0x00 && ip.hdr1 == 0x00
@@ -194,33 +200,23 @@ public sealed partial class Document
     /// <summary>Image paragraph: a bilevel Group 4 TIFF embeds its existing CCITT strips, no re-encode.</summary>
     private bool TryEmitBilevelFrames(ImageParagraphState ip)
     {
-        // IsBlackWhite fast path: a bilevel Group 4 TIFF embeds its existing
-        // CCITT strips directly (no re-encode), giving the compact 1-bit output
-        // the property promises instead of a bulky re-rasterised copy.
-        if (ip.img.IsBlackWhite
+        // A bilevel Group 4 TIFF embeds its existing CCITT strips directly (no
+        // re-encode): the compact 1-bit output, with IsBlackWhite set or not - the
+        // same file either way, where decoding every frame to
+        // PNG and deflating it took seconds per page and doubled the file. A caller-placed
+        // frame keeps the general path, which honours its rectangle.
+        if ((ip.img.IsBlackWhite || ip.img.FixedRectangle is null)
             && IO.CcittTiffExtractor.TryExtract(ip.imgData!) is { Count: > 0 } g4Frames)
         {
-            var availWbw = ip.page.LayoutFrameWidth - ip.marginLeft - ip.marginRight;
-            var availHbw = ip.page.LayoutFrameHeight - ip.marginTop - ip.marginBottom;
+            ip.availW = ip.page.LayoutFrameWidth - ip.marginLeft - ip.marginRight;
+            ip.availH = ip.page.LayoutFrameHeight - ip.marginTop - ip.marginBottom;
             for (int fi = 0; fi < g4Frames.Count; fi++)
             {
                 var g4 = g4Frames[fi];
-                double imgWbw, imgHbw;
-                if (ip.img.FixWidth > 0 || ip.img.FixHeight > 0)
-                {
-                    // A Fix dimension counts on its own and the OTHER axis keeps the
-                    // source's own pixel measure — see LoadFlowImage.
-                    imgWbw = Math.Min(ip.img.FixWidth > 0 ? ip.img.FixWidth : g4.Width, availWbw);
-                    imgHbw = Math.Min(ip.img.FixHeight > 0 ? ip.img.FixHeight : g4.Height, availHbw);
-                }
-                else
-                {
-                    // Pixels map 1:1 to points (optionally scaled by ImageScale),
-                    // clamped per-axis into the content box.
-                    var scaleBw = ip.img.ImageScale > 0 ? ip.img.ImageScale : 1.0;
-                    imgWbw = Math.Min(g4.Width * scaleBw, availWbw);
-                    imgHbw = Math.Min(g4.Height * scaleBw, availHbw);
-                }
+                // Sized as any other frame is: pixels 1:1, or by the file's resolution under
+                // IsApplyResolution (a 400 dpi scan fitted to the band at its aspect, where the
+                // strips used to be stretched over the whole band).
+                var (imgWbw, imgHbw) = MeasureImageBox(ip, G4NaturalSize(g4, ip.img.IsApplyResolution));
                 Page targetPageBw;
                 double yTopBw;
                 if (fi == 0 && ip.flow.CurrentY - imgHbw >= ip.marginBottom)
@@ -233,6 +229,8 @@ public sealed partial class Document
                     ip.flow.Commit();
                     targetPageBw = Pages.Add();
                     targetPageBw.MediaBox = new Rectangle(0, 0, ip.page.LayoutFrameWidth, ip.page.LayoutFrameHeight);
+                    // It shows what the page it continues shows.
+                    if (ip.page.RotateDegrees % 360 == 0 && ip.page.StatedCropBox is { } shown) targetPageBw.CropBox = shown;
                     Table.RegisterFont(targetPageBw);
                     yTopBw = ip.page.LayoutFrameHeight - ip.marginTop;
                 }
@@ -249,6 +247,15 @@ public sealed partial class Document
             return false;
         }
         return true;
+    }
+
+    /// <summary>A G4 page's natural size in points: its pixels, or - honouring the resolution -
+    /// pixels at 72 per inch over the file's dots per inch on each axis it states.</summary>
+    private static (double w, double h) G4NaturalSize(IO.CcittTiffExtractor.G4Frame g4, bool applyResolution)
+    {
+        const double pointsPerInch = 72;
+        double Axis(int px, double dpi) => applyResolution && dpi > 0 ? px * pointsPerInch / dpi : px;
+        return (Axis(g4.Width, g4.DpiX), Axis(g4.Height, g4.DpiY));
     }
 
     /// <summary>Image paragraph: an SVG source rasterised, letterboxed onto the Fix box when one is set.</summary>

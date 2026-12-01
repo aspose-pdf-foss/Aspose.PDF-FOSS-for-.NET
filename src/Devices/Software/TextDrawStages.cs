@@ -108,10 +108,10 @@ public sealed partial class SoftwarePageRenderer
         dt.px = ((dt.x - dt.ctx.MediaBox.LLX) * dt.ctx.Scale);
         dt.py = (dt.ctx.PixelH - (dt.y - dt.ctx.MediaBox.LLY) * dt.ctx.Scale);
 
-        dt.r = (byte)(dt.state.FillR * 255);
-        dt.g = (byte)(dt.state.FillG * 255);
-        dt.b = (byte)(dt.state.FillB * 255);
-        dt.a = (byte)(dt.state.FillAlpha * 255);
+        dt.r = ColorByte.Of(dt.state.FillR);
+        dt.g = ColorByte.Of(dt.state.FillG);
+        dt.b = ColorByte.Of(dt.state.FillB);
+        dt.a = ColorByte.Of(dt.state.FillAlpha);
 
         dt.hScale = GetGlyphParser(dt.ctx, dt.state.FontName).hScale;
         dt.textHScale = Math.Abs(dt.state.HorizontalScaling) / 100.0;

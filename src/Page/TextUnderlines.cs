@@ -50,7 +50,7 @@ public sealed partial class Page
         // drop the append. Only these passes need it: resetting inside the append itself
         // pulls the view out from under a caller that is still building with it.
         ResetContentsCache();
-        var targets = new List<(double X, double Y, double W, double H)>();
+        var targets = new List<(double Llx, double Lly, double Urx, double Ury)>();
         // A source rule normally runs past the matched phrase — under "Test bold text 26"
         // the rule also covers the " 26". Switching THIS fragment's underline off must not
         // take the rest of the line's rule with it, so the part the fragment never covered
@@ -62,10 +62,13 @@ public sealed partial class Page
         var anySurvivor = false;
         foreach (var frag in _underlineRemovalFragments)
         {
-            if (frag.CapturedUnderlineSources is { } list) targets.AddRange(list);
-            if (frag.CapturedBackgroundSources is { } bgList) targets.AddRange(bgList);
-            if (frag.CapturedStrikeOutSources is { } soList) targets.AddRange(soList);
-            if (frag.CompanionRuleSources is { } compList) targets.AddRange(compList);
+            // The boxes were measured in the frame the text was read in - the turned view of a page viewed
+            // turned - and the content may have been redrawn since: carried to the page's space now.
+            if (frag.CapturedSourcePageBoxes is { } boxes)
+            {
+                var fromRead = FromReadFrame(frag.PositionFrame);
+                foreach (var box in boxes) targets.Add(fromRead is null ? box : Carried(box, fromRead));
+            }
             if (_underlineFragments?.Contains(frag) == true
                 || _underlineRedrawn?.Contains(frag) == true) continue;
             if (frag.CapturedUnderlinePageRect is not { } pr) continue;
@@ -85,28 +88,11 @@ public sealed partial class Page
         if (targets.Count == 0) return;
 
         var ops = Contents;
-        // A spliced `re` takes its PAINT operator with it. Removing the rectangle alone left
-        // a bare `f*` behind, which fills whatever path happens to be current - an operator
-        // list that reads as valid but is not what the page draws.
         var paintOfRe = new System.Collections.Generic.Dictionary<Operator, Operator>();
-        // A rectangle that sets a clip paints nothing: a cell clip sharing the geometry of a
-        // captured cell background stays, or every run drawn under it loses its clip.
         var clipRects = new System.Collections.Generic.HashSet<Operator>();
-        var scan = ops.ToList();
-        for (var i = 0; i < scan.Count; i++)
-        {
-            if (scan[i] is not Aspose.Pdf.Operators.Re && scan[i].CommandName != "re") continue;
-            for (var j = i + 1; j < scan.Count && j <= i + 2; j++)
-            {
-                var cmd = scan[j].CommandName;
-                if (cmd is "f" or "F" or "f*" or "b" or "b*" or "B" or "B*" or "n" or "s" or "S")
-                { paintOfRe[scan[i]] = scan[j]; break; }
-                if (cmd is not ("W" or "W*")) break;
-                clipRects.Add(scan[i]);
-            }
-        }
+        var pageGeometry = LocateRemovalCandidates(ops.ToList(), paintOfRe, clipRects);
         var doomedPaint = new System.Collections.Generic.HashSet<Operator>();
-        var removed = ops.RemoveWhere(op => !clipRects.Contains(op) && IsRemovedUnderlineOp(op, doomedPaint, targets, paintOfRe));
+        var removed = ops.RemoveWhere(op => !clipRects.Contains(op) && IsRemovedUnderlineOp(op, doomedPaint, targets, paintOfRe, pageGeometry));
         // Persist the edited operator list back to the page content stream.
         if (removed > 0) ops.FlushToPage();
         if (anySurvivor)

@@ -5,9 +5,10 @@ namespace Aspose.Pdf.Optimization;
 
 internal static partial class PdfAValidator
 {
-    /// <summary>What one structure element claims: the marked-content id it owns, and the
-    /// page it owns it on.</summary>
-    private readonly record struct MarkedContentClaim(int Mcid, int ElementObject, PdfDictionary? Page);
+    /// <summary>What one structure element claims: the marked-content id it owns, the page
+    /// it owns it on, and whether the element or one above it states a language.</summary>
+    private readonly record struct MarkedContentClaim(
+        int Mcid, int ElementObject, PdfDictionary? Page, bool HasLanguage);
 
     /// <summary>One structure element as the tree walk reached it: its role-mapped type, the
     /// type of the element holding it, the page it belongs to, and the object number of the
@@ -162,10 +163,12 @@ internal static partial class PdfAValidator
         var roleMap = reader.ResolveDict(structRoot.Get("RoleMap"));
         var visited = new HashSet<PdfDictionary>();
 
-        void Walk(PdfObject? node, string? parentType, PdfDictionary? inheritedPage, int depth)
+        void Walk(PdfObject? node, string? parentType, PdfDictionary? inheritedPage,
+            bool inheritedLanguage, int depth)
         {
             if (depth > 64 || reader.ResolveDict(node) is not { } element) return;
             if (!visited.Add(element)) return;
+            var language = inheritedLanguage || StatesLanguage(reader, element);
             var objectNumber = (node as PdfIndirectRef)?.ObjectNumber ?? 0;
             var page = reader.ResolveDict(element.Get("Pg")) ?? inheritedPage;
             var type = StandardStructureType(roleMap, element.GetName("S"));
@@ -182,7 +185,7 @@ internal static partial class PdfAValidator
                 {
                     // A bare integer names a marked-content id on the element's own page.
                     case PdfInteger mcid:
-                        tree.Claims.Add(new MarkedContentClaim((int)mcid.Value, objectNumber, page));
+                        tree.Claims.Add(new MarkedContentClaim((int)mcid.Value, objectNumber, page, language));
                         continue;
                     case null:
                         continue;
@@ -193,19 +196,19 @@ internal static partial class PdfAValidator
                     case "MCR":
                         if (reader.Resolve(kidDict.Get("MCID")) is PdfInteger m)
                             tree.Claims.Add(new MarkedContentClaim((int)m.Value, objectNumber,
-                                reader.ResolveDict(kidDict.Get("Pg")) ?? page));
+                                reader.ResolveDict(kidDict.Get("Pg")) ?? page, language));
                         continue;
                     // An object reference points at an annotation, not at page content.
                     case "OBJR":
                         continue;
                     default:
-                        Walk(kid, type ?? parentType, page, depth + 1);
+                        Walk(kid, type ?? parentType, page, language, depth + 1);
                         continue;
                 }
             }
         }
 
-        Walk(structRoot, null, null, 0);
+        Walk(structRoot, null, null, false, 0);
         return tree;
     }
 

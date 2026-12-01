@@ -29,9 +29,27 @@ internal static partial class SvgToPdfConverter
     /// opacity). A gradient whose every stop is nearly transparent is a sheen
     /// overlay — painting it opaque would white out the artwork beneath (the
     /// pie's radial highlight: stop-opacity 0.06/0.2/0).</summary>
-    private static double MaxStopOpacity(XmlElement grad, Ctx ctx, int depth = 0)
+    private static double MaxStopOpacity(XmlElement grad, Ctx ctx)
     {
-        double max = -1;
+        var opacities = StopOpacities(grad, ctx);
+        return opacities.Count == 0 ? 1.0 : opacities.Max();
+    }
+
+    /// <summary>The one opacity every stop of the gradient shares (1 when none declares one), or -1
+    /// when the stops differ: a shared opacity is the fill's own alpha, a ramp of them is not.</summary>
+    private static double UniformStopOpacity(XmlElement grad, Ctx ctx)
+    {
+        var opacities = StopOpacities(grad, ctx);
+        if (opacities.Count == 0) return 1.0;
+        var first = opacities[0];
+        return opacities.TrueForAll(o => Math.Abs(o - first) < 1e-6) ? first : -1;
+    }
+
+    /// <summary>The stops' opacities in document order, 1 for a stop that declares none; the
+    /// referenced gradient's when this one has no stops of its own.</summary>
+    private static List<double> StopOpacities(XmlElement grad, Ctx ctx, int depth = 0)
+    {
+        var opacities = new List<double>();
         foreach (XmlNode child in grad.ChildNodes)
         {
             if (child is not XmlElement el || el.LocalName != "stop") continue;
@@ -42,23 +60,24 @@ internal static partial class SvgToPdfConverter
                 var m = SafeRegex.Match(styleAttr, @"stop-opacity\s*:\s*([^;]+)");
                 if (m.Success) op = m.Groups[1].Value.Trim();
             }
-            max = Math.Max(max, string.IsNullOrEmpty(op) ? 1.0 : ParseOpacity(op));
+            opacities.Add(string.IsNullOrEmpty(op) ? 1.0 : ParseOpacity(op));
         }
-        if (max < 0 && depth <= 4)
+        if (opacities.Count == 0 && depth <= 4)
         {
             var href = Href(grad);
             if (!string.IsNullOrEmpty(href) && href.StartsWith('#')
                 && ctx.Defs.TryGetValue(href[1..], out var parent) && IsGradient(parent))
-                return MaxStopOpacity(parent, ctx, depth + 1);
+                return StopOpacities(parent, ctx, depth + 1);
         }
-        return max < 0 ? 1.0 : max;
+        return opacities;
     }
 
     /// <summary>Build a PDF shading pattern for the gradient and register it under
     /// the surface's /Pattern resources; returns the resource name (or null).</summary>
     private static string? RegisterGradientPattern(XmlElement grad, Ctx ctx, double[] ctm, double[] bbox)
     {
-        var stops = GradStops(grad, ctx);
+        // (stops sharing one opacity keep their true colours: the fill's alpha state carries it)
+        var stops = GradStops(grad, ctx, blendOpacity: UniformStopOpacity(grad, ctx) < 0);
         if (stops.Count == 0) return null;
         if (stops.Count == 1)
             stops.Add(stops[0] with { Offset = 1 });
@@ -370,6 +389,28 @@ internal static partial class SvgToPdfConverter
         gs.Set(stroke ? "CA" : "ca", new PdfReal((double)level / AlphaLevels));
         gsRes.Set(name, gs);
         ctx.AlphaGsByLevel[level] = name;
+        return name;
+    }
+
+    /// <summary>A fill alpha state that is sure to carry /ca: a gradient's shared stop opacity
+    /// composites through it even when a stroke of the same value allocated the shared state
+    /// first (that state carries only /CA and would paint the fill opaque). Null for an opaque fill.</summary>
+    private static string? FillAlphaGsFor(Ctx ctx, double alpha)
+    {
+        var level = (int)Math.Floor(Compat.Clamp(alpha, 0, 1) * AlphaLevels);
+        if (level >= AlphaLevels) return null;
+        var gsRes = GetOrCreate(ctx.Surface.Resources, "ExtGState");
+        if (ctx.AlphaGsByLevel.TryGetValue(level, out var shared)
+            && gsRes.Get(shared) is PdfDictionary sharedGs && sharedGs.ContainsKey("ca"))
+            return shared;
+        if (ctx.FillAlphaGsByLevel.TryGetValue(level, out var existing)) return existing;
+        var name = $"GSa{ctx.GsCounter++}";
+        while (gsRes.ContainsKey(name)) name = $"GSa{ctx.GsCounter++}";
+        var gs = new PdfDictionary();
+        gs.Set("Type", new PdfName("ExtGState"));
+        gs.Set("ca", new PdfReal((double)level / AlphaLevels));
+        gsRes.Set(name, gs);
+        ctx.FillAlphaGsByLevel[level] = name;
         return name;
     }
 

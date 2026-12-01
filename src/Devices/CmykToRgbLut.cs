@@ -58,6 +58,16 @@ internal static partial class CmykToRgbLut
     /// </summary>
     public static (byte r, byte g, byte b) Convert(double c, double m, double y, double k)
     {
+        var (r, g, b) = ConvertExact(c, m, y, k);
+        return ((byte)Compat.Clamp(r + 0.5, 0, 255),
+                (byte)Compat.Clamp(g + 0.5, 0, 255),
+                (byte)Compat.Clamp(b + 0.5, 0, 255));
+    }
+
+    /// <summary>The table's own answer before it is rounded to bytes (each channel 0..255): what
+    /// a search for the inks of a given colour steps along.</summary>
+    internal static (double r, double g, double b) ConvertExact(double c, double m, double y, double k)
+    {
         // Clamp to [0, 1].
         if (c < 0) c = 0; else if (c > 1) c = 1;
         if (m < 0) m = 0; else if (m > 1) m = 1;
@@ -105,8 +115,6 @@ internal static partial class CmykToRgbLut
                         b += lut[p + 2] * w;
                     }
 
-        return ((byte)Compat.Clamp(r + 0.5, 0, 255),
-                (byte)Compat.Clamp(g + 0.5, 0, 255),
-                (byte)Compat.Clamp(b + 0.5, 0, 255));
+        return (r, g, b);
     }
 }

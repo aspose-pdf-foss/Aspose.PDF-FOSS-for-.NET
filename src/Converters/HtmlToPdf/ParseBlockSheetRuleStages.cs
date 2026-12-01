@@ -12,7 +12,9 @@ internal static partial class HtmlToPdfConverter
     /// 100% }` then still yields to the title class's own size, as it does in the browser.</summary>
     private static Dictionary<string, string>? SheetRuleFor(ParseBlocksState pb, Token tok, string tag)
     {
-        var lower = tag.ToLowerInvariant();
+        // (a sectioning element the styled flow spells as a div is read by its own tag: `section { }` styles it, `div { }` does not)
+        var lower = (tok.Attributes is { } tagAttrs && tagAttrs.TryGetValue(UaSectionTagAttr, out var ownTag) && !string.IsNullOrEmpty(ownTag)
+            ? ownTag : tag).ToLowerInvariant();
         var classes = tok.Attributes is { } attrs && attrs.TryGetValue("class", out var cls) && cls is not null
             ? cls.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) : Array.Empty<string>();
         if (!pb.browserUa)
@@ -33,17 +35,13 @@ internal static partial class HtmlToPdfConverter
             // inner (the flat map keys them as "ancestor descendant"): `.inlineDisplay h2
             // { font-size: 1.3125rem }` sizes the title a reset sheet's bare `h2 { font-size:
             // 100% }` had just levelled…
-            for (var i = 0; i < pb.divClassStack.Count; i++)
-            {
-                var ancTag = i < pb.divTagStack.Count ? pb.divTagStack[i] : "div";
-                if (pb.css.TryGetValue(ancTag + " " + lower, out var tagTagRule)) Overlay(tagTagRule);
-                foreach (var ac in pb.divClassStack[i].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var anc in OpenAncestors(pb))
+                foreach (var hook in AncestorHookKeys(anc, pb.css))
                 {
-                    if (pb.css.TryGetValue("." + ac + " " + lower, out var classTagRule)) Overlay(classTagRule);
+                    if (pb.css.TryGetValue(hook + " " + lower, out var descTagRule)) Overlay(descTagRule);
                     foreach (var c in classes)
-                        if (pb.css.TryGetValue("." + ac + " ." + c, out var classClassRule)) Overlay(classClassRule);
+                        if (pb.css.TryGetValue(hook + " ." + c, out var descClassRule)) Overlay(descClassRule);
                 }
-            }
             // …and the longer chains, most specific last.
             if (pb.chainRules is not null && MatchChainDecls(pb.chainRules, OpenElementChain(pb, tok, lower)) is { } chained)
                 Overlay(chained);
@@ -51,6 +49,26 @@ internal static partial class HtmlToPdfConverter
             return merged;
         }
         Dictionary<string, string>? bmRule = null;
+        // (the styled flow reads the cascade: the tag's rule, then every class rule the element matches - a form label's
+        //  `label { font-weight: 700; margin-bottom: 5px }` under its `.col-sm-3 { padding-left: 15px }` and its
+        //  `.control-label { margin-bottom: 5px }` - where the first class rule alone stood for the element)
+        if (pb.cv is { uaNoFontDoc: true } && classes.Length > 0)
+        {
+            Dictionary<string, string>? cascade = null;
+            void Over(Dictionary<string, string> rule)
+            {
+                cascade ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in rule) cascade[kv.Key] = kv.Value;
+            }
+            if (pb.css!.TryGetValue(lower, out var tagFirst)) Over(tagFirst);
+            foreach (var pc in classes)
+            {
+                if (pb.css.TryGetValue("." + pc, out var classRule)) Over(classRule);
+                if (pb.css.TryGetValue(lower + "." + pc, out var tagClassRule)) Over(tagClassRule);
+            }
+            bmRule = cascade;
+        }
+        else
         foreach (var pc in classes)
             if (pb.css!.TryGetValue(lower + "." + pc, out bmRule) || pb.css.TryGetValue("." + pc, out bmRule))
                 break;
@@ -67,6 +85,14 @@ internal static partial class HtmlToPdfConverter
         }
         // (…the comment-wrapped sheet's first rule included)
         bmRule ??= CommentWrappedRule(pb.css, lower);
+        // ...and on the styled flow the two-part descendant rules the open ancestors satisfy stand over it, outer
+        // to inner (`.chart div { margin: 8px; padding: 3px }` dresses every div under the chart)
+        if (pb.cv is { uaNoFontDoc: true } && UaDescendantRule(pb, lower, classes) is { } scoped)
+        {
+            var under = bmRule is null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(bmRule, StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in scoped) under[kv.Key] = kv.Value;
+            bmRule = under;
+        }
         // …and the element's own id rule outranks them (its margins and typography; its box size is
         // the host law's - see Block.HostWidthPt)
         if (OwnIdRule(pb, tok, lower) is { } idRule)
@@ -77,6 +103,27 @@ internal static partial class HtmlToPdfConverter
             bmRule = withId;
         }
         return bmRule;
+    }
+
+    /// <summary>The declarations of the flat map's two-part descendant rules the block satisfies under its open
+    /// ancestors - each ancestor's tag, classes and id against the block's tag, its classes and their tag
+    /// compounds - outer ancestors first; null where none addresses it.</summary>
+    private static Dictionary<string, string>? UaDescendantRule(ParseBlocksState pb, string lowerTag, string[] classes)
+    {
+        Dictionary<string, string>? merged = null;
+        void Overlay(string key)
+        {
+            if (!pb.css!.TryGetValue(key, out var rule)) return;
+            merged ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in rule) merged[kv.Key] = kv.Value;
+        }
+        foreach (var anc in OpenAncestors(pb))
+            foreach (var hook in AncestorHookKeys(anc, pb.css))
+            {
+                Overlay(hook + " " + lowerTag);
+                foreach (var c in classes) { Overlay(hook + " ." + c); Overlay(hook + " " + lowerTag + "." + c); }
+            }
+        return merged;
     }
 
     /// <summary>The sheet rule addressed to the element's own id (`#divTitle`, `div#divTitle`), without its
@@ -117,33 +164,86 @@ internal static partial class HtmlToPdfConverter
     /// too. Every other sheet keeps the flow's calibrated element and class rules.</summary>
     private static bool ShipsOwnFaces(ParseBlocksState pb) => pb.cv?.profile.dataFaces is not null;
 
-    /// <summary>The open blocks above the element as CSS elements, their ids included: the ancestors
-    /// the flat map's two-part descendant rules are matched against.</summary>
-    private static List<CssElem> OpenAncestors(ParseBlocksState pb)
+    /// <summary>The elements open above the parse position as CSS elements, their ids included: the
+    /// ancestors the descendant and chain rules are matched against.</summary>
+    private static List<CssElem> OpenAncestors(ParseBlocksState pb) => OpenChain(pb, withIds: true);
+
+
+    /// <summary>The elements open above the parse position, outermost first: the document's html and
+    /// body elements, then the open blocks with the sectioning elements (main, section, nav, ...) that
+    /// opened among them in their places - every element a descendant or child selector may step
+    /// through (`.page-class .details li`, `body .note`, `main p`, `nav .menu`).</summary>
+    private static List<CssElem> OpenChain(ParseBlocksState pb, bool withIds)
     {
-        var chain = new List<CssElem>(pb.divClassStack.Count);
+        var roots = RootElements(pb);
+        var chain = new List<CssElem>(roots.Count + pb.divClassStack.Count + pb.sectionStack.Count + 1);
+        chain.AddRange(roots);
+        var s = 0;
         for (var i = 0; i < pb.divClassStack.Count; i++)
-            chain.Add(new CssElem
-            {
-                Tag = i < pb.divTagStack.Count ? pb.divTagStack[i] : "div",
-                Id = i < pb.divIdStack.Count && pb.divIdStack[i].Length > 0 ? pb.divIdStack[i] : null,
-                Classes = pb.divClassStack[i].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries),
-            });
+        {
+            for (; s < pb.sectionStack.Count && pb.sectionStack[s].Depth <= i; s++) chain.Add(pb.sectionStack[s].Elem);
+            var elem = OpenBlockElem(pb, i);
+            chain.Add(withIds || elem.Id is null ? elem : new CssElem { Tag = elem.Tag, Classes = elem.Classes });
+        }
+        for (; s < pb.sectionStack.Count; s++) chain.Add(pb.sectionStack[s].Elem);
         return chain;
     }
 
-    /// <summary>The element as a chain of CSS elements: every open block above it (tag and
+    /// <summary>The open block at stack depth <paramref name="i"/> as a CSS element, parsed once while it is open.</summary>
+    private static CssElem OpenBlockElem(ParseBlocksState pb, int i)
+    {
+        var cache = pb.divElemCache;
+        if (cache.Count > pb.divClassStack.Count) cache.RemoveRange(pb.divClassStack.Count, cache.Count - pb.divClassStack.Count);
+        for (var k = cache.Count; k <= i; k++)
+            cache.Add(new CssElem
+            {
+                Tag = k < pb.divTagStack.Count ? pb.divTagStack[k] : "div",
+                Id = k < pb.divIdStack.Count && pb.divIdStack[k].Length > 0 ? pb.divIdStack[k] : null,
+                Classes = pb.divClassStack[k].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries),
+            });
+        return cache[i];
+    }
+
+    /// <summary>The document's own html and body elements as CSS elements (read once per conversion from the
+    /// first of each tag in the markup); none for a fragment parsed without its document.</summary>
+    private static List<CssElem> RootElements(ParseBlocksState pb)
+    {
+        if (pb.rootElems is not null) return pb.rootElems;
+        if (pb.cv is not { } cv) return pb.rootElems = new List<CssElem>();
+        return pb.rootElems = cv.rootElems ??= ReadRootElements(cv.html);
+    }
+
+    private static List<CssElem> ReadRootElements(string? html)
+    {
+        var roots = new List<CssElem>(2);
+        if (html is null) return roots;
+        foreach (var tag in new[] { "html", "body" })
+        {
+            var open = SafeRegex.Match(html, @"<" + tag + @"\b([^>]*)>", RegexOptions.IgnoreCase);
+            if (open.Success) roots.Add(CssElemOf(tag, ParseAttributes(open.Groups[1].Value)));
+        }
+        return roots;
+    }
+
+    /// <summary>An element's tag, id and classes as the chain matcher reads them.</summary>
+    private static CssElem CssElemOf(string lowerTag, Dictionary<string, string>? attrs)
+    {
+        string? id = null;
+        attrs?.TryGetValue("id", out id);
+        return new CssElem
+        {
+            Tag = lowerTag,
+            Id = id is { Length: > 0 } ? id.Trim() : null,
+            Classes = attrs is not null && attrs.TryGetValue("class", out var cls) && cls is not null
+                ? cls.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) : null,
+        };
+    }
+
+    /// <summary>The element as a chain of CSS elements: every element open above it (tag and
     /// classes, as the stacks recorded them) and then itself.</summary>
     private static List<CssElem> OpenElementChain(ParseBlocksState pb, Token tok, string lowerTag)
     {
-        var chain = new List<CssElem>(pb.divClassStack.Count + 1);
-        for (var i = 0; i < pb.divClassStack.Count; i++)
-            chain.Add(new CssElem
-            {
-                Tag = i < pb.divTagStack.Count ? pb.divTagStack[i] : "div",
-                Id = _quirksChainSheet && i < pb.divIdStack.Count && pb.divIdStack[i].Length > 0 ? pb.divIdStack[i] : null,
-                Classes = pb.divClassStack[i].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries),
-            });
+        var chain = OpenChain(pb, withIds: _quirksChainSheet);
         string? id = null;
         tok.Attributes?.TryGetValue("id", out id);
         chain.Add(new CssElem
@@ -187,6 +287,7 @@ internal static partial class HtmlToPdfConverter
     /// takes the bold resource, and text-align centres or justifies.</summary>
     private static void ApplySheetRuleTypography(ParseBlocksState pb, Dictionary<string, string> bmRule)
     {
+        if (pb.browserUa && bmRule.TryGetValue("font", out var shorthand)) ApplySheetFontShorthand(pb, bmRule, shorthand);
         if (bmRule.TryGetValue("font-size", out var bmFsV))
         {
             var bmFs = bmFsV.Trim();
@@ -221,7 +322,7 @@ internal static partial class HtmlToPdfConverter
             {
                 if (ResolvableFamily(bmFamV) is { } sheetFam) pb.style.FontFamily = sheetFam;
             }
-            else if (FirstFontFamily(bmFamV) is { Length: > 0 } bmFam && WinMetricsFor(bmFam) is not null)
+            else if ((UaGenericFace(pb, bmFamV) ?? FirstFontFamily(bmFamV)) is { Length: > 0 } bmFam && WinMetricsFor(bmFam) is not null)
                 pb.style.FontFamily = bmFam;
         }
         // The rule's line-height paces the block (calibrated flow): a unitless value is
@@ -250,6 +351,45 @@ internal static partial class HtmlToPdfConverter
             else if (bmTa == "justify") pb.style.AlignJustify = true;
         }
         if (_quirksChainSheet || (pb.uaGridBlocks && pb.sheetElementTypography)) ApplySheetRuleBox(pb, bmRule);
+    }
+
+    /// <summary>The face the styled flow draws a generic family in (Chrome's defaults on this platform: `sans-serif`
+    /// Arial, `monospace` Courier New, `serif` the flow's own Times New Roman); null for a named family.</summary>
+    private static string? UaGenericFace(ParseBlocksState pb, string family)
+        => pb.cv is not { uaNoFontDoc: true } ? null : family.Trim().ToLowerInvariant() switch
+        {
+            "sans-serif" => "Arial",
+            "monospace" => "Courier New",
+            "serif" => "Times New Roman",
+            _ => null,
+        };
+
+    /// <summary>A rule's `font` shorthand on a UA-flow block: the size (an em or percent of the inherited one), the
+    /// first family that can draw, a bold weight before the size and the line-height after its
+    /// slash - each where the rule's own longhand does not state it (probed: `font: 0.875em/1.4 "Trebuchet MS",
+    /// Arial` draws Trebuchet 10.5 on a 12 pt page).</summary>
+    private static void ApplySheetFontShorthand(ParseBlocksState pb, Dictionary<string, string> bmRule, string shorthand)
+    {
+        var m = SafeRegex.Match(FontShorthandSizeRx, shorthand);
+        if (!m.Success) return;
+        var size = m.Groups["size"].Value.Trim();
+        if (!bmRule.ContainsKey("font-size"))
+        {
+            var relative = SafeRegex.Match(size, @"^(\d*\.?\d+)(em|%)$", RegexOptions.IgnoreCase);
+            if (relative.Success && double.TryParse(relative.Groups[1].Value, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var factor) && factor > 0)
+                pb.style.FontSize *= relative.Groups[2].Value == "%" ? factor / 100.0 : factor;
+            else if (TryParseCssFontSize(size) is > 0 and var sizePt) pb.style.FontSize = sizePt;
+        }
+        if (!bmRule.ContainsKey("font-family"))
+            foreach (var name in m.Groups["family"].Value.Split(','))
+                if ((UaGenericFace(pb, name) ?? FirstFontFamily(name)) is { Length: > 0 } family && WinMetricsFor(family) is not null)
+                { pb.style.FontFamily = family; break; }
+        var words = shorthand[..m.Groups["size"].Index];
+        var bold = !bmRule.ContainsKey("font-weight") && SafeRegex.IsMatch(words, @"\b(?:bold(?:er)?|[6-9]00)\b", RegexOptions.IgnoreCase);
+        if (bold) pb.style.FontRes = "F2";
+        var lineHeight = SafeRegex.Match(shorthand[m.Groups["size"].Index..], @"^\S+?\s*/\s*([^\s,]+)");
+        if (lineHeight.Success && !bmRule.ContainsKey("line-height")) ApplySheetLineHeight(pb.style, lineHeight.Groups[1].Value.Trim());
     }
 
     /// <summary>The sheet rule's BOX on a block of the sheet-typography flow: a background fills the

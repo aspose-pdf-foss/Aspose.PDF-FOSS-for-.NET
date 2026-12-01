@@ -17,6 +17,9 @@ public sealed partial class Document
     /// <summary>
     /// Emit the HTML document to a single stream. Shared by the stream and file
     /// save overloads (each runs its own target-specific consistency check first).
+    /// A stream has no sidecar folder, so the document is the same fixed-layout
+    /// markup a file save writes with every part either handed to the caller's
+    /// strategies or carried inside the document itself.
     /// </summary>
     private void WriteHtmlCore(Stream output, HtmlSaveOptions options)
     {
@@ -24,11 +27,23 @@ public sealed partial class Document
         ReportHtmlConversionProgress(options, analysisPhase: true);
         var converter = new Converters.PdfToHtmlConverter { DocumentType = options.DocumentType, Title = options.Title };
 
+        // Flow layout: paragraphs, pictures and tables in reading order. A stream has no folder
+        // beside it, so pictures and stylesheet stay in the document unless the caller's
+        // strategies take them.
+        if (!options.FixedLayout)
+        {
+            var flow = converter.RenderDocumentFlow(this, options, filesUrl: "", imagesUrl: "", sidecars: null, split: false)[0];
+            var flowBytes = System.Text.Encoding.UTF8.GetBytes(Converters.HtmlTextFormat.Crlfify(flow));
+            output.Write(flowBytes, 0, flowBytes.Length);
+            ReportHtmlConversionProgress(options, analysisPhase: false);
+            return;
+        }
+
         // AsEmbeddedPartsOfPngPageBackground: each page's graphics flatten to one
         // raster PNG behind the selectable stl_ text layer, in a single
         // self-contained document (resources embedded as data: URIs unless the
         // caller's resource strategy takes them over — fonts dispatch inside the
-        // renderer in the FontSavingMode format, so no TTF pre-pass here).
+        // renderer in the FontSavingMode format).
         if (options.RasterImagesSavingMode == HtmlSaveOptions.RasterImagesSavingModes.AsEmbeddedPartsOfPngPageBackground)
         {
             var embedded = converter.RenderDocumentEmbedded(this, options, pngBackground: true);
@@ -37,27 +52,12 @@ public sealed partial class Document
             return;
         }
 
-        // CustomResourceSavingStrategy: hand the document's fonts to the caller's
-        // resource-saving callback (per-font TTF programs; see the dispatcher).
-        Converters.PdfToHtmlConverter.DispatchFontResourceCallbacks(this, options);
-
-        if (options.ExplicitListOfSavedPages is { Length: > 0 } pages)
-        {
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine(converter.DocTypeDeclaration());
-            sb.AppendLine("<html><head><meta charset=\"utf-8\"></head><body>");
-            foreach (var pageNum in pages)
-            {
-                sb.Append(converter.SavePageAsHtml(this, pageNum));
-            }
-            sb.AppendLine("</body></html>");
-            var bytes = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
-            output.Write(bytes, 0, bytes.Length);
-        }
-        else
-        {
-            converter.SaveAsHtml(this, output);
-        }
+        // Every other stream save: the page graphics stay vector (the page SVG under the
+        // text layer, inline when everything is embedded, else offered to the resource
+        // strategy), the stylesheet goes to the CSS strategy or into a <STYLE> block.
+        var html = converter.RenderDocumentEmbedded(this, options, pngBackground: false);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(Converters.HtmlTextFormat.Crlfify(html));
+        output.Write(bytes, 0, bytes.Length);
         ReportHtmlConversionProgress(options, analysisPhase: false);
     }
 
@@ -142,7 +142,9 @@ public sealed partial class Document
         // commonly write their files into it themselves.
         Directory.CreateDirectory(filesDir);
         var sidecars = new System.Collections.Generic.List<Converters.PdfToHtmlConverter.SidecarFile>();
-        var html = converter.RenderDocumentExternal(this, filesUrl, sidecars,
+        var html = !options.FixedLayout
+            ? converter.RenderDocumentFlow(this, options, filesUrl, imagesUrl, sidecars, split: false)[0]
+            : converter.RenderDocumentExternal(this, filesUrl, sidecars,
             options.ExplicitListOfSavedPages, options.CssClassNamesPrefix,
             pngBackground: options.RasterImagesSavingMode
                 == HtmlSaveOptions.RasterImagesSavingModes.AsEmbeddedPartsOfPngPageBackground,
@@ -189,7 +191,9 @@ public sealed partial class Document
         var (imagesDir, imagesUrl) = ResolveImagesFolder(options, dir, filesDir, filesUrl);
         Directory.CreateDirectory(filesDir);
         var sidecars = new System.Collections.Generic.List<Converters.PdfToHtmlConverter.SidecarFile>();
-        var pageHtmls = converter.RenderDocumentExternalSplit(this, filesUrl, sidecars, pages, bodyOnly,
+        var pageHtmls = !options.FixedLayout
+            ? converter.RenderDocumentFlow(this, options, filesUrl, imagesUrl, sidecars, split: true)
+            : converter.RenderDocumentExternalSplit(this, filesUrl, sidecars, pages, bodyOnly,
             pngBackground: options.RasterImagesSavingMode
                 == HtmlSaveOptions.RasterImagesSavingModes.AsEmbeddedPartsOfPngPageBackground,
             svgImageRefs: options.RasterImagesSavingMode

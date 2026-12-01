@@ -52,13 +52,13 @@ internal sealed partial class TextStateModifier
         // one-character fragment matches a substring of half the runs on the page, so
         // searching the forms first and taking any hit restyles the wrong run and leaves
         // the fragment's own showing the original font.
-        var range = FindTfNameRange(combined, text, page.Dict, reader, targetRes, exactOnly: true);
+        var range = FindTfNameRange(combined, text, page.Dict, reader, targetRes, exactOnly: true, targetY);
         if (range is null)
         {
             if (ModifyFontInFormXObjects(page.Dict, reader, doc, text, isCore, ttf, baseName,
                     newFont, exactOnly: true))
                 return;
-            range = FindTfNameRange(combined, text, page.Dict, reader, targetRes, exactOnly: false);
+            range = FindTfNameRange(combined, text, page.Dict, reader, targetRes, exactOnly: false, targetY);
         }
         if (range is null)
         {
@@ -66,11 +66,9 @@ internal sealed partial class TextStateModifier
                     newFont, exactOnly: false))
                 return;
             // The fragment's glyphs may be spread over several show operators.
-            if (FindSpannedTfSpans(combined, text, page.Dict, reader, targetRes) is { Count: > 0 } spans)
-            {
-                var resNm = RegisterFontResource(page.Dict, reader, doc, isCore, ttf, baseName, newFont);
-                page.SetContentStream(PatchNames(combined, spans, resNm));
-            }
+            if (FindSpannedShowOps(combined, text, page.Dict, reader, targetRes) is { Count: > 0 } spanned)
+                page.SetContentStream(RestyleSpanned(combined, spanned, page.Dict, reader, doc,
+                    isCore, ttf, baseName, newFont));
             return;
         }
 
@@ -79,7 +77,7 @@ internal sealed partial class TextStateModifier
         if (site.Composite)
         {
             if (ReencodeCompositeRun(combined, site, page.Dict, reader, doc,
-                    isCore, ttf, baseName, newFont) is { } recoded)
+                    isCore, ttf, baseName, newFont, text) is { } recoded)
                 page.SetContentStream(recoded);
             return;
         }
@@ -140,7 +138,7 @@ internal sealed partial class TextStateModifier
                 if (site.Composite)
                 {
                     if (ReencodeCompositeRun(streamData, site, xobjStream.Dict, reader, doc,
-                            isCore, ttf, baseFontName, newFont) is { } recoded)
+                            isCore, ttf, baseFontName, newFont, text) is { } recoded)
                         ReplaceFormStream(xobjStream, recoded);
                     return true;
                 }
@@ -167,11 +165,11 @@ internal sealed partial class TextStateModifier
                 return true;
             }
 
-            if (!exactOnly && FindSpannedTfSpans(streamData, text, xobjStream.Dict, reader,
-                    "AsRp" + SanitizeResName(baseFontName)) is { Count: > 0 } spannedSpans)
+            if (!exactOnly && FindSpannedShowOps(streamData, text, xobjStream.Dict, reader,
+                    "AsRp" + SanitizeResName(baseFontName)) is { Count: > 0 } spanned)
             {
-                var spannedRes = RegisterFontResource(xobjStream.Dict, reader, doc, isCore, ttf, baseFontName, newFont);
-                ReplaceFormStream(xobjStream, PatchNames(streamData, spannedSpans, spannedRes));
+                ReplaceFormStream(xobjStream, RestyleSpanned(streamData, spanned, xobjStream.Dict, reader, doc,
+                    isCore, ttf, baseFontName, newFont));
                 return true;
             }
 
@@ -182,13 +180,28 @@ internal sealed partial class TextStateModifier
         return false;
     }
 
-    /// <summary>Patch each name span to <c>/<paramref name="resName"/></c>, applying
-    /// right-to-left so the earlier offsets stay valid.</summary>
-    private static byte[] PatchNames(byte[] data, List<(int start, int end)> spans, string resName)
+    /// <summary>Show the operators of a fragment drawn by several of them in the new font: a
+    /// simple-font one has its Tf name repointed, a composite one is re-encoded the way a single
+    /// composite run is (<see cref="ReencodeCompositeRun"/>; left as it is when the new font
+    /// cannot show it). Applied right to left, so the earlier offsets stay valid.</summary>
+    private byte[] RestyleSpanned(byte[] data, List<ShowOp> ops, PdfDictionary container, PdfReader reader,
+        Document doc, bool isCore, byte[]? ttf, string baseName, Font? newFont)
     {
-        var replacement = Encoding.ASCII.GetBytes("/" + resName);
-        foreach (var (s, e) in spans.OrderByDescending(sp => sp.start))
-            data = Splice(data, s, e, replacement);
+        var resName = ops.Exists(o => !o.Composite)
+            ? RegisterFontResource(container, reader, doc, isCore, ttf, baseName, newFont) : null;
+        foreach (var op in ops.OrderByDescending(o => o.Composite ? o.ShowStart : o.NameStart))
+        {
+            if (!op.Composite)
+            {
+                data = Splice(data, op.NameStart, op.NameEnd, Encoding.ASCII.GetBytes("/" + resName));
+                continue;
+            }
+            var site = new FontSwapSite(op.NameStart, op.NameEnd, -1, -1, op.Size, op.Decoded,
+                op.ShowStart, op.ShowEnd, Composite: true);
+            if (ReencodeCompositeRun(data, site, container, reader, doc, isCore, ttf, baseName, newFont,
+                    op.Decoded) is { } recoded)
+                data = recoded;
+        }
         return data;
     }
 
@@ -213,12 +226,16 @@ internal sealed partial class TextStateModifier
     /// for a CJK run) — the run is then left as it was.</summary>
     private byte[]? ReencodeCompositeRun(byte[] content, FontSwapSite site,
         PdfDictionary container, PdfReader reader, Document doc,
-        bool isCore, byte[]? ttf, string baseName, Font? newFont)
+        bool isCore, byte[]? ttf, string baseName, Font? newFont, string text)
     {
         if (site.ShowStart < 0 || site.ShowEnd <= site.ShowStart) return null;
         var origRes = ExtractResName(content, site.NameStart, site.NameEnd);
         if (origRes is null) return null;
-        if (TryEncodeWinAnsiLiteral(site.Decoded) is not { } literal) return null;
+        // A run that a simple font's encoding cannot spell is shown through a composite font of
+        // the new face - the whole run, or only the part of it the text names.
+        if (TryEncodeWinAnsiLiteral(site.Decoded) is not { } literal)
+            return isCore || ttf is null ? null
+                : ReencodeCompositeRunInFace(content, site, origRes, container, reader, doc, ttf, baseName, text);
 
         var resName = RegisterFontResource(container, reader, doc, isCore, ttf, baseName, newFont);
 
@@ -230,6 +247,71 @@ internal sealed partial class TextStateModifier
         var replacement = Encoding.ASCII.GetBytes(
             " " + Tf(resName) + literal + " Tj " + Tf(origRes) + (isArray ? "[]" : "()"));
         return Splice(content, site.ShowStart, site.ShowEnd, replacement);
+    }
+
+    /// <summary>Show <paramref name="text"/> - the whole composite run at
+    /// <paramref name="site"/>, or the part of it that reads so - through a composite font of
+    /// the new face holding the glyphs it needs: the codes before and after the part keep the
+    /// run's own font, and the font the run stood under is selected again after it. Null -
+    /// the content untouched - when the run is not a plain show of one string, or when a
+    /// part of it cannot be cut out code by code (its codes are not two bytes a character).</summary>
+    private static byte[]? ReencodeCompositeRunInFace(byte[] content, FontSwapSite site, string origRes,
+        PdfDictionary container, PdfReader reader, Document doc, byte[] ttf, string baseName, string text)
+    {
+        if (!FollowedByShowOperator(content, site.ShowEnd)) return null;
+        var token = new PdfLexer(content[site.ShowStart..site.ShowEnd]).NextToken();
+        if (token.Kind is not (TokenKind.LiteralString or TokenKind.HexString) || token.BytesValue is not { } codes)
+            return null;
+        var at = site.Decoded.IndexOf(text, StringComparison.Ordinal);
+        var whole = at < 0 || text.Length == site.Decoded.Length;
+        if (!whole && codes.Length != CompositeCodeBytes * site.Decoded.Length) return null;
+
+        var (resName, glyphs) = Type0FontEmbedder.Embed(FontResources(container, reader), ttf, baseName,
+            whole ? site.Decoded : text, stripSpacesInBaseFont: true, document: doc,
+            missingCharactersReadBack: false);
+        string Tf(string res) => string.Format(CultureInfo.InvariantCulture, "/{0} {1} Tf ",
+            res, site.Size.ToString("0.####", CultureInfo.InvariantCulture));
+        var before = whole ? string.Empty : Hex(codes.AsSpan(0, CompositeCodeBytes * at)) + " Tj ";
+        var after = whole ? "<>" : Hex(codes.AsSpan(CompositeCodeBytes * (at + text.Length)));
+        var replacement = Encoding.ASCII.GetBytes(
+            " " + before + Tf(resName) + Hex(glyphs) + " Tj " + Tf(origRes) + after);
+        return Splice(content, site.ShowStart, site.ShowEnd, replacement);
+    }
+
+    /// <summary>The bytes of one code in a composite run cut apart character by character.</summary>
+    private const int CompositeCodeBytes = 2;
+
+    /// <summary>A hex string operand of the given bytes.</summary>
+    private static string Hex(ReadOnlySpan<byte> bytes)
+    {
+        var sb = new StringBuilder(bytes.Length * 2 + 2).Append('<');
+        foreach (var b in bytes) sb.Append(b.ToString("X2", CultureInfo.InvariantCulture));
+        return sb.Append('>').ToString();
+    }
+
+    /// <summary>Whether the operator after the operand ending at <paramref name="end"/> is a plain show (Tj).</summary>
+    private static bool FollowedByShowOperator(byte[] content, int end)
+    {
+        while (end < content.Length && FirstNonSpace(content, end, end + 1) == 0) end++;
+        return end + 1 < content.Length && content[end] == (byte)'T' && content[end + 1] == (byte)'j';
+    }
+
+    /// <summary>The /Font resources of <paramref name="container"/> (a page or a form), made when it has none.</summary>
+    private static PdfDictionary FontResources(PdfDictionary container, PdfReader reader)
+    {
+        var resources = container.Get("Resources") as PdfDictionary ?? reader.ResolveDict(container.Get("Resources"));
+        if (resources is null)
+        {
+            resources = new PdfDictionary();
+            container.Set("Resources", resources);
+        }
+        var fonts = resources.Get("Font") as PdfDictionary ?? reader.ResolveDict(resources.Get("Font"));
+        if (fonts is null)
+        {
+            fonts = new PdfDictionary();
+            resources.Set("Font", fonts);
+        }
+        return fonts;
     }
 
     private static byte FirstNonSpace(byte[] data, int start, int end)
@@ -305,6 +387,9 @@ internal sealed partial class TextStateModifier
             if (newFont is not null && embedder.FontDict is not null)
                 newFont.TrackMaterialised(doc, embedder.FontDict, baseName,
                     embedder.Descriptor, embedder.FontFileObjNum);
+            // Embedded whole here, where the text it will show is not settled yet; the save cuts it.
+            if (embedder.FontDict is not null && embedder.Descriptor is not null)
+                doc.NoteReplacementFont(embedder.FontDict, embedder.Descriptor);
         }
         return resName;
     }
@@ -425,9 +510,9 @@ internal sealed partial class TextStateModifier
     /// that merely contains the text.</param>
     private static FontSwapSite? FindTfNameRange(byte[] streamBytes, string text,
         PdfDictionary pageDict, PdfReader reader, string? alreadyReplacedRes = null,
-        bool exactOnly = false)
+        bool exactOnly = false, double? targetY = null)
     {
-        var tn = new TfNameRangeState();
+        var tn = new TfNameRangeState { targetY = targetY };
         tn.streamBytes = streamBytes;
         tn.text = text;
         tn.pageDict = pageDict;

@@ -65,7 +65,13 @@ public sealed partial class SoftwarePageRenderer
             // the subtype's attributes. /Square and /Circle have a simple
             // default (filled/stroked rectangle or ellipse in page space).
             // PDF 32000-1:2008 §12.5.6.8.
-            if (subtype == "Square" || subtype == "Circle")
+            if (Aspose.Pdf.Annotations.PolyAnnotation.RenderFallbackForm(annot, ctx.Reader) is { } shapeForm)
+            {
+                // A polygon or polyline, or a figure with a cloudy border: drawn as the
+                // appearance the library itself would paint for it.
+                DrawAppearanceForm(ctx, annot, shapeForm);
+            }
+            else if (subtype == "Square" || subtype == "Circle")
             {
                 DrawSquareCircleDefault(ctx, annot, isCircle: subtype == "Circle");
             }

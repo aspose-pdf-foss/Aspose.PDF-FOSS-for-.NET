@@ -17,12 +17,90 @@ namespace Aspose.Pdf.Devices;
 public sealed partial class GdiPlusPageRenderer
 {
     /// <summary>The raster blit path: the image is drawn through its soft mask and alpha, with the overprint simulation where the state asks for it.</summary>
-    private void BlitImageWithMasks(Bitmap bmp, double[] ctm, byte[]? softMask, bool overprint, double alpha)
+    private void BlitImageWithMasks(Bitmap bmp, double[] ctm, byte[]? softMask, bool overprint, double alpha,
+        Rasterizer.BlendMode blend)
     {
-        var saved = _g.Transform;
         using var world = WorldMatrix(ctm);
+        var turn = _vectorTarget ? RotateFlipType.RotateNoneFlipNone : TurnToUpright(world.Elements, bmp);
+        if (turn == RotateFlipType.RotateNoneFlipNone)
+        {
+            BlitImageUnderWorld(bmp, world, softMask, overprint, alpha, blend);
+            return;
+        }
+        // The pixels are turned in place and turned back: the bitmap may be one a tiling cell shares.
+        using var upright = UprightWorld(world.Elements);
+        bmp.RotateFlip(turn);
+        try { BlitImageUnderWorld(bmp, upright, softMask, overprint, alpha, blend); }
+        finally { bmp.RotateFlip(TurnBack(turn)); }
+    }
+
+    /// <summary>
+    /// The quarter turn or mirror that stands an image upright on the device, when the page draws it
+    /// turned or mirrored and no larger than it is; none for an upright image, a magnified one, or
+    /// one drawn at any other angle.
+    /// </summary>
+    /// <remarks>
+    /// The surface resamples an upright image where the page puts it, and a turned or mirrored one
+    /// off it: on a whole-pixel page at 150 dpi a bar pattern reduced to three quarters lands half a
+    /// pixel out on both axes under a quarter turn and a whole pixel out when mirrored across, where
+    /// the upright draw of the same image and the page's own vector marks land on their coordinates
+    /// in every orientation (measured 2026-11-28). A scanned page under /Rotate 270 stood a pixel
+    /// off the lines drawn over it. Turning the pixels is exact, and the upright blit then places
+    /// them as it places any image. A magnified image is left as it was: its seat and border are
+    /// laws of the upright draw alone.
+    /// </remarks>
+    private static RotateFlipType TurnToUpright(float[] e, Bitmap bmp)
+    {
+        // Elements = [m11, m12, m21, m22, dx, dy]: the image's u edge maps to (m11, m12), its v edge
+        // (up the image) to (m21, m22), and device y grows down.
+        const float AxisAlignedTol = 1e-4f;
+        var aligned = Math.Abs(e[1]) <= AxisAlignedTol && Math.Abs(e[2]) <= AxisAlignedTol;
+        var swapped = Math.Abs(e[0]) <= AxisAlignedTol && Math.Abs(e[3]) <= AxisAlignedTol;
+        if (aligned == swapped) return RotateFlipType.RotateNoneFlipNone;
+        var devU = Math.Abs(aligned ? e[0] : e[1]);
+        var devV = Math.Abs(aligned ? e[3] : e[2]);
+        if (devU > bmp.Width * (1 + MagnifiedBlitMargin) || devV > bmp.Height * (1 + MagnifiedBlitMargin))
+            return RotateFlipType.RotateNoneFlipNone;
+        if (aligned)
+        {
+            var right = e[0] > 0f;      // columns run to the right
+            var down = e[3] < 0f;       // rows run down
+            if (right) return down ? RotateFlipType.RotateNoneFlipNone : RotateFlipType.RotateNoneFlipY;
+            return down ? RotateFlipType.RotateNoneFlipX : RotateFlipType.Rotate180FlipNone;
+        }
+        var columnsDown = e[1] > 0f;    // columns run down the device
+        var rowsRight = e[2] < 0f;      // rows run to the right
+        if (columnsDown) return rowsRight ? RotateFlipType.Rotate90FlipX : RotateFlipType.Rotate90FlipNone;
+        return rowsRight ? RotateFlipType.Rotate270FlipNone : RotateFlipType.Rotate270FlipX;
+    }
+
+    /// <summary>The turn that undoes <paramref name="turn"/>: the two quarter turns undo each other,
+    /// every other one undoes itself.</summary>
+    private static RotateFlipType TurnBack(RotateFlipType turn) => turn switch
+    {
+        RotateFlipType.Rotate90FlipNone => RotateFlipType.Rotate270FlipNone,
+        RotateFlipType.Rotate270FlipNone => RotateFlipType.Rotate90FlipNone,
+        _ => turn,
+    };
+
+    /// <summary>The upright transform onto the device rectangle an axis-aligned one covers: the
+    /// unit square's lower-left corner at the rectangle's lower-left, u to the right, v up.</summary>
+    private static GdiMatrix UprightWorld(float[] e)
+    {
+        float x0 = e[4], x1 = e[4] + e[0] + e[2], y0 = e[5], y1 = e[5] + e[1] + e[3];
+        return new GdiMatrix(Math.Abs(x1 - x0), 0f, 0f, -Math.Abs(y1 - y0), Math.Min(x0, x1), Math.Max(y0, y1));
+    }
+
+    /// <summary>The blit under the transform that carries the unit square to the device.</summary>
+    private void BlitImageUnderWorld(Bitmap bmp, GdiMatrix world, byte[]? softMask, bool overprint, double alpha,
+        Rasterizer.BlendMode blend)
+    {
+        // An image under a blend mode other than Normal is composited with the page beneath it (PDF 32000 §11.3.5),
+        // as an overprinted one is: both go through the per-pixel scratch path.
+        var composited = overprint || blend != Rasterizer.BlendMode.Normal;
+        var saved = _g.Transform;
         _g.Transform = world;
-        if (TryBlitAsDrawingCommand(bmp, world, softMask, overprint, alpha))
+        if (TryBlitAsDrawingCommand(bmp, world, softMask, composited, alpha))
         {
             _g.Transform = saved;
             return;
@@ -45,7 +123,7 @@ public sealed partial class GdiPlusPageRenderer
             var devW = Math.Sqrt(e[0] * e[0] + e[1] * e[1]);
             var devH = Math.Sqrt(e[2] * e[2] + e[3] * e[3]);
             ChooseBlitInterpolation(bmp, devW, devH);
-            var q = MeasureBlitQuad(world, bmp, softMask, overprint, devW, devH);
+            var q = MeasureBlitQuad(world, bmp, softMask, composited, devW, devH);
 
             var dest = new[]
             {
@@ -54,7 +132,8 @@ public sealed partial class GdiPlusPageRenderer
                 new PointF(q.X0, q.Y0), // lower-left  → image bottom-left
             };
             if (softMask is not null) BlitImageMasked(bmp, world, dest, alpha, softMask);
-            else if (overprint) BlitImageMultiply(bmp, world, dest);
+            else if (overprint) BlitImageBlended(bmp, world, dest, Rasterizer.BlendMode.Multiply, 1.0);
+            else if (blend != Rasterizer.BlendMode.Normal) BlitImageBlended(bmp, world, dest, blend, alpha);
             else BlitImagePlain(bmp, world, dest, e, q, alpha);
         }
         finally { _g.Transform = saved; _g.CompositingQuality = savedCq; _g.InterpolationMode = savedIm; }

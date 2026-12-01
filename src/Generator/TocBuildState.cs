@@ -35,5 +35,8 @@ private sealed class TocBuildState
     // ("1  " at x=40, "Heading 0" at x=60 regardless of the number width).
     public double textX;
     public double height;
+    // The face the heading is set in and the advance of a string in it at the heading's size.
+    public Document.TocEntryFace face = null!;
+    public System.Func<string, double> measure = null!;
 }
 }

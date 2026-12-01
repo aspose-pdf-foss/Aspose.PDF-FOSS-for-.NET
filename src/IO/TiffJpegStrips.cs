@@ -14,7 +14,7 @@ internal static partial class TiffDecoder
     private const int BlockSize = 8;
 
     /// <summary>One JPEG frame from a new-style JPEG TIFF whose frame is stored in several strips, each an abbreviated
-    /// stream of its own band of rows (the layout libtiff writes by default): the strips' entropy-coded data joined
+    /// stream of its own band of rows (the layout TIFF writers commonly use by default): the strips' entropy-coded data joined
     /// into one scan of the whole frame, a restart marker where each strip ends. A strip starts its coding afresh, as
     /// a scan does after a restart marker, so the joined stream decodes to the strips' rows - and it embeds as the DCT
     /// stream it is. Null when the strips are not coded alike, or carry restart intervals of their own.</summary>

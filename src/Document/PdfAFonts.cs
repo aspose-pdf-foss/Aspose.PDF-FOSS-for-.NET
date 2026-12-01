@@ -48,6 +48,9 @@ public sealed partial class Document
         ef.companions = new Dictionary<PdfDictionary, PdfDictionary>(ReferenceEqualityComparer.Instance);
 
         EmbedPageFonts(ef);
+        var partOne = options?.Format is PdfFormat.PDF_A_1A or PdfFormat.PDF_A_1B;
+        RestateUnicodeCMapFonts(everyUnicodeCMap: partOne);
+        if (partOne) EmbedPredefinedCMaps(options!);
 
         // Register each companion beside its original in the page-level /Font
         // dictionaries (where the extra entries live).

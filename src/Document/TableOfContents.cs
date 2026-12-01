@@ -110,6 +110,11 @@ public sealed partial class Document
             }
             else if (p is FloatingBox fb)
                 CollectTocHeadingsFrom(fb.Paragraphs, tocPage, pageIdx, isTocPage, result);
+            // A heading in a table cell is listed as well; it was never found.
+            else if (p is Table table)
+                foreach (Row row in table.Rows)
+                    foreach (Cell cell in row.Cells)
+                        CollectTocHeadingsFrom(cell.Paragraphs, tocPage, pageIdx, isTocPage, result);
         }
     }
 }

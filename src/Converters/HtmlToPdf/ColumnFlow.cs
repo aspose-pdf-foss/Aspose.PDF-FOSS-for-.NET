@@ -26,11 +26,14 @@ internal static partial class HtmlToPdfConverter
         ic.pageWidth = pageWidth;
         ic.pageHeight = pageHeight;
         ic.contM = SafeRegex.Match(ic.html,
-            @"<div\b[^>]*style\s*=\s*([""'])(?<st>(?:(?!\1).)*?(?<![-\w])columns\s*:\s*(?<n>\d+)[^""']*)\1[^>]*>",
+            @"<div\b[^>]*style\s*=\s*([""'])(?<st>(?:(?!\1).)*?(?<![-\w])(?:columns|column-count)\s*:\s*(?<n>\d+)[^""']*)\1[^>]*>",
             RegexOptions.IgnoreCase);
         if (!ic.contM.Success) return null;
         ic.nCols = int.Parse(ic.contM.Groups["n"].Value);
         if (ic.nCols is < 2 or > 12) return null;
+        // (a container sized in px is the column ARTICLE's shape, not this page-wide pour)
+        if (SafeRegex.IsMatch(ic.contM.Groups["st"].Value, @"(?<![-\w])(width|height)\s*:\s*[\d.]+\s*px", RegexOptions.IgnoreCase))
+            return null;
         ic.body = ic.html[(ic.contM.Index + ic.contM.Length)..];
         ic.endM = SafeRegex.Match(ic.body, @"</body\s*>", RegexOptions.IgnoreCase);
         if (ic.endM.Success) ic.body = ic.body[..ic.endM.Index];

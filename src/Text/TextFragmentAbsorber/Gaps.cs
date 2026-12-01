@@ -94,7 +94,7 @@ public sealed partial class TextFragmentAbsorber
 
     /// <summary>Ideographs, kana and the CJK punctuation/fullwidth blocks — scripts whose
     /// glyphs stand alone rather than spelling a word out of letters.</summary>
-    private static bool IsCjk(char c) =>
+    internal static bool IsCjk(char c) =>
         (c >= '　' && c <= 'ヿ')     // CJK symbols & punctuation, hiragana, katakana
         || (c >= '㐀' && c <= '䶿')  // unified ideographs extension A
         || (c >= '一' && c <= '鿿')  // unified ideographs

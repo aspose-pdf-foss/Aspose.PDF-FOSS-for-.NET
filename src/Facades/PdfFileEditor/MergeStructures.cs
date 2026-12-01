@@ -10,8 +10,9 @@ namespace Aspose.Pdf.Facades;
 public sealed partial class PdfFileEditor
 {
     /// <summary>
-    /// Mirrors <c>PdfFileEditor.CopyLogicalStructure</c>. Stored only;
-    /// Concatenate does not currently copy structure trees.
+    /// When true, a concatenation of documents into a document brings the sources' logical structure with
+    /// their pages; when false the pages come without it. The file and stream overloads keep the tagging of
+    /// tagged inputs either way.
     /// </summary>
     public bool CopyLogicalStructure { get; set; }
 
@@ -178,9 +179,7 @@ public sealed partial class PdfFileEditor
                     if (val is not null)
                         clonedDict.Set(key, RemapObject(val, reader, objRemap, writer, depth + 1, structParentShift, pageNumbers));
                 }
-                var dataCopy = new byte[stream.RawData.Length];
-                Array.Copy(stream.RawData, dataCopy, stream.RawData.Length);
-                return new PdfStream(clonedDict, dataCopy);
+                return stream.CopyUnder(clonedDict);
             }
 
             default:
@@ -290,6 +289,10 @@ public sealed partial class PdfFileEditor
         var kidRefs = new PdfArray();
         var mergedNums = new List<(int Key, PdfObject Value)>();
         var mergedRoleMap = new PdfDictionary();
+        var elementIds = new HashSet<string>(StringComparer.Ordinal);
+        // The merged catalog speaks the leading input's language; the others keep theirs on
+        // their own top elements, which is where a natural-language change is declared.
+        var leadLang = readers.Count > 0 ? (readers[0].Resolve(readers[0].Catalog.Get("Lang")) as PdfString)?.ToText() : null;
 
         for (var ri = 0; ri < readers.Count; ri++)
         {
@@ -299,6 +302,10 @@ public sealed partial class PdfFileEditor
 
             var remap = ri < seeds.Count ? new Dictionary<int, int>(seeds[ri]) : new Dictionary<int, int>();
             var spBase = ri < structParentBases.Count ? structParentBases[ri] : 0;
+            RenameRepeatedElementIds(root, reader, elementIds);
+            var inputLang = reader.Resolve(reader.Catalog.Get("Lang")) as PdfString;
+            var carryLang = inputLang is not null && inputLang.ToText().Length > 0
+                && !string.Equals(inputLang.ToText(), leadLang, StringComparison.OrdinalIgnoreCase);
 
             foreach (var (kidDict, kidSrcNum) in TopStructElements(root, reader))
             {
@@ -315,6 +322,7 @@ public sealed partial class PdfFileEditor
                     clone.Set(key, RemapObject(kidDict.Get(key)!, reader, remap, writer));
                 }
                 clone.Set("P", new PdfIndirectRef(wrapperNum, 0));
+                if (carryLang && !clone.ContainsKey("Lang")) clone.Set("Lang", inputLang!);
                 writer.WriteIndirectObject(outNum, clone);
                 kidRefs.Add(new PdfIndirectRef(outNum, 0));
             }
@@ -378,6 +386,27 @@ public sealed partial class PdfFileEditor
         foreach (var (key, _) in NumberTree.Entries(reader.ResolveDict(structRoot.Get("ParentTree")), reader))
             if (key > max) max = key;
         return max + 1;
+    }
+
+    /// <summary>An element /ID an earlier input already used (two copies of one report, each with
+    /// its "NOTE 1") is renamed to a fresh one before the input is copied: element ids are unique
+    /// in a document, and a note whose id repeats points every reference at the first.</summary>
+    private static void RenameRepeatedElementIds(PdfDictionary root, PdfReader reader, HashSet<string> seen)
+    {
+        var visited = new HashSet<PdfDictionary>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<PdfDictionary>(StructKids(root, reader));
+        while (pending.Count > 0)
+        {
+            var element = pending.Pop();
+            if (!visited.Add(element)) continue;
+            if (reader.Resolve(element.Get("ID")) is PdfString id && !seen.Add(id.ToText()))
+            {
+                var fresh = Guid.NewGuid().ToString();
+                seen.Add(fresh);
+                element.Set("ID", new PdfString(Compat.Latin1.GetBytes(fresh)));
+            }
+            foreach (var kid in StructKids(element, reader)) pending.Push(kid);
+        }
     }
 
     /// <summary>The structure-element kids (/K) of a structure dictionary.</summary>
@@ -486,7 +515,10 @@ public sealed partial class PdfFileEditor
         // Write the /Outlines dictionary
         var outlines = new PdfDictionary();
         outlines.Set("Type", new PdfName("Outlines"));
-        outlines.Set("Count", new PdfInteger(items.Count));
+        // The root counts every item a reader shows open: the top-level items, and the visible
+        // descendants an open item counts in its own positive /Count (a closed one's is negative).
+        var visible = items.Count + items.Sum(item => item.dict.Get("Count") is PdfInteger { Value: > 0 } open ? (int)open.Value : 0);
+        outlines.Set("Count", new PdfInteger(visible));
         outlines.Set("First", new PdfIndirectRef(items[0].objNum, 0));
         outlines.Set("Last", new PdfIndirectRef(items[^1].objNum, 0));
         writer.WriteIndirectObject(outlinesObjNum, outlines);

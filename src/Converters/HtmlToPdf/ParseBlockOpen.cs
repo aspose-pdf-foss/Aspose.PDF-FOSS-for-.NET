@@ -49,6 +49,7 @@ internal static partial class HtmlToPdfConverter
         // the `.td-toc` box): its vertical box is real space — a pad above
         // its header now, the bottom pad + panel margin when it closes.
         ApplyArticleRhythmAndBands(pb, tok, tag);
+        RescaleUaParagraphMargin(pb, tag);
         // A border-TOP-only element is a DIVIDER: one rule above its
         // content, emitted as its own marker block so the border never
         // rides the element's text blocks.
@@ -76,6 +77,14 @@ internal static partial class HtmlToPdfConverter
             pb.bgSpans.Push((pb.blocks.Count, bgSpanFill, pb.style.DeclaredWidthPt,
                 pb.style.DeclaredWidthFrac, pb.style.BgSpanPadTopPt, pb.style.BgSpanPadBottomPt,
                 pb.style.BgSpanPadLeftPt, pb.styleStack.Count + 1));
+        // A framed element of the styled flow may hold more than one block: remember where its first would go.
+        if (pb.uaBoxes && pb.cv is { uaNoFontDoc: true }
+            && ((pb.style.BorderWidth > 0 && pb.style.BorderColor is not null && !pb.style.BorderTopOnly) || pb.style.FrameSides is not null)
+            && tag is not ("body" or "html" or "table" or "td" or "th" or "tr"))
+        {
+            pb.style.FrameSpanId = ++pb.frameSpanSeq;
+            pb.frameSpans.Push((pb.blocks.Count, pb.styleStack.Count + 1, pb.style.FrameSpanId));
+        }
         // A declared height/min-height opens a FLOOR: remember the flow
         // cursor here, and at the element's close drop it to (start - H)
         // if the content has not already reached that far.

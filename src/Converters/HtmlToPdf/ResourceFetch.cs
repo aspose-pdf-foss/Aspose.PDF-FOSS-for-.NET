@@ -1,8 +1,6 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
-using System.Runtime.CompilerServices;
 
 namespace Aspose.Pdf.Converters;
 
@@ -27,28 +25,36 @@ internal static partial class HtmlToPdfConverter
     /// <summary>The fetch state of the conversion running on this thread, or null outside one.</summary>
     [ThreadStatic] private static FetchSession? CurrentFetch;
 
-    private sealed class FetchSession(ICredentials? credentials)
+    private sealed class FetchSession(ICredentials? credentials, bool offline)
     {
         internal ICredentials? Credentials { get; } = credentials;
+
+        /// <summary>The caller asked for the page without its external resources: nothing is fetched.</summary>
+        internal bool Offline { get; } = offline;
 
         private readonly Stopwatch _clock = Stopwatch.StartNew();
 
         internal TimeSpan Remaining => FetchConversionBudget - _clock.Elapsed;
+
+        /// <summary>What this conversion fetched, by URL, a miss included: a logo repeated down the pages is
+        /// asked for once, and nothing fetched outlives the conversion - the next one asks the server again
+        /// (probed: a server that refuses the first request is asked again by every later conversion).</summary>
+        internal Dictionary<string, byte[]?> Fetched { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The hosts that did not answer this conversion: every further resource of such a host is
+        /// unloaded at once, so a dead host costs one wait however many pictures the page takes from it.</summary>
+        internal HashSet<string> SilentHosts { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Made on the first fetch only: a platform without a network stack never builds it.</summary>
     private static readonly Lazy<HttpClient> AnonymousFetchClient = new(() => NewFetchClient(null));
-
-    /// <summary>What was fetched with an application's credentials stays with those credentials: a later
-    /// conversion without them is never handed a resource that needed them.</summary>
-    private static readonly ConditionalWeakTable<ICredentials, ConcurrentDictionary<string, byte[]?>> CredentialedFetchCache = new();
 
     /// <summary>Runs <paramref name="convert"/> with its own fetch budget and the options' credentials; a
     /// conversion started inside another shares the outer one's.</summary>
     private static T WithFetchSession<T>(HtmlLoadOptions? options, Func<T> convert)
     {
         var outer = CurrentFetch;
-        CurrentFetch ??= new FetchSession(options?.ExternalResourcesCredentials);
+        CurrentFetch ??= new FetchSession(options?.ExternalResourcesCredentials, options?.WithoutExternalResources ?? false);
         try { return convert(); }
         finally { CurrentFetch = outer; }
     }
@@ -61,22 +67,29 @@ internal static partial class HtmlToPdfConverter
     internal static byte[]? FetchRemoteImage(string url)
     {
         if (Compat.IsWebAssembly() || AsWebUri(url) is not { } uri) return null;
-        var session = CurrentFetch;
-        var credentials = session?.Credentials;
-        var cache = credentials is null
-            ? RemoteImageCache
-            : CredentialedFetchCache.GetValue(credentials, _ => new ConcurrentDictionary<string, byte[]?>(StringComparer.Ordinal));
-        if (cache.TryGetValue(url, out var known)) return known;
-        var timeout = session is null || session.Remaining >= FetchRequestTimeout ? FetchRequestTimeout : session.Remaining;
-        if (timeout <= TimeSpan.Zero) return null;
-        var bytes = Fetch(uri, credentials, timeout);
-        // A miss cut short by the budget is not the resource's answer: a later conversion asks again.
-        if (bytes is not null || timeout == FetchRequestTimeout) cache.TryAdd(url, bytes);
+        if (CurrentFetch is not { } session)
+        {
+            // (a fetch outside a conversion - the markdown and svg converters' - keeps the process's one answer per URL)
+            if (RemoteImageCache.TryGetValue(url, out var known)) return known;
+            var once = Fetch(uri, null, FetchRequestTimeout, out _);
+            RemoteImageCache.TryAdd(url, once);
+            return once;
+        }
+        if (session.Offline) return null;
+        if (session.Fetched.TryGetValue(url, out var fetched)) return fetched;
+        var timeout = session.Remaining >= FetchRequestTimeout ? FetchRequestTimeout : session.Remaining;
+        if (timeout <= TimeSpan.Zero || session.SilentHosts.Contains(uri.Host)) return null;
+        var bytes = Fetch(uri, session.Credentials, timeout, out var silent);
+        if (silent) session.SilentHosts.Add(uri.Host);
+        session.Fetched[url] = bytes;
         return bytes;
     }
 
-    private static byte[]? Fetch(Uri uri, ICredentials? credentials, TimeSpan timeout)
+    /// <summary>The resource's bytes, or null; <paramref name="silent"/> when the host gave no answer at all
+    /// (unreachable, refused or timed out) rather than an answer that is no resource.</summary>
+    private static byte[]? Fetch(Uri uri, ICredentials? credentials, TimeSpan timeout, out bool silent)
     {
+        silent = false;
         var own = credentials is null ? null : NewFetchClient(credentials);
         try
         {
@@ -98,7 +111,7 @@ internal static partial class HtmlToPdfConverter
             }
             return null;
         }
-        catch { return null; } // unreachable, refused, timed out or malformed: unloaded, like a missing file
+        catch { silent = true; return null; } // unreachable, refused, timed out or malformed: unloaded, like a missing file
         finally { own?.Dispose(); }
     }
 

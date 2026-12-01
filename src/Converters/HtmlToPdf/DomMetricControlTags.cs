@@ -42,6 +42,9 @@ internal static partial class HtmlToPdfConverter
             case "font":
                 OpenMetricFont(mt, tok);
                 break;
+            case "label":
+                OpenMetricLabel(mt, tok);
+                break;
             case "a":
                 OpenMetricAnchor(mt, tok);
                 break;

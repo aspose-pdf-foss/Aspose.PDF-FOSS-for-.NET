@@ -365,11 +365,15 @@ public class FontInfo
                 // Recorded even when already non-subset (a non-embedded face has no prefix
                 // yet still gets embedded on save). Transient: the embed pass removes it.
                 _fontDict.Set("AsposeEmbedFull", PdfBoolean.True);
-                // A replacement font is put into the document as an embedded subset when
-                // it is assigned to a TextState. Only subset embedding is offered for
-                // those, so clearing the subset flag drops the program entirely and
-                // leaves a plain by-name reference behind.
-                UnembedMaterialised();
+                // A replacement font is put into the document whole when it is assigned to a
+                // TextState and cut to the glyphs shown at the save. Clearing the subset flag
+                // keeps a face the caller opened from a file or a stream whole, under its bare
+                // name - no reader could find it otherwise; an installed face is left to the
+                // reader instead, as a plain by-name reference.
+                if (SourceFontData is not null && FontRepository.OpenedProgram(FontName ?? string.Empty) is not null)
+                    KeepMaterialisedWhole();
+                else
+                    UnembedMaterialised();
             }
         }
     }
@@ -407,6 +411,19 @@ public class FontInfo
     {
         _materialised ??= [];
         _materialised.Add((doc, fontDict, bareName, descriptor, fontFileObjNum));
+    }
+
+    /// <summary>Every font resource created from this font keeps its whole program at the
+    /// save, and is named without a subset tag.</summary>
+    private void KeepMaterialisedWhole()
+    {
+        if (_materialised is null) return;
+        foreach (var (doc, fontDict, bareName, descriptor, _) in _materialised)
+        {
+            doc.KeepReplacementFontWhole(fontDict);
+            fontDict.Set("BaseFont", new PdfName(bareName));
+            descriptor?.Set("FontName", new PdfName(bareName));
+        }
     }
 
     /// <summary>Turn every font resource created from this font into a by-name reference:
@@ -698,8 +715,33 @@ public class FontInfo
     /// <summary>
     /// Measure the width of a string in points, given a font size.
     /// </summary>
-    public double MeasureString(string text, double fontSize) =>
-        MeasuresByOwnProgram ? SourceFontData!.MeasureString(text, fontSize) : Metrics.MeasureString(text, fontSize);
+    public double MeasureString(string text, double fontSize)
+    {
+        if (MeasuresByOwnProgram) return SourceFontData!.MeasureString(text, fontSize);
+        if (SourceFontData?.TtfData is { Length: > 12 } && Metrics.IsStandard14 && text.Any(BeyondSingleByteCodes))
+            return MeasureBeyondSingleByteCodes(text, fontSize);
+        return Metrics.MeasureString(text, fontSize);
+    }
+
+    /// <summary>A character no single-byte (WinAnsi) code carries.</summary>
+    private static bool BeyondSingleByteCodes(char ch) => ch >= 128 && Cp1252.TryGetByte(ch) is null;
+
+    /// <summary>A face measured by Standard-14 metrics (Arial by Helvetica's) whose text holds characters past
+    /// those metrics' codes: those characters take the advance of the face's own glyph, the rest the metrics'
+    /// widths. Every such character measured as a question mark (Cyrillic, Hangul and Han in Arial alike).</summary>
+    private double MeasureBeyondSingleByteCodes(string text, double fontSize)
+    {
+        double total = 0;
+        var run = new System.Text.StringBuilder();
+        foreach (var ch in text)
+        {
+            if (!BeyondSingleByteCodes(ch)) { run.Append(ch); continue; }
+            if (run.Length > 0) { total += Metrics.MeasureString(run.ToString(), fontSize); run.Clear(); }
+            total += SourceFontData!.MeasureString(ch.ToString(), fontSize);
+        }
+        if (run.Length > 0) total += Metrics.MeasureString(run.ToString(), fontSize);
+        return total;
+    }
 
     /// <summary>A font opened from a file or found among the installed ones is a bare
     /// dictionary with no /Widths: unless its name is a Standard-14 face, its metrics would

@@ -20,6 +20,11 @@ public sealed partial class TableAbsorber
     /// aligned lines of a single cell are a list, not columns.</summary>
     private const int MinTextColumnRows = 2;
 
+    /// <summary>In rows whose text runs across the column positions ruled elsewhere
+    /// the text is all there is to tell their columns by: a heading and the first line
+    /// of one item set apart by white that overlaps are two columns.</summary>
+    private const int MinOpenColumnLines = 2;
+
     /// <summary>Cells whose sides differ by no more than this share a ruled column.</summary>
     private const double SameColumnTolerance = 0.5;
 
@@ -28,7 +33,8 @@ public sealed partial class TableAbsorber
     /// <summary>Split the cells of each ruled column of each table at the text
     /// column boundaries found in it. Tables without such boundaries are returned
     /// as they are.</summary>
-    private static void SplitUnruledColumns(List<AbsorbedTable> tables, List<TextFragment> fragments)
+    private static void SplitUnruledColumns(List<AbsorbedTable> tables, List<TextFragment> fragments,
+        HashSet<AbsorbedCell> opened)
     {
         for (var t = 0; t < tables.Count; t++)
         {
@@ -44,7 +50,8 @@ public sealed partial class TableAbsorber
             {
                 if (cell.Rect is not { } cr || cuts.Any(c => SameColumn(c.left, c.right, cr))) continue;
                 var text = ColumnTextSpans(table, cr, inside);
-                cuts.Add((cr.LLX, cr.URX, TextColumnBoundaries(text), text));
+                var open = table.Rows.SelectMany(r => r.Cells).Any(c => opened.Contains(c) && SameColumn(cr.LLX, cr.URX, c.Rect!));
+                cuts.Add((cr.LLX, cr.URX, TextColumnBoundaries(text, open), text));
             }
             cuts.RemoveAll(c => c.xs.Count == 0);
             if (cuts.Count == 0) continue;
@@ -87,31 +94,41 @@ public sealed partial class TableAbsorber
             foreach (var cell in table.Rows[r].Cells)
             {
                 if (cell.Rect is not { } cr || !SameColumn(column.LLX, column.URX, cr)) continue;
-                var mine = fragments.Where(f => CentreInside(f.Rectangle!, cr))
-                    .OrderByDescending(f => f.Rectangle!.LLY).ToList();
-                foreach (var lineFragments in GroupByValue(mine, f => -f.Rectangle!.LLY, BorderlessLineTolerance))
-                {
-                    line++;
-                    var first = true;
-                    foreach (var fr in lineFragments.Select(f => f.Rectangle!).OrderBy(fr => fr.LLX))
-                    {
-                        var gap = TextColumnGapEm * (fr.URY - fr.LLY);
-                        if (!first && fr.LLX - spans[^1].X2 < gap)
-                            spans[^1] = spans[^1] with { X2 = Math.Max(spans[^1].X2, fr.URX) };
-                        else
-                            spans.Add(new TextSpan(fr.LLX, fr.URX, r, line, fr.URY - fr.LLY));
-                        first = false;
-                    }
-                }
+                AddLineSpans(fragments.Where(f => CentreInside(f.Rectangle!, cr)), r, ref line, spans);
             }
         }
         return spans;
     }
 
+    /// <summary>Add the spans of each line of <paramref name="fragments"/>, top line
+    /// first: fragments of a line closer than a column gap are one span. A line is the
+    /// fragments whose bottoms agree.</summary>
+    private static void AddLineSpans(IEnumerable<TextFragment> fragments, int row, ref int line, List<TextSpan> spans)
+    {
+        var mine = fragments.OrderByDescending(f => f.Rectangle!.LLY).ToList();
+        foreach (var lineFragments in GroupByValue(mine, f => -f.Rectangle!.LLY, BorderlessLineTolerance))
+        {
+            line++;
+            var first = true;
+            foreach (var fr in lineFragments.Select(f => f.Rectangle!).OrderBy(fr => fr.LLX))
+            {
+                var gap = TextColumnGapEm * (fr.URY - fr.LLY);
+                if (!first && fr.LLX - spans[^1].X2 < gap)
+                    spans[^1] = spans[^1] with { X2 = Math.Max(spans[^1].X2, fr.URX) };
+                else
+                    spans.Add(new TextSpan(fr.LLX, fr.URX, row, line, fr.URY - fr.LLY));
+                first = false;
+            }
+        }
+    }
+
     /// <summary>The x positions, left to right, where a strip of white separates the
     /// spans of enough lines in enough rows. Each is the middle of the strip those
-    /// lines share.</summary>
-    private static List<double> TextColumnBoundaries(List<TextSpan> spans)
+    /// lines share. In an <paramref name="open"/> column - rows whose text ran across
+    /// the columns ruled elsewhere - two lines will do, and the strip they share
+    /// need not be a column gap wide: a heading centred over its column leaves its
+    /// white beside the figures' white, not on it.</summary>
+    private static List<double> TextColumnBoundaries(List<TextSpan> spans, bool open)
     {
         // The white between consecutive spans of a line.
         var gaps = new List<TextSpan>();
@@ -130,13 +147,20 @@ public sealed partial class TableAbsorber
             // A strip already cut (a ragged left edge seeds it once per line) is not cut again.
             if (result.Any(cut => cut > x1 && cut <= x2)) continue;
             // The strip the lines share must itself be as wide as a column gap.
-            if (x2 - x1 < TextColumnGapEm * gaps[order].Height) continue;
-            if (members.Count < MinTextColumnLines
+            if (!open && x2 - x1 < TextColumnGapEm * gaps[order].Height) continue;
+            if (members.Count < (open ? MinOpenColumnLines : MinTextColumnLines)
                 || members.Select(i => gaps[i].Row).Distinct().Count() < MinTextColumnRows)
                 continue;
             var x = (x1 + x2) / 2;
-            // More lines must be separated here than run across.
-            if (spans.Count(s => s.X1 < x && s.X2 > x) >= members.Count) continue;
+            // More lines must be separated here than run across; in an open column
+            // no line of the rows separated here may run across, whatever the rows
+            // around them (a note set across the whole width) do.
+            if (open)
+            {
+                var rows = members.Select(i => gaps[i].Row).ToHashSet();
+                if (spans.Any(s => rows.Contains(s.Row) && s.X1 < x && s.X2 > x)) continue;
+            }
+            else if (spans.Count(s => s.X1 < x && s.X2 > x) >= members.Count) continue;
             result.Add(x);
         }
         result.Sort();

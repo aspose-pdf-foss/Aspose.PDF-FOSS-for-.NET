@@ -125,7 +125,7 @@ public partial class TextFragment
         _text = bt.newText;
         foreach (var s in _segments)
         {
-            s.Position = new Position(s.Position!.XIndent + bt.dx, s.Position.YIndent + bt.dy);
+            s.SetPositionModel(new Position(s.Position!.XIndent + bt.dx, s.Position.YIndent + bt.dy));
             s.Rectangle = new Rectangle(s.Rectangle!.LLX + bt.dx, s.Rectangle.LLY + bt.dy,
                 s.Rectangle.URX + bt.dx, s.Rectangle.URY + bt.dy);
         }

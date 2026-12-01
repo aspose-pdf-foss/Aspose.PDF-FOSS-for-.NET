@@ -29,6 +29,19 @@ internal sealed partial class PdfString : PdfObject
         return DecodePdfDocEncoding(Value);
     }
 
+    /// <summary>Whether the string reads as <paramref name="text"/> (see <see cref="ToText"/>), told without writing its
+    /// text out where it is in PDFDocEncoding: a name tree is walked key by key for every name looked up in it.</summary>
+    public bool TextIs(string text)
+    {
+        var marked = Value.Length >= 2 && (Value[0] == 0xFE && Value[1] == 0xFF || Value[0] == 0xFF && Value[1] == 0xFE)
+                     || Value.Length >= 3 && Value[0] == 0xEF && Value[1] == 0xBB && Value[2] == 0xBF;
+        if (marked) return ToText() == text;
+        if (Value.Length != text.Length) return false;
+        for (var i = 0; i < Value.Length; i++)
+            if (PdfDocEncodingTable[Value[i]] != text[i]) return false;
+        return true;
+    }
+
     // PDFDocEncoding → Unicode (PDF 32000:2008 Annex D.2). Bytes 0x00-0x17 and
     // 0x20-0x7E match ASCII; 0x18-0x1F and 0x80-0xA0 are PDFDocEncoding-specific; 0xA1-0xFF
     // match ISO Latin-1 (with 0xAD undefined, mapped to U+00AD for round-trip safety).

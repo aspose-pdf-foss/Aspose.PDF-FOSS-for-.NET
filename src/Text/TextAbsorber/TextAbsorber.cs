@@ -198,6 +198,16 @@ public sealed partial class TextAbsorber
     // so the fragment absorber's replay can re-append them after the trim.
     internal int TrailingBlankRows;
 
+    // The pages visited through this absorber, and the page separators standing at the end of the text - one
+    // per text-less page after the last text (probed: text on page 1 of eight reads as the text and seven line
+    // breaks): the getters trim the line sentinels and keep these.
+    private int _pagesVisited;
+    private int _trailingPageSeparators;
+    private bool _lastPageHadText;
+
+    private string TrailingPageSeparators => _trailingPageSeparators > 0
+        ? new StringBuilder().Insert(0, "\r\n", _trailingPageSeparators).ToString() : "";
+
     private int _breaksAfterLastGlyph;    // streaming line breaks since the last show op
 
     private int _lastBreakPos = -1;       // _text.Length right after the last streaming break
@@ -292,15 +302,15 @@ public sealed partial class TextAbsorber
     {
         get
         {
-            if (_anyReconstructed) return _text.ToString().TrimEnd('\r', '\n');
+            if (_anyReconstructed) return _text.ToString().TrimEnd('\r', '\n') + TrailingPageSeparators;
             if (ExtractionOptions?.FormattingMode == TextExtractionOptions.TextFormattingMode.Raw)
-                return _text.ToString().TrimStart().TrimEnd('\r', '\n');
+                return _text.ToString().TrimStart().TrimEnd('\r', '\n') + TrailingPageSeparators;
             // Pure keeps a first line's leading grid pad (a page whose top
             // row starts deep in the grid pads to its column, like every
             // other line) — a rectangle window included, which pads against
             // its own observed minX (an indented header leads its
             // window); only line sentinels trim.
-            return _text.ToString().Trim('\r', '\n');
+            return _text.ToString().Trim('\r', '\n') + TrailingPageSeparators;
         }
     }
 
@@ -309,7 +319,7 @@ public sealed partial class TextAbsorber
     /// spaces from the source glyph stream). Used by LowCode extractors that
     /// need exact byte parity with the content stream.
     /// </summary>
-    internal string RawText => _text.ToString().TrimEnd('\r', '\n');
+    internal string RawText => _text.ToString().TrimEnd('\r', '\n') + TrailingPageSeparators;
 
     /// <summary>
     /// Gets or sets the text extraction options.
@@ -369,7 +379,14 @@ public sealed partial class TextAbsorber
 
         // Pages joined through repeated Visit calls separate with a line
         // break — page N+1's first row never continues page N's last row.
-        if (_text.Length > 0 && _text[^1] != '\n')
+        // A text page's trailing line sentinels become the one separator before the next page (probed: a page
+        // ending in two textless advances reads as its text and one line break before the blank page after it).
+        if (_pagesVisited > 0 && _lastPageHadText)
+        {
+            while (_text.Length > 0 && (_text[^1] == '\r' || _text[^1] == '\n')) _text.Length--;
+            _text.Append("\r\n");
+        }
+        else if (_text.Length > 0 && _text[^1] != '\n')
             _text.Append("\r\n");
 
         ResetPageVisitState(pv);
@@ -384,6 +401,9 @@ public sealed partial class TextAbsorber
             // The rebuild replaced the streamed text (with any masked spaces in it); its
             // grid rows have no trailing textless advances to replay.
             TrailingBlankRows = 0;
+            _trailingPageSeparators = 0;
+            _lastPageHadText = true;
+            _pagesVisited++;
             return;
         }
 
@@ -392,6 +412,22 @@ public sealed partial class TextAbsorber
         // reference emits "  Western Cherokee" for the x=42 rows of a window
         // whose leftmost kept line starts at x=36; probed).
         FinishPageVisit(pv);
+        // A text-less page after the first is one more separator, standing until a page adds text (probed:
+        // text on page 1 of eight reads as the text and seven line breaks; a blank page between two text
+        // pages reads as one more line break than the sentinel its predecessor ended with).
+        // (a page after the first that opens with textless advances: those line breaks duplicate the
+        //  separator before it - probed, the blank page between two pages of the same text reads as three
+        //  line breaks, not four)
+        if (_pagesVisited > 0)
+        {
+            var lead = 0;
+            while (pv.textStart + lead < _text.Length && (_text[pv.textStart + lead] == '\r' || _text[pv.textStart + lead] == '\n')) lead++;
+            if (lead > 0) _text.Remove(pv.textStart, lead);
+        }
+        _lastPageHadText = _text.Length > pv.textStart;
+        if (_lastPageHadText) _trailingPageSeparators = 0;
+        else if (_pagesVisited > 0) { _text.Append("\r\n"); _trailingPageSeparators++; }
+        _pagesVisited++;
         // With SearchInAnnotations the annotations' appearance streams are read after the page's content,
         // as the fragment absorber reads them.
         if (TextSearchOptions.SearchInAnnotations) VisitAnnotationAppearances(page);
@@ -621,6 +657,36 @@ public sealed partial class TextAbsorber
     /// to the plain extraction path — except under a FLIPPED page CTM ("1 0 0 -1 0 H cm",
     /// text-space Y growing downward), where raw Ys would sort bottom-up: there the stored
     /// sum becomes the device Y (cmD·rawY + cmTy).</summary>
+    // The PAGE-space baseline the last text op rendered at, and the cm translation it was shown
+    // under, across form XObjects (each form walks with its own state): a row placed by its own
+    // cm - one q/cm/BT per line, a flattened widget's appearance - reaches its text with a Td of
+    // 0, so only the page-space baseline tells it from the row before.
+    private double _lastRenderedPageY = double.NaN;
+    private double _lastRenderedCmTy = double.NaN;
+
+    /// <summary>Where the text just shown sits: its text-space row, the cm translation it was shown
+    /// under, and the page-space baseline the two make, which the row-break tests read.</summary>
+    private void MarkRendered(ExtractState xs, double rowY)
+    {
+        xs.lastRenderedY = rowY;
+        xs.lastRenderedCmTy = xs.localCmTy;
+        _lastRenderedCmTy = xs.localCmTy;
+        _lastRenderedPageY = rowY + LineCmAdjust(xs.depth, xs.localCmD, xs.localCmTy, rowY);
+    }
+
+    /// <summary>A Td that moves the row by nothing in text space still starts a new row when the
+    /// block was placed by its own cm: the page-space baseline left the one the last text rendered
+    /// on, the way the Tm handler reads a cm-stepped page. Rows under one and the same cm keep the
+    /// text-space verdict.</summary>
+    private bool CmPlacedRowMoved(ExtractState xs)
+    {
+        if (xs.tmRotated || double.IsNaN(_lastRenderedPageY)) return false;
+        var threshold = Math.Max(1.0, xs.fontSize * 0.3 * (xs.tmD > 0 ? xs.tmD : 1.0));
+        if (Math.Abs(xs.localCmTy - _lastRenderedCmTy) <= threshold) return false;
+        var pageY = xs.tmY + LineCmAdjust(xs.depth, xs.localCmD, xs.localCmTy, xs.tmY);
+        return Math.Abs(pageY - _lastRenderedPageY) > threshold;
+    }
+
     private static double LineCmAdjust(int depth, double cmD, double cmTy, double rawY)
     {
         // Inside a Form XObject (depth > 0) only the accumulated CTM TRANSLATION

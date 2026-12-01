@@ -23,7 +23,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         if (isImageMask)
         {
             var rgbaM = new byte[imgW * imgH * 4];
-            byte fr = (byte)(state.FillR * 255), fg = (byte)(state.FillG * 255), fb = (byte)(state.FillB * 255);
+            byte fr = ColorByte.Of(state.FillR), fg = ColorByte.Of(state.FillG), fb = ColorByte.Of(state.FillB);
             var invert = dict.Get("Decode") is PdfArray dm && dm.Count >= 2 && NumFrom(dm[0]) > NumFrom(dm[1]);
             int paintBit = invert ? 1 : 0;
             long rb = (imgW + 7) / 8;
@@ -291,11 +291,11 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         var csInfo = ResolveImageColorSpace(dict.Get("ColorSpace"), ctx.Reader);
         var cs = csInfo.BaseName;
         if (cs == "DeviceRGB" && bpc == 8 && decoded.Length >= imgW * imgH * 3)
-            BlitRGB(ctx, decoded, imgW, imgH, px, py, pw, ph, null, 0, 0, state.FillAlpha);
+            BlitRGB(ctx, decoded, imgW, imgH, px, py, pw, ph, null, 0, 0, state.FillAlpha, flipY, flipX);
         else if (cs == "DeviceGray" && bpc == 8 && decoded.Length >= imgW * imgH)
-            BlitGray(ctx, decoded, imgW, imgH, px, py, pw, ph, null, 0, 0, state.FillAlpha);
+            BlitGray(ctx, decoded, imgW, imgH, px, py, pw, ph, null, 0, 0, state.FillAlpha, flipY, flipX);
         else if (bpc == 1)
-            BlitBilevel(ctx, decoded, imgW, imgH, px, py, pw, ph, GrayDecodeInverts(dict));
+            BlitBilevel(ctx, decoded, imgW, imgH, px, py, pw, ph, GrayDecodeInverts(dict), flipY, flipX);
     }
 
     /// <summary>True when a DeviceGray image's /Decode array reverses the default [0 1]

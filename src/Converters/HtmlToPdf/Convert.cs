@@ -55,7 +55,15 @@ internal static partial class HtmlToPdfConverter
         var outerBase = DocumentBaseHref;
         HoistedPayloads = null;
         DocumentBaseHref = ReadBaseHref(html);
-        try { return WithFetchSession(options, () => ConvertMarkup(HoistBase64Payloads(html), options)); }
+        var ownFaces = ReadDocumentFaces(html, options);
+        using var entered = ownFaces?.Enter();
+        try
+        {
+            var document = WithFetchSession(options, () => PruneUnusedStandardFonts(ConvertMarkup(HoistBase64Payloads(html), options)));
+            // (what the conversion leaves to the save - a grid's cells, a paragraph - lays out in the same faces)
+            document.OwnFaces = ownFaces;
+            return document;
+        }
         finally { HoistedPayloads = outer; DocumentBaseHref = outerBase; }
     }
 
@@ -93,6 +101,8 @@ internal static partial class HtmlToPdfConverter
         // element there (an exported page's photo rides one), and rewriting it
         // to <img> silently drops the picture from the SVG render.
         html = ReplaceOutsideSvg(html, @"<image\b", "<img");
+        // (an attribute presence test of the sheet - `.title[_ngcontent-c1]` - reads as a class every flow matches)
+        html = PresenceAttributesAsClasses(html);
         html = SafeRegex.Replace(TableWithBareBorder, html, m => SafeRegex.Replace(BareBorderOrQuoted, m.Value,
             part => part.Groups[1].Success ? part.Value : "border=\"1\""));
         html = SafeRegex.Replace(ParagraphsAheadOfTableRows, html, "$2$1");
@@ -135,6 +145,11 @@ internal static partial class HtmlToPdfConverter
                     .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
                 + m.Groups[2].Value,
             RegexOptions.IgnoreCase);
+        // A style attribute's var() reads the document's custom properties as a sheet rule's does: every
+        // inline-style reader sees the resolved value (color:var(--solid) is red, not a colour keyword
+        // read out of the variable's name).
+        cv.html = ResolveInlineStyleVars(cv.html);
+        cv.linkBase = LinkBase(cv.html, options?.BasePath);
         cv.wikiExportDoc =cv.html.Contains("mw-parser-output", StringComparison.Ordinal) && cv.html.Contains("mw-list-item", StringComparison.Ordinal) && cv.html.Contains("load.php", StringComparison.Ordinal);
         if (cv.wikiExportDoc)
         {
@@ -146,8 +161,13 @@ internal static partial class HtmlToPdfConverter
         // their rules — a browser applies a linked stylesheet identically to an inline one.
         // Resolved through the same loader as images (CustomLoaderOfExternalResources first,
         // then the BasePath); an unreachable stylesheet leaves the tag untouched.
-        if (ConvertPageSetup(options, cv) is { } setupDoc) return setupDoc;
-        if (ConvertBodyScan(options, cv) is { } scanDoc) return scanDoc;
+        // (the flow a page takes is chosen on the installed faces, as before its own faces were read: they draw
+        //  its text on that flow, they do not move it to another one)
+        using (Text.FontRepository.DocumentFaces.Suspend())
+        {
+            if (ConvertPageSetup(options, cv) is { } setupDoc) return setupDoc;
+            if (ConvertBodyScan(options, cv) is { } scanDoc) return scanDoc;
+        }
         if (ConvertBlockBuild(options, cv) is { } buildDoc) return buildDoc;
         return ConvertRenderPages(options, cv);
     }

@@ -105,8 +105,15 @@ public partial class TextBoxField
         apStream.Dict.Set("Matrix", m);
     }
 
-    private protected void RegenerateAppearance(string text)
+    /// <summary>A field whose value is drawn as a symbol rather than as text (a barcode field) writes its own
+    /// appearance here, on its bare widget kids too, and answers true; the text appearance is then not built.</summary>
+    private protected virtual bool TryWriteSymbolAppearance(string text) => false;
+
+    /// <summary>Rebuilds the appearance for <paramref name="text"/>; true when the field drew its value as its
+    /// symbol, its bare widget kids included.</summary>
+    private protected bool RegenerateAppearance(string text)
     {
+        if (TryWriteSymbolAppearance(text)) return true;
         var ap = new TextBoxAppearanceState();
         ResolveAppearanceInputs(ap, text);
 
@@ -138,6 +145,7 @@ public partial class TextBoxField
                       ap.textBody + "ET\nQ\nEMC\n";
         }
         WriteAppearanceStream(ap);
+        return false;
     }
 
     /// <summary>Resolve the field's effective /DA: its own, else the nearest /Parent that

@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using Aspose.Pdf.Core;
 using Aspose.Pdf.IO;
+using Aspose.Pdf.Operators;
 
 namespace Aspose.Pdf.Facades;
 
@@ -178,6 +179,9 @@ public sealed partial class PdfFileEditor
                     foreach (var item in shared) own.Add(item);
                     added.Dict.Set("Contents", own);
                 }
+                // (the band's text is settled on the page's own content, before the clip streams
+                //  are put around it - they stay streams of their own, as a reader of the page expects)
+                DropTextOutsideBand(added, bandBottom, bandTop);
                 added.PrependContentStream(System.Text.Encoding.ASCII.GetBytes(clip));
                 added.AddContentStream(System.Text.Encoding.ASCII.GetBytes("\nQ"));
 
@@ -187,6 +191,55 @@ public sealed partial class PdfFileEditor
                 ClipAnnotationsToBand(added, bandBottom, bandTop, dy);
             }
         }
+    }
+
+    /// <summary>The text the band does not show is taken out of the band page's content, not only clipped
+    /// away: a reader of the page - a text absorber, a search - then finds on each band what the band shows,
+    /// as it does on the source page. A show stays with the band its baseline falls in; text a form
+    /// XObject draws stays with the form. The band is given in the page's own space; the content is
+    /// written back at once, so the band's clip can go around it as a stream of its own.</summary>
+    private static void DropTextOutsideBand(Page page, double bottom, double top)
+    {
+        var ctm = new Matrix(1, 0, 0, 1, 0, 0);
+        var saved = new Stack<Matrix>();
+        var line = new Matrix(1, 0, 0, 1, 0, 0);
+        var leading = 0.0;
+        var outside = new List<Operator>();
+        foreach (var op in page.Contents)
+        {
+            switch (op)
+            {
+                case GSave: saved.Push(ctm); break;
+                case GRestore: if (saved.Count > 0) ctm = saved.Pop(); break;
+                case ConcatenateMatrix cm: ctm = cm.Matrix.Multiply(ctm); break;
+                case BT: line = new Matrix(1, 0, 0, 1, 0, 0); break;
+                case SetTextMatrix tm: line = tm.Matrix; break;
+                case MoveTextPosition td: line = new Matrix(1, 0, 0, 1, td.X, td.Y).Multiply(line); break;
+                case MoveTextPositionSetLeading tD:
+                    leading = -tD.Y;
+                    line = new Matrix(1, 0, 0, 1, tD.X, tD.Y).Multiply(line);
+                    break;
+                case SetTextLeading tl: leading = tl.Leading; break;
+                case MoveToNextLine: line = new Matrix(1, 0, 0, 1, 0, -leading).Multiply(line); break;
+                case MoveToNextLineShowText or SetSpacingMoveToNextLineShowText:
+                    line = new Matrix(1, 0, 0, 1, 0, -leading).Multiply(line);
+                    if (!InBand(line, ctm, bottom, top)) outside.Add(op);
+                    break;
+                case TextShowOperator:
+                    if (!InBand(line, ctm, bottom, top)) outside.Add(op);
+                    break;
+            }
+        }
+        if (outside.Count == 0) return;
+        page.Contents.Delete(outside);
+        page.Contents.FlushToPage();
+    }
+
+    /// <summary>Whether the text line's origin, on the page, lies in the band.</summary>
+    private static bool InBand(Matrix line, Matrix ctm, double bottom, double top)
+    {
+        var y = line.Multiply(ctm).F;
+        return y >= bottom && y < top;
     }
 
     /// <summary>Stream overload of <see cref="AddPageBreak(Document, Document, PageBreak[])"/>.

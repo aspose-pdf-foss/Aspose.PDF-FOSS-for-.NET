@@ -45,7 +45,7 @@ public partial class TextFragment
             lf.TextState.Std14Widths = rr.substWidths;
         }
         lf.TextState.SourceTmScale = rr.sx;
-        lf.Position = new Position(x, y);
+        lf.SetPositionModel(new Position(x, y));
         return lf;
     }
 
@@ -91,7 +91,7 @@ public partial class TextFragment
             seg.TextState.FontName = TextState.FontName;
             seg.TextState.Font = rr.font;
             seg.Owner = this;
-            seg.Position = new Position(rect.LLX, i == 0 ? rr.firstBaseline : rr.gridFirst - i * rr.leading);
+            seg.SetPositionModel(new Position(rect.LLX, i == 0 ? rr.firstBaseline : rr.gridFirst - i * rr.leading));
             seg.TextState.OwnerSegment = seg;
             _segments.Add(seg);
         }

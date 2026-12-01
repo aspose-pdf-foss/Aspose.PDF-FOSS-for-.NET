@@ -219,9 +219,12 @@ public sealed partial class Document
                 var paintState = st.RenderingMode != 0 || st.ExplicitStrokingColor is not null
                     || st.FormattingOptions is { SyntheticBoldPen: > 0 } or { Skew: not 0 } or { Slope: not 0 } or { SyntheticItalicLean: not 0 }
                     ? st : fragState;
-                var rise = st.TextRise != 0 ? st.TextRise : fragState.TextRise;
+                // A sub- or superscript run - the segment's own, else the paragraph's - draws
+                // smaller and off the baseline; the line box stays the base size's.
+                var script = st.Superscript || st.Subscript ? st : fragState;
+                var rise = (st.TextRise != 0 ? st.TextRise : fragState.TextRise) + Text.TextBuilder.ScriptRise(script, fs);
                 var scale = ScaleOf(st.HorizontalScalingTouched ? st : fragState);
-                runs.Add(new SegmentRun(text, Text.TextBuilder.MapToStandard14Public(st), fs,
+                runs.Add(new SegmentRun(text, Text.TextBuilder.MapToStandard14Public(st), Text.TextBuilder.ScriptSize(script, fs),
                     fs + Math.Max(0, spacing), ascentEm, descentEm,
                     st.ForegroundColor ?? fragState.ForegroundColor,
                     st.CharacterSpacing != 0 ? st.CharacterSpacing : fragState.CharacterSpacing,

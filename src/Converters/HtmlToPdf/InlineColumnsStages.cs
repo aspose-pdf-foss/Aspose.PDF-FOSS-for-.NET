@@ -8,9 +8,15 @@ internal static partial class HtmlToPdfConverter
     /// <summary>Writes the flowed lines into the column: each run at its pen, justified lines spreading the slack over their word gaps, the column advancing by the line pitch.</summary>
     private static void EmitInlineColumnFlow(InlineColumnsState ic)
     {
+        // A flow that fits one page balances its columns (CSS column-fill: balance), each column
+        // taking an Nth of the lines; a longer flow fills every column to the page bottom and pours on.
+        var linesPerColumn = Math.Max(1, (int)Math.Floor((ic.bottom - ic.marginTop) / ic.lineH + 1e-6));
+        var balancedLines = ic.flow.Count <= linesPerColumn * ic.nCols
+            ? (int)Math.Ceiling((double)ic.flow.Count / ic.nCols) : int.MaxValue;
+        var linesInColumn = 0;
         foreach (var (runs, justify) in ic.flow)
         {
-            if (ic.y + ic.lineH > ic.bottom + 0.01)
+            if (ic.y + ic.lineH > ic.bottom + 0.01 || linesInColumn >= balancedLines)
             {
                 if (++ic.col >= ic.nCols)
                 {
@@ -19,7 +25,9 @@ internal static partial class HtmlToPdfConverter
                     ic.col = 0;
                 }
                 ic.y = ic.marginTop;
+                linesInColumn = 0;
             }
+            linesInColumn++;
             var colX = ic.marginX + ic.col * (ic.colW + ic.gap);
             foreach (var (dx, text, bold) in runs)
             {
@@ -54,6 +62,26 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>Collects the flow from the inline markup: each block's runs wrapped to the column width, blank lines between blocks, justified where the style says so.</summary>
     private static void CollectInlineColumnRuns(InlineColumnsState ic)
+    {
+        CollectInlineColumnBlocks(ic);
+        // A container holding bare text - no paragraph, no table (the escaped markup a
+        // content system drops into its column box) - pours that text as one paragraph,
+        // centred line by line when the container asks for it.
+        if (ic.flow.Count > 0) return;
+        var close = SafeRegex.Match(ic.body, @"</div\s*>", RegexOptions.IgnoreCase);
+        var inner = close.Success ? ic.body[..close.Index] : ic.body;
+        var bare = CollapseWs(DecodeEntities(SafeRegex.Replace(inner, @"<[^>]+>", " "))).Trim();
+        if (bare.Length == 0) return;
+        var centred = SafeRegex.IsMatch(ic.contM.Groups["st"].Value, @"text-align\s*:\s*center", RegexOptions.IgnoreCase);
+        foreach (var line in MeasuredWordWrap(bare, ic.colW, ic.face, ic.fs))
+        {
+            var dx = centred ? Math.Max(0, (ic.colW - MeasureFaceText(ic.face, line, ic.fs)) / 2) : 0;
+            ic.flow.Add((new List<(double, string, bool)> { (dx, line, false) }, false));
+        }
+    }
+
+    /// <summary>The container's paragraphs and percent-width tables, in order, as lines of the flow.</summary>
+    private static void CollectInlineColumnBlocks(InlineColumnsState ic)
     {
         foreach (var groups in SafeRegex.Matches(ic.body, @"<(p|table)\b([^>]*)>([\s\S]*?)</\1\s*>",
                      RegexOptions.IgnoreCase).Select(im => im.Groups))

@@ -251,12 +251,28 @@ public partial class Table
 #pragma warning disable S3267 // a step loop: each call does the work and returns false to stop - as a LINQ predicate the side effects would hide in a query
         foreach (var paragraph in pc.cell.Paragraphs)
 #pragma warning restore S3267
-            if (!BuildRowPlanParagraph(paragraph, pc, rp, col, row, colWidths, svgFillHeight)) break;
+            if (!BuildRowPlanParagraph(paragraph is Heading heading ? CellTextOf(heading) : paragraph,
+                    pc, rp, col, row, colWidths, svgFillHeight)) break;
         StampLeading(pc.lines, pc.paraLineStart, pc.paraLeading);
         StampDeclaredLineBox(pc.lines, pc.paraLineStart, pc.paraLineBox);
         if (pc.genPendingBottom > 0)
             pc.lines.Add(new CellLine { Text = "", BoxH = pc.genPendingBottom, MarginSpacer = true });
         }
+    }
+
+    /// <summary>A heading in a cell is the cell's text: its segments in their own states over the
+    /// heading's, as a text fragment would lay them. Headings in cells used to draw nothing.</summary>
+    private static TextFragment CellTextOf(Heading heading)
+    {
+        var text = new TextFragment();
+        text.TextState.ApplyChangesFrom(heading.TextState);
+        foreach (TextSegment segment in heading.Segments)
+        {
+            var copy = new TextSegment(segment.Text);
+            copy.TextState.ApplyChangesFrom(segment.TextState);
+            text.Segments.Add(copy);
+        }
+        return text;
     }
 
     /// <summary>Row plan column: the grid column mapped to its cell; a span-covered column plans blank.</summary>

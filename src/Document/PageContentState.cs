@@ -41,7 +41,7 @@ private sealed class PageContentState
     // page number must reflect the page its heading FINALLY landed on
     // (content pagination / IsInNewPage moves headings onto pages that do
     // not exist while the TOC page itself is being laid out).
-    public List<(Page tocPage, string fontName, List<Page> contPages, List<(int slot, byte[] preLeader, double textEnd, double lastY, double entrySize, string entryFace, Text.TabLeaderType leader, double rightStop, bool showNumbers, bool underline, string prefix, double x0, Page? destPage, int fallbackIdx, Rectangle linkRect, Heading heading, string lastLine, double lastX, System.Func<string, double>? measure)> entries)> pendingTocEmits = null!;
+    public List<(Page tocPage, string fontName, List<Page> contPages, List<(int slot, byte[] preLeader, double textEnd, double lastY, double entrySize, TocEntryFace entryFace, Text.TabLeaderType leader, double rightStop, bool showNumbers, bool underline, string prefix, double x0, Page? destPage, int fallbackIdx, Rectangle linkRect, Heading heading, string lastLine, double lastX)> entries)> pendingTocEmits = null!;
     // Snapshot pages: if a paragraph handler (e.g. Image overflow)
     // appends a new Page mid-loop, the live collection mutates.
     public List<Page> pagesSnapshot = null!;

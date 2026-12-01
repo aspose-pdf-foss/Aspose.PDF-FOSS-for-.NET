@@ -51,11 +51,11 @@ public sealed partial class PdfFileSignature
     /// <summary>Verify a signature with explicit options + return a
     /// <see cref="Security.ValidationResult"/> describing the outcome.
     /// Honours <see cref="Security.ValidationOptions.CheckCertificateChain"/>
-    /// + ValidationMode/Method. Revocation checks (OCSP/CRL) are accepted
-    /// for surface compatibility but the FOSS build only runs the
-    /// cryptographic-bytes check — when ValidationMode is Strict and
-    /// revocation is requested, results are reported Unknown rather than
-    /// falsely Valid.</summary>
+    /// + ValidationMode/Method: revocation is checked through the sources
+    /// the method names (OCSP responders, CRL distribution points) - a
+    /// revoked certificate is Invalid, and a check that cannot be made is
+    /// Undefined with its reason, failing the verification only when
+    /// ValidationMode is Strict.</summary>
     public bool VerifySignature(string signName, Security.ValidationOptions options,
         out Security.ValidationResult validationResult)
     {
@@ -302,8 +302,9 @@ public sealed partial class PdfFileSignature
     /// <see cref="Security.SignerChainTrust"/>; a chain that does not reach a trusted
     /// root is Undefined. Under Strict that also fails the verify; under OnlyCheck
     /// the verify still reports the bytes result.</item>
-    /// <item>Revocation (OCSP/CRL) is not implemented: a non-Auto method is Undefined
-    /// with its own message, failing the verify only under Strict.</item>
+    /// <item>Revocation: the method's sources are asked (<see cref="Security.RevocationChecker"/>) - a
+    /// revoked certificate is Invalid; a check that could not be made is Undefined with its reason,
+    /// failing the verify only under Strict.</item>
     /// </list></summary>
     /// <returns>Whether the signature passes under the options, and the result that says why.</returns>
     private (bool valid, Security.ValidationResult result) Validate(bool ok, Security.ValidationOptions? options, string signName)
@@ -317,15 +318,20 @@ public sealed partial class PdfFileSignature
                 : new Security.ValidationResult(Security.ValidationStatus.Undefined,
                     "No validation requested (ValidationMode.None)."));
         var strict = options.ValidationMode == Security.ValidationMode.Strict;
-        if (options.CheckCertificateChain && UntrustedChainReason(signName) is { } why)
+        var (certs, when) = SignerCertificates(signName);
+        if (options.CheckCertificateChain && Security.SignerChainTrust.UntrustedReason(certs, when) is { } why)
             return (!strict, new Security.ValidationResult(Security.ValidationStatus.Undefined,
                 $"Signature {signName} passed cryptographic verification but its certificate chain " +
                 $"could not be validated to a trusted root: {why}"));
-        if (options.ValidationMethod != Security.ValidationMethod.Auto)
-            return (!strict, new Security.ValidationResult(Security.ValidationStatus.Undefined,
-                "Failed to obtain certificate revocation list."));
-        return (true, new Security.ValidationResult(Security.ValidationStatus.Valid,
-            $"Signature {signName} verified."));
+        var (outcome, message) = Security.RevocationChecker.Check(certs, options.ValidationMethod, options.RequestTimeout);
+        return outcome switch
+        {
+            Security.RevocationChecker.Outcome.Good => (true, new Security.ValidationResult(Security.ValidationStatus.Valid,
+                $"Signature {signName} verified.")),
+            Security.RevocationChecker.Outcome.Revoked => (false, new Security.ValidationResult(Security.ValidationStatus.Invalid,
+                $"Signature {signName} passed cryptographic verification but its certificate is revoked: {message}")),
+            _ => (!strict, new Security.ValidationResult(Security.ValidationStatus.Undefined, message)),
+        };
     }
 
     /// <summary>Resolve the named signature's signer chain to a trusted root
@@ -333,8 +339,8 @@ public sealed partial class PdfFileSignature
     /// signature carries — the CMS certificate set, or the /Cert array of a
     /// PKCS#1 signature — judged at the signing time (/M), or now when the
     /// signature carries no date.</summary>
-    /// <returns>Why the chain is not trusted, or null when it resolves to a trusted root.</returns>
-    private string? UntrustedChainReason(string signName)
+    /// <returns>The certificates and the time they are judged at; no certificates for a signature not found.</returns>
+    private (List<byte[]> certs, DateTime when) SignerCertificates(string signName)
     {
         var input = RequireBound();
         using var doc = OpenDoc(input);
@@ -345,10 +351,18 @@ public sealed partial class PdfFileSignature
                 ? Security.CmsParser.GetCertificatesDer(sig.ContentsRaw)
                 : new List<byte[]>();
             if (certs.Count == 0 && sig.CertRaw is { Count: > 0 } pkcs1Certs) certs = pkcs1Certs;
+            // The set is read in the file's order, a root as often first as last: the signer's own
+            // certificate (the one the SignerInfo names) leads, the chain walk starts from it.
+            if (sig.ContentsRaw is not null && Security.CmsParser.GetSignerCertificateDer(sig.ContentsRaw) is { } signer)
+            {
+                var ordered = new List<byte[]> { signer };
+                foreach (var c in certs) if (!c.AsSpan().SequenceEqual(signer)) ordered.Add(c);
+                certs = ordered;
+            }
             var when = sig.Date != default ? sig.Date : DateTime.UtcNow;
-            return Security.SignerChainTrust.UntrustedReason(certs, when);
+            return (certs, when);
         }
-        return "signature not found";
+        return (new List<byte[]>(), DateTime.UtcNow);
     }
 
     private static string? LeafName(string? fullName)

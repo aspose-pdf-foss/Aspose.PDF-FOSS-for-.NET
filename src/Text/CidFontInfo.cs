@@ -53,7 +53,7 @@ internal sealed partial class CidFontInfo
     /// Unicode and looking the character up in a system CJK font. 0 when the
     /// encoding isn't a supported national CMap.
     /// </summary>
-    public int LegacyCodepage { get; init; }
+    public int LegacyCodepage { get; private set; }
 
     /// <summary>
     /// The descendant /BaseFont name (e.g. "SimHei", or the GBK-mojibake "ºÚÌå").
@@ -187,6 +187,7 @@ internal sealed partial class CidFontInfo
             CMapCodeToCid = cb.cmapCodeToCid,
             HasFixedSingleByteCMap = cb.singleByteCMap,
             LegacyCodepage = legacyCodepage,
+            CarriedCodepage = cb.encStream is not null && !cb.isUnicodeEnc ? CodepageForCMap(cb.encoding) : 0,
             CjkBaseFont = cb.fontDict.GetName("BaseFont"),
             IsVertical = cb.verticalCMap || (cb.encoding is not null && cb.encoding.EndsWith("-V", StringComparison.Ordinal)),
             VertOriginY = cb.vertOriginY,
@@ -291,6 +292,21 @@ internal sealed partial class CidFontInfo
     /// <summary>Expose <see cref="CodepageForCMap"/> for callers that only have the
     /// /Encoding CMap name (e.g. decoding a CJK-encoded /BaseFont display name).</summary>
     internal static int CodepageForCMapName(string? name) => CodepageForCMap(name);
+
+    /// <summary>The code page of a legacy national CMap the font carries as a stream under the
+    /// CMap's own name (PDF/A-1 has every CMap embedded); 0 otherwise. Drawing goes by the
+    /// stream; reading text goes by the code page the name stands for.</summary>
+    public int CarriedCodepage { get; private set; }
+
+    /// <summary>This font as one declared with the legacy CMap its stream carries, for reading
+    /// its text; itself when it carries none.</summary>
+    internal CidFontInfo ForReadingText()
+    {
+        if (LegacyCodepage != 0 || CarriedCodepage == 0) return this;
+        var named = (CidFontInfo)MemberwiseClone();
+        named.LegacyCodepage = CarriedCodepage;
+        return named;
+    }
 
     private static int[]? ReadCidToGidMap(PdfDictionary cidFontDict, PdfReader reader)
     {

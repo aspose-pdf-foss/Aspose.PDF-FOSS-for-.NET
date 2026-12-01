@@ -128,8 +128,8 @@ public sealed partial class PdfContentEditor
         annotDict.Set("Type", new PdfName("Annot"));
         annotDict.Set("Subtype", new PdfName("Text"));
         annotDict.Set("Rect", RectToPdfArray(rect));
-        annotDict.Set("T", new PdfString(Compat.Latin1.GetBytes(title)));
-        annotDict.Set("Contents", new PdfString(Compat.Latin1.GetBytes(contents)));
+        annotDict.Set("T", TextString(title));
+        annotDict.Set("Contents", TextString(contents));
         annotDict.Set("Open", PdfBoolean.False);
         AppendAnnotation(page, annotDict);
         return doc.ToArray();
@@ -142,8 +142,8 @@ public sealed partial class PdfContentEditor
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("Text"));
         dict.Set("Rect", RectToPdfArray(DrawingRectToPdfRect(rect)));
-        dict.Set("T", Latin1(title ?? ""));
-        dict.Set("Contents", Latin1(contents ?? ""));
+        dict.Set("T", TextString(title ?? ""));
+        dict.Set("Contents", TextString(contents ?? ""));
         dict.Set("Open", open ? PdfBoolean.True : PdfBoolean.False);
         if (!string.IsNullOrEmpty(icon))
             dict.Set("Name", new PdfName(icon));
@@ -238,7 +238,7 @@ public sealed partial class PdfContentEditor
         annotDict.Set("Type", new PdfName("Annot"));
         annotDict.Set("Subtype", new PdfName("FreeText"));
         annotDict.Set("Rect", RectToPdfArray(rect));
-        annotDict.Set("Contents", new PdfString(Compat.Latin1.GetBytes(text)));
+        annotDict.Set("Contents", TextString(text));
         // Print flag (bit 3 = 4): created annotations must be printable.
         // Same default as AnnotationCollection.
         annotDict.Set("F", new PdfInteger(4));
@@ -323,6 +323,10 @@ public sealed partial class PdfContentEditor
         return arr;
     }
 
+    /// <summary>A text string (a title, contents, a description): one byte per character where PDFDocEncoding
+    /// reads it back, else UTF-16 - Hebrew or Cyrillic written through Latin-1 came back as question marks.</summary>
+    private static PdfString TextString(string? s) => Forms.Field.EncodePdfTextString(s ?? "");
+
     private static PdfString Latin1(string s)
         => new(Compat.Latin1.GetBytes(s ?? ""));
 
@@ -405,7 +409,7 @@ public sealed partial class PdfContentEditor
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("Caret"));
         dict.Set("Rect", RectToPdfArray(DrawingRectToPdfRect(annotRect)));
-        dict.Set("Contents", Latin1(annotContents ?? ""));
+        dict.Set("Contents", TextString(annotContents ?? ""));
         dict.Set("C", DrawingColorToPdfArray(color));
         if (!string.IsNullOrEmpty(symbol))
             dict.Set("Sy", new PdfName(symbol));
@@ -433,7 +437,7 @@ public sealed partial class PdfContentEditor
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName(subtype));
         dict.Set("Rect", RectToPdfArray(DrawingRectToPdfRect(rect)));
-        dict.Set("Contents", Latin1(contents ?? ""));
+        dict.Set("Contents", TextString(contents ?? ""));
         dict.Set("C", DrawingColorToPdfArray(clr));
         // QuadPoints — single quad covering Rect
         var qp = new PdfArray();
@@ -451,7 +455,7 @@ public sealed partial class PdfContentEditor
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName(square ? "Square" : "Circle"));
         dict.Set("Rect", RectToPdfArray(DrawingRectToPdfRect(rect)));
-        dict.Set("Contents", Latin1(contents ?? ""));
+        dict.Set("Contents", TextString(contents ?? ""));
         dict.Set("C", DrawingColorToPdfArray(clr));
         var bs = new PdfDictionary();
         bs.Set("W", new PdfInteger(borderWidth));
@@ -468,7 +472,7 @@ public sealed partial class PdfContentEditor
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("Line"));
         dict.Set("Rect", RectToPdfArray(DrawingRectToPdfRect(rect)));
-        dict.Set("Contents", Latin1(contents ?? ""));
+        dict.Set("Contents", TextString(contents ?? ""));
         dict.Set("C", DrawingColorToPdfArray(clr));
         var line = new PdfArray();
         line.Add(new PdfReal(x1)); line.Add(new PdfReal(y1));
@@ -505,7 +509,7 @@ public sealed partial class PdfContentEditor
         var dict = new PdfDictionary();
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName(subtype));
-        dict.Set("Contents", Latin1(annotContents ?? ""));
+        dict.Set("Contents", TextString(annotContents ?? ""));
         var verts = lineInfo?.VerticeCoordinate;
         if (verts is { Length: > 0 })
         {
@@ -584,7 +588,7 @@ public sealed partial class PdfContentEditor
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("Popup"));
         dict.Set("Rect", RectToPdfArray(DrawingRectToPdfRect(rect)));
-        dict.Set("Contents", Latin1(contents ?? ""));
+        dict.Set("Contents", TextString(contents ?? ""));
         dict.Set("Open", open ? PdfBoolean.True : PdfBoolean.False);
         AddAnnotation(page, dict);
     }
@@ -615,7 +619,7 @@ public sealed partial class PdfContentEditor
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("Stamp"));
         dict.Set("Rect", RectToPdfArray(DrawingRectToPdfRect(annotRect)));
-        dict.Set("Contents", Latin1(annotContents ?? ""));
+        dict.Set("Contents", TextString(annotContents ?? ""));
         dict.Set("C", DrawingColorToPdfArray(color));
         dict.Set("CreationDate", Latin1(Document.FormatPdfDate(System.DateTime.Now)));
         if (!string.IsNullOrEmpty(icon))
@@ -679,7 +683,7 @@ public sealed partial class PdfContentEditor
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("FileAttachment"));
         dict.Set("Rect", RectToPdfArray(DrawingRectToPdfRect(rect)));
-        dict.Set("Contents", Latin1(contents ?? ""));
+        dict.Set("Contents", TextString(contents ?? ""));
         if (!string.IsNullOrEmpty(iconName))
             dict.Set("Name", new PdfName(iconName));
         if (opacity is >= 0 and < 1.0)
@@ -718,7 +722,7 @@ public sealed partial class PdfContentEditor
             catalog.Set("Outlines", outlines);
         }
         var item = new PdfDictionary();
-        item.Set("Title", Latin1(title ?? ""));
+        item.Set("Title", TextString(title ?? ""));
         item.Set("C", DrawingColorToPdfArray(color));
         var flags = (boldFlag ? 2 : 0) | (italicFlag ? 1 : 0);
         if (flags != 0) item.Set("F", new PdfInteger(flags));

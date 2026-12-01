@@ -25,6 +25,10 @@ public sealed class SignatureOptions
     /// empty, the certificate subject common name is used.</summary>
     public string? SignerName { get; set; }
 
+    /// <summary>The shape of the banner drawn in an existing field the signature adopts: its
+    /// face, size, colours and labels. Null draws the plain banner.</summary>
+    internal SignatureAppearance? FieldAppearance { get; set; }
+
     /// <summary>Password for an encrypted input document, so the signer can
     /// re-open the raw (still-encrypted) bytes to read its structure and
     /// append the incremental signature update. Null for unencrypted input.</summary>

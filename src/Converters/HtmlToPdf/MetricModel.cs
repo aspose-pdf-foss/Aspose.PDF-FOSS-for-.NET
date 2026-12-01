@@ -5,6 +5,18 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>A block of a stated height that does not show what overflows it: its height, the share of the cell's
+    /// width it takes (0 = all), its frame, its fill, and whether it scrolls down (a scroll bar is drawn).</summary>
+    private sealed class ClipBox
+    {
+        public double HeightPt;
+        public double WidthFrac;
+        public double BorderPt;
+        public Color BorderCol = Color.FromArgb(0, 0, 0);
+        public Color? Fill;
+        public bool Scrolls;
+    }
+
     /// <summary>One cell of a metric-flow table (see <see cref="RenderMetricTable"/>).</summary>
     private sealed partial class MetricCell
     {
@@ -45,6 +57,14 @@ internal static partial class HtmlToPdfConverter
         public string? LeadCheckboxName;
         /// <summary>…and whether that checkbox carries the `checked` attribute.</summary>
         public bool LeadCheckboxChecked;
+        /// <summary>A rule under the cell's last text line, as wide as that line (a paragraph shrunk to its content with a bottom border); 0 = none.</summary>
+        public double TextRuleW;
+        public Color? TextRuleCol;
+        /// <summary>The class rule that sized the cell stated a length (pt, px, ...), not a share of the size above it.</summary>
+        public bool FontClassLength;
+        /// <summary>The leading box is a radio button (its group is the name), and the value its option carries.</summary>
+        public bool LeadIsRadio;
+        public string LeadRadioValue = "";
         /// <summary>…and its own inline `margin-left`, pt (null = the UA 3 pt lead).</summary>
         public double? LeadCheckboxMarginLeftPt;
         /// <summary>Text-like form controls the cell holds, in source order (UA form cells).</summary>
@@ -119,11 +139,13 @@ internal static partial class HtmlToPdfConverter
         public Color BorderLeftCol = Color.FromArgb(0, 0, 0);
         public bool BorderTopDashed;     // border-top: dashed (the tear-off rule)
         public double HeightPt;          // class height, pt (0 = auto) — paces the row exactly
+        public bool HeightIsContentBox;  // HeightPt is the content box (an absolute-unit class height): the row adds its padding
         // td style line-height, pt (0 = the face box) — fixes every line
         // box the cell holds, wrapped continuations included
         public double LineHeightPt;
         public double HeightStylePt;     // an INLINE style height, which bands the row for centring
         public bool VAlignMiddle;        // the cell ASKED for middle, rather than defaulting to it
+        public double HeightAttrPt;      // the cell's own height= attribute: its CONTENT box in the browsers
         public bool CellInlineTypo;      // the CELL stated its own size or face inline
         public bool FontInline;          // FontSize came from the cell's own style attribute
         public bool RowInlineTypo;       // the ROW declared this cell's typography inline
@@ -146,6 +168,8 @@ internal static partial class HtmlToPdfConverter
         public bool InkOutsideFloat;     // some text of the cell sits in the cell's own line
         public bool AltTextOnly;         // cell text is a broken image's alt — wraps in ImgWPt
         public bool ImgPlaceholder;      // a missing image without alt: the 34 pt broken-image frame
+        public string? ImgAltText;       // …a remote one with alt and a stated width: the icon and this alt in its box
+        public bool ImgAltToCellEdge;    // …that alt cut at the cell's edge, not the box's (no width stated)
         public bool ImgRemoteBroken;     // …a REMOTE one: its bevel keeps a 6 px gutter on either side
         public bool ImgAfterText;        // …a sized one that follows the line's text: drawn inline after it
         public bool ImgBlock;            // …an img made `display: block`: it ignores the cell's text-align
@@ -155,12 +179,17 @@ internal static partial class HtmlToPdfConverter
         public string[] Lines = [];      // wrapped at layout time
 #pragma warning restore S3218
         public double ContentH;          // Σ line boxes
+        public double GridClipContentH;  // what the grids in that box measure, unclipped
+        public ClipBox? GridClip;        // the box of a stated height, its overflow not shown, the cell's nested grids stand in
         public bool Phantom;             // colspan filler / RTL pad slot — never draws
         public int RowSpan = 1;          // rowspan attr — content overlays rows below
         public double SpanBandPt;        // the band the rows it spans make (UA grids): its content seats in it
         public bool RowSpanCovered;      // phantom slot under a row-spanning cell: no top rule, no ink
         public double ClassWidthPct;     // class width % — pins only when over-full
         public byte[]? ImgBytes;         // the cell's raster (data URI or a loaded file) — draws ABOVE its segments
+        public bool ImgStyleSized;       // the picture's own style sized it (an inline box on the cell's first line)
+        public double ImgLineAbovePt, ImgLineBelowPt;   // the line box round a picture that stands on its own first line
+        public double ImgMarginTopPt, ImgMarginBottomPt; // the vertical margins the picture's own style or its scoped rule states
         public bool WidthSetterCell;     // inline WIDTH+MIN-WIDTH pair (a report grid's sizing row)
         public bool WidthZero;           // an inline `width: 0mm` (a report grid's zero-width spacer column)
     }

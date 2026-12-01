@@ -299,6 +299,39 @@ internal static partial class HtmlToPdfConverter
             if (takes[c]) mt.colW[c] += mt.surplus * mt.colPx[c] / declSum;
     }
 
+    /// <summary>A declared grid width its columns overfill: the auto columns at their min-content, the declared ones
+    /// sharing the rest by their declarations, floored at their own min-content. Left as it is when even the minima
+    /// overfill the width.</summary>
+    private static void ShrinkOverfullDeclaredGrid(MetricTableState mt)
+    {
+        var room = mt.tableWpt - mt.fixedSum;
+        double declaredSum = 0;
+        var mins = new double[mt.nCols];
+        for (var c = 0; c < mt.nCols; c++)
+        {
+            mins[c] = MetricColumnMinContentPt(mt, c) + CellWrapInsetPt(mt, c);
+            if (DeclaredCol(mt, c)) { room += mt.colW[c]; declaredSum += mt.colW[c]; }
+            else room -= Math.Min(mt.colW[c], mins[c]);
+        }
+        double declaredMins = 0;
+        for (var c = 0; c < mt.nCols; c++) if (DeclaredCol(mt, c)) declaredMins += Math.Min(mt.colW[c], mins[c]);
+        if (declaredSum <= 0 || room < declaredMins) return;
+        var scale = Math.Min(1, room / declaredSum);
+        for (var c = 0; c < mt.nCols; c++)
+            mt.colW[c] = DeclaredCol(mt, c) ? Math.Max(Math.Min(mt.colW[c], mins[c]), mt.colW[c] * scale) : Math.Min(mt.colW[c], mins[c]);
+    }
+
+    /// <summary>What the cells of a column take from its wrap width on their own: their padding past the grid's and
+    /// their left rule (see the cell measure), the most any plain cell of the column takes.</summary>
+    private static double CellWrapInsetPt(MetricTableState mt, int c)
+    {
+        double inset = 0;
+        foreach (var r in mt.rows)
+            if (c < r.Count && r[c].ColSpan <= 1 && !r[c].Phantom)
+                inset = Math.Max(inset, CellPadLeftExtra(r[c], mt.p) + r[c].BorderLeftW + CellPadRightExtra(r[c], mt.p));
+        return inset;
+    }
+
     private static void ApplyMetricDeclaredWidth(MetricTableState mt)
     {
         // (a bordered grid shares its declared box the same way, except the Excel-fragment
@@ -341,6 +374,13 @@ internal static partial class HtmlToPdfConverter
                 else
                     for (var c = 0; c < mt.nCols; c++) mt.colW[c] += mt.surplus / mt.nCols;
             }
+            // A styled grid whose declared columns and auto columns overfill its declared width keeps that
+            // width: each auto column gives way down to its min-content and the declared columns share what
+            // is left in proportion to their declarations, none under its own min-content (Chrome: a 15 cm
+            // grid of a `width: 12cm` label column beside a value column draws 323 / 102 pt, the value at
+            // its longest word).
+            else if (mt.surplus < 0 && mt.natSum > 0 && mt.stdSerif && !mt.mps.bordered)
+                ShrinkOverfullDeclaredGrid(mt);
             // Declared columns that over-fill their declared table (their pixel widths
             // already sum to it, leaving no room for the cell spacing) shrink in
             // proportion so the grid keeps its declared box (measured: a 721px grid of
@@ -367,7 +407,8 @@ internal static partial class HtmlToPdfConverter
         {
             // (the percent resolves against the symmetric body box: the flow's right margin
             // keeps no body inset, the table's box does)
-            mt.targetContent = (mt.availW - mt.symInsetPt) * mt.tablePct / 100.0 - (mt.nCols + 1) * mt.s - mt.nCols * 2 * mt.p;
+            // (…and it is the share of the whole box, the frame included: a framed 75% table stands 75% wide)
+            mt.targetContent = (mt.availW + 2 * mt.frameW - mt.symInsetPt) * mt.tablePct / 100.0 - 2 * mt.frameW - (mt.nCols + 1) * mt.s - mt.nCols * 2 * mt.p;
             // A column pinned by its own absolute width keeps it; the rest of the box is
             // what the other columns scale into.
             // (...and so does a width-ATTRIBUTE column fixed at its declared box beside an auto
@@ -514,6 +555,14 @@ internal static partial class HtmlToPdfConverter
                 mt.colFixed[c] = true;
                 continue;
             }
+            // ...and where EVERY column of a filling grid states a width (the sheet's `.info td { width: 170px }`),
+            // each is its stated box, floored at its min-content: the deficit pass shares what does not fit.
+            if (mt.stdSerif && mt.wrapperStacks && mt.tablePct > 0 && mt.colPx[c] > 0 && !MetricGridHasAutoColumn(mt))
+            {
+                mt.colW[c] = Math.Max(mt.colPx[c] + DeclaredCellExtraPadPt(mt, c), MetricColumnMinContentPt(mt, c));
+                mt.colDeclared[c] = true;
+                continue;
+            }
             mt.colW[c] = Math.Max(mt.colW[c], MetricColumnMaxContentPt(mt, c));
         }
     }
@@ -568,7 +617,8 @@ internal static partial class HtmlToPdfConverter
             // a report cell's declared IMAGE box is content width too — the
             // logo column sizes to its 210px box, not to its alt text
             // (a picture sized as a share of the cell follows the column; it asks for no width)
-            if (mt.paragraphCells && mc.ImgWPt > 0 && mc.ImgWFrac <= 0)
+            // (...and so is the box a picture's own style states, in any cell)
+            if ((mt.paragraphCells || mc.ImgStyleSized) && mc.ImgWPt > 0 && mc.ImgWFrac <= 0)
                 w = Math.Max(w, mc.ImgWPt);
             // Div-stacked cell content sizes its column the same way — each
             // segment's unwrapped advance is the cell's max-content.
@@ -649,6 +699,9 @@ internal static partial class HtmlToPdfConverter
     /// cells' max-content boxes and the spacing around them, parsed in the typography the
     /// host cell hands it.</summary>
     private static double MetricGridMaxContentPt(MetricTableState host, string html, MetricCell hostCell)
+        => NestedGridMeasure(host, html, hostCell, NestedGridMeasureKind.MaxContent, host.contentWidth, () => SolveMetricGridMaxContentPt(host, html, hostCell));
+
+    private static double SolveMetricGridMaxContentPt(MetricTableState host, string html, MetricCell hostCell)
     {
         var mt = ParseMetricTable(host.doc, html, host.css, host.marginLeft, host.contentWidth, host.pageWidth,
             host.pageHeight, host.marginTop, host.marginBottom, GridTypoCell(hostCell).Face ?? host.face, CellFm(host.fm, GridTypoCell(hostCell)),
@@ -672,6 +725,9 @@ internal static partial class HtmlToPdfConverter
     /// <summary>A nested grid's min-content: its columns' min-content boxes (each the widest over its
     /// rows) and the spacing around them, parsed in the typography the host cell hands it.</summary>
     private static double MetricGridMinContentPt(MetricTableState host, string html, MetricCell hostCell)
+        => NestedGridMeasure(host, html, hostCell, NestedGridMeasureKind.MinContent, host.contentWidth, () => SolveMetricGridMinContentPt(host, html, hostCell));
+
+    private static double SolveMetricGridMinContentPt(MetricTableState host, string html, MetricCell hostCell)
     {
         var mt = ParseMetricTable(host.doc, html, host.css, host.marginLeft, host.contentWidth, host.pageWidth,
             host.pageHeight, host.marginTop, host.marginBottom, GridTypoCell(hostCell).Face ?? host.face, CellFm(host.fm, GridTypoCell(hostCell)),
@@ -690,6 +746,39 @@ internal static partial class HtmlToPdfConverter
         var total = (nCols + 1) * mt.s;
         foreach (var w in colMin) total += w + 2 * mt.p;
         return total;
+    }
+
+    private enum NestedGridMeasureKind { Height, MaxContent, MinContent }
+
+    /// <summary>Every input a nested grid's measure is solved from: the grid's markup, the width it solves in, the
+    /// typography and dialects its host hands it and the page it lays out on; the sheet-wide inputs (the rules, the
+    /// document's fonts, the load options, the sibling-cell rules) by reference.</summary>
+    private sealed record NestedGridMeasureKey(NestedGridMeasureKind Kind, string Html, double Width, string Face, double Asc,
+        double Sum, double FontSize, bool StdSerif, bool Rtl, bool ParagraphCells, bool SerifReportCells, bool UaBlockCells,
+        bool UaFormCells, double HostPad, double LineH, double MarginLeft, double PageWidth, double PageHeight, double MarginTop,
+        double MarginBottom, double PageMarginLeft, double PageMarginTop, object DocFonts, object? Options, object? SiblingRules);
+
+    /// <summary>The nested-grid measures solved so far, per parsed sheet (one conversion's).</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyDictionary<string, Dictionary<string, string>>,
+        Dictionary<NestedGridMeasureKey, double>> NestedGridMeasures = new();
+
+    /// <summary>A nested grid's measure, solved once for each set of its inputs: the grids round it measure and draw
+    /// it again and again (a form page's deeply nested grids parsed every inner grid at every measure of every outer one).</summary>
+    private static double NestedGridMeasure(MetricTableState host, string html, MetricCell hostCell, NestedGridMeasureKind kind,
+        double width, Func<double> solve)
+    {
+        var typo = GridTypoCell(hostCell);
+        var fm = CellFm(host.fm, typo);
+        var key = new NestedGridMeasureKey(kind, html, width, typo.Face ?? host.face, fm.asc, fm.sum, typo.FontSize ?? host.mps.fontSize,
+            host.stdSerif, host.rtl, host.paragraphCells, host.serifReportCells, host.mps.uaBlockCells, host.mps.uaFormCells, host.p,
+            host.lineH, host.marginLeft, host.pageWidth, host.pageHeight, host.marginTop, host.marginBottom, host.mps.pageMarginLeft,
+            host.mps.pageMarginTop, host.docFontDict, host.loadOptions, host.siblingCellRules);
+        var memo = NestedGridMeasures.GetValue(host.css, _ => new Dictionary<NestedGridMeasureKey, double>());
+        lock (memo)
+            if (memo.TryGetValue(key, out var known)) return known;
+        var value = solve();
+        lock (memo) memo[key] = value;
+        return value;
     }
 
     private const double WholeWidthPercent = 100.0;

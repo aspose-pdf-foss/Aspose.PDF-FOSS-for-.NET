@@ -103,7 +103,11 @@ flags, so the `TextBoxField` subclasses report `FieldType.Text`; the enum's
 its parameters through `Symbology` — `PDF417`, `QRCode` or `DataMatrix` —
 `Caption`, `ECC`, `XSymWidth`, `XSymHeight` and `Resolution`) and a
 `FileSelectBoxField` for a text field with the FileSelect flag set; both can also
-be constructed on a page and added with `doc.Form.Add(field, pageNumber)`.
+be constructed on a page and added with `doc.Form.Add(field, pageNumber)`. A
+barcode field given a value draws it as its symbol (a PDF417, QR Code or Data
+Matrix at the field's module size, over its caption), and a paper-barcode field
+whose content the form computes from other fields is recalculated and redrawn when
+any of them changes.
 
 Signing through a `SignatureField` estimates the signature size by default;
 with `Signature.AvoidEstimatingSignatureLength` set, a signature larger than the
@@ -219,6 +223,14 @@ doc.Save("filled-form.pdf");
 Assigning `Value` on a combo or list box selects the option it names: the
 selected index follows the value and the widget's appearance is drawn again, so
 the field shows the new choice.
+
+Setting a value recalculates the form's calculated fields: their calculate
+scripts - the built-in sum, average, product, minimum and maximum, and scripts of
+the form's own - run on the library's JavaScript interpreter, after the
+document-level scripts they may call, and a field with a format script shows the
+text the script makes of its value. Set `doc.Form.AutoRecalculate = false` while
+filling many fields and back to `true` afterwards to recalculate once.
+Keystroke, validation and action scripts are not run.
 
 ### Bulk fill with the FormEditor facade
 
@@ -356,7 +368,9 @@ target.Save("with-xfa.pdf");
 ```
 
 Dynamic XFA layouts can be **flattened** to real PDF pages whose AcroForm fields
-stay searchable and fillable, and XFA datasets sync two-way with the AcroForm
+stay searchable and fillable - their `initialize` and `calculate` scripts run
+first, on the library's JavaScript interpreter where the form reader cannot follow
+them - and XFA datasets sync two-way with the AcroForm
 fields and export / import via FDF, XFDF, and XML. Individual dataset fields are
 read and written through the `XFA` object by their dotted path, which also keeps
 the matching AcroForm field in sync:

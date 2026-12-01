@@ -118,7 +118,7 @@ public sealed partial class TextParagraph
             ra.builder.SetExtGState(alphaGsName);
         ra.builder.BeginText();
         if (fgColor is not null)
-            ra.builder.SetFillColor(fgColor.R / 255.0, fgColor.G / 255.0, fgColor.B / 255.0);
+            ra.builder.SetFillColor(fgColor);
         ra.builder.SetFont(fontResName, fontSize);
         // Emit Tc/Tw so the line's character/word spacing is applied on render and
         // re-parse; guarded so default (zero) spacing keeps byte-identical output.
@@ -186,7 +186,8 @@ public sealed partial class TextParagraph
         var ulH = GetUnderlineThickness(ts, ra.lineFs);
         var fg = ts.ForegroundColor;
         ra.builder.SaveState();
-        ra.builder.SetFillColor(fg?.R / 255.0 ?? 0, fg?.G / 255.0 ?? 0, fg?.B / 255.0 ?? 0);
+        if (fg is null) ra.builder.SetFillColor(0, 0, 0);
+        else ra.builder.SetFillColor(fg);
         ra.builder.SetMatrix(1, 0, 0, 1, fromX, ulY);
         ra.builder.Rectangle(0, 0, toX - fromX, ulH);
         ra.builder.FillEvenOdd();

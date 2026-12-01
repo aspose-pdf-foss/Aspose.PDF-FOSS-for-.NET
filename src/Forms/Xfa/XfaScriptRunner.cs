@@ -130,6 +130,7 @@ internal sealed partial class XfaScriptRunner
         try { ast = new XParser(new XLexer(scriptEl.InnerText, _render).Tokenize(), _render).ParseProgram(); }
         catch { ast = new List<IXStmt>(); }
         _astCache[scriptEl] = ast;
+        _sources[ast] = scriptEl.InnerText;
         return ast;
     }
 
@@ -146,13 +147,17 @@ internal sealed partial class XfaScriptRunner
     {
         var scope = new Dictionary<string, object?>();
         _tainted = false;                        // each script starts understood
+        _failed = false;
         if (_render) Hoist(body, scope, null);
         foreach (var s in body)
         {
             try { ExecStmt(s, self, scope); }
             catch (BreakException) { break; }
-            catch { /* skip a failing statement, keep going */ }
+            catch { _failed = true; /* skip a failing statement, keep going */ }
         }
+        // A render's script the reading above gave up on gets its second reading, on the engine.
+        // (Not page by page: the engine's host has no page to answer a layout question with.)
+        if (_render && _pageNum == 0 && (_tainted || _failed) && _sources.TryGetValue(body, out var source)) Fallback.Run(source, self);
     }
 
     private void ExecBlock(List<IXStmt> body, XfaNode self, Dictionary<string, object?> scope)
@@ -161,7 +166,7 @@ internal sealed partial class XfaScriptRunner
         {
             try { ExecStmt(s, self, scope); }
             catch (BreakException) { throw; }
-            catch { /* a script statement that fails is skipped and the script carries on - break still leaves the loop */ }
+            catch { _failed = true; /* a script statement that fails is skipped and the script carries on - break still leaves the loop */ }
         }
     }
 

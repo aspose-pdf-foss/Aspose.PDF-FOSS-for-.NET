@@ -5,12 +5,40 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>A span of the styled flow that may not wrap, hides what overflows and ends it in an ellipsis
+    /// (`white-space: nowrap; overflow: hidden; text-overflow: ellipsis` and a width, from its rules or its style):
+    /// remember where its text starts and the width it may fill - a percent of its block's width.</summary>
+    private static void OpenEllipsisSpan(ParseBlocksState pb, Token tok)
+    {
+        if (!pb.uaBoxes || pb.cv is not { uaNoFontDoc: true } cv || pb.css is null) return;
+        var decls = SheetRuleFor(pb, tok, "span") is { } rule
+            ? new Dictionary<string, string>(rule, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (tok.Attributes is not null && tok.Attributes.TryGetValue("style", out var inline) && !string.IsNullOrEmpty(inline))
+            foreach (Match d in SafeRegex.Matches(inline, @"([\w-]+)\s*:\s*([^;]+)"))
+                decls[d.Groups[1].Value.Trim()] = d.Groups[2].Value.Trim();
+        string Decl(string name) => decls.TryGetValue(name, out var v) ? StripImportant(v) : "";
+        var clips = Decl("overflow") is "hidden" or "clip" or "scroll" or "auto" || Decl("overflow-x") is "hidden" or "clip" or "scroll" or "auto";
+        if (!Decl("text-overflow").Contains("ellipsis", StringComparison.OrdinalIgnoreCase) || !clips
+            || Decl("white-space") is not ("nowrap" or "pre")) return;
+        var host = pb.styleStack.Peek();
+        var hostW = host.WidthOwn && host.WidthPx > 0 ? host.WidthPx * PxPt
+            : (pb.contentWidthPt > 0 ? pb.contentWidthPt : cv.pageWidth - cv.marginLeft - cv.marginRight - 2 * UaBodyMarginPt) - host.LeftIndent - host.RightInsetPt;
+        var width = Decl("width");
+        double widthPt;
+        if (SafeRegex.Match(width, @"^([\d.]+)\s*%$") is { Success: true } pct) widthPt = DtpNum(pct.Groups[1].Value) / 100.0 * hostW;
+        else if (TryParseLength(width) is > 0 and var len) widthPt = len;
+        else return;
+        pb.ellipsisSpans.Push((pb.spanDepth, pb.currentText.Length, widthPt, pb.spansOpened));
+    }
+
     /// <summary>An opening span takes its own declared typography, background and line box over the block style it stands in.</summary>
     private static void OpenSpanTypography(ParseBlocksState pb, Token tok)
     {
         if (pb.tagCmp == "span" && !tok.IsSelfClosing)
         {
             pb.spanDepth++;
+            pb.spansOpened++;
+            OpenEllipsisSpan(pb, tok);
             // The field-list dialect: the FIRST span of a fields-box row is the label column.
             var spanHost = pb.styleStack.Peek();
             if (pb.cv?.profile.fieldListDoc == true && Environment.GetEnvironmentVariable("ASPOSE_TRACE_BLOCKS") == "1")

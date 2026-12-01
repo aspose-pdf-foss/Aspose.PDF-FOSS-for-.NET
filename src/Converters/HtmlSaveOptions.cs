@@ -67,7 +67,8 @@ public class HtmlSaveOptions : UnifiedSaveOptions
     /// <summary>1-based page numbers to render. Null/empty means render all pages.</summary>
     public int[] ExplicitListOfSavedPages { get; set; }
 
-    /// <summary>Use fixed (absolute) layout when emitting text positions.</summary>
+    /// <summary>Use fixed (absolute) layout when emitting text positions (the default); false writes a
+    /// flow document - paragraphs that wrap with the window, pictures as images, ruled grids as tables.</summary>
     public bool FixedLayout { get; set; } = true;
 
     /// <summary>Make flow-layout paragraphs span the full page width. Stored only.</summary>
@@ -95,7 +96,8 @@ public class HtmlSaveOptions : UnifiedSaveOptions
     /// <summary>Render text fragments as raster images instead of selectable text. Stored only.</summary>
     public bool RenderTextAsImage { get; set; }
 
-    /// <summary>Embed full font tables instead of subsetting. Stored only.</summary>
+    /// <summary>Ship whole an installed face that a page names but does not embed, instead of cut to the
+    /// characters the font uses.</summary>
     public bool SaveFullFont { get; set; }
 
     /// <summary>Group adjacent glyphs into a single text-box for a cleaner DOM. Stored only.</summary>

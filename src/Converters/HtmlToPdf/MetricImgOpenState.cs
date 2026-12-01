@@ -10,6 +10,10 @@ internal static partial class HtmlToPdfConverter
 private sealed class MetricImgOpenState
 {
     public double imgH;
+    /// <summary>The width the tag's own attribute declares, in points; 0 when it declares none.</summary>
+    public double imgW;
+    /// <summary>The tag's own style states a length for the picture's width or height.</summary>
+    public bool styleSized;
     public MetricParseState mps = default!;
     public Token tok = default!;
     public StringBuilder text = default!;

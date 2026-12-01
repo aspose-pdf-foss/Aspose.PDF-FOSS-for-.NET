@@ -79,6 +79,14 @@ internal static class SignerChainTrust
         return "chain too long";
     }
 
+    /// <summary>The certificate that issued <paramref name="leaf"/> - itself when self-signed, else the one of the
+    /// signature's own certificates, this host's intermediates or its roots whose key verifies it; null when none does.</summary>
+    internal static X509Certificate2? ResolveIssuer(X509Certificate2 leaf, IEnumerable<X509Certificate2> embedded)
+    {
+        if (IsSelfSigned(leaf)) return leaf;
+        return FindIssuer(leaf, embedded) ?? FindIssuer(leaf, MachineIntermediates()) ?? FindIssuer(leaf, RootStoreCertificates());
+    }
+
     private static X509Certificate2? FindIssuer(X509Certificate2 child, IEnumerable<X509Certificate2> candidates)
     {
         foreach (var c in candidates)
@@ -94,7 +102,7 @@ internal static class SignerChainTrust
 
     /// <summary>Verify <paramref name="child"/>'s signature with <paramref name="issuer"/>'s
     /// public key: Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signature }.</summary>
-    private static bool SignatureVerifies(X509Certificate2 child, X509Certificate2 issuer)
+    internal static bool SignatureVerifies(X509Certificate2 child, X509Certificate2 issuer)
     {
         try
         {
@@ -102,13 +110,26 @@ internal static class SignerChainTrust
             var tbs = outer.ReadRawTlv();
             var sigAlgOid = outer.ReadSequence().ReadOid();
             var signature = outer.ReadBitString();
+            return VerifiesWith(issuer, tbs, sigAlgOid, signature);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Whether <paramref name="signer"/>'s public key verifies <paramref name="signature"/> over
+    /// <paramref name="data"/> under the signature algorithm <paramref name="sigAlgOid"/> (RSA PKCS#1 or ECDSA).</summary>
+    internal static bool VerifiesWith(X509Certificate2 signer, byte[] data, string sigAlgOid, byte[] signature)
+    {
+        try
+        {
             var hash = HashFor(sigAlgOid);
             if (hash is null) return false;
-
-            if (issuer.GetRSAPublicKey() is { } rsa)
-                return rsa.VerifyData(tbs, signature, hash.Value, RSASignaturePadding.Pkcs1);
-            if (issuer.GetECDsaPublicKey() is { } ec)
-                return Compat.VerifyDataDer(ec, tbs, signature, hash.Value);
+            if (signer.GetRSAPublicKey() is { } rsa)
+                return rsa.VerifyData(data, signature, hash.Value, RSASignaturePadding.Pkcs1);
+            if (signer.GetECDsaPublicKey() is { } ec)
+                return Compat.VerifyDataDer(ec, data, signature, hash.Value);
             return false;
         }
         catch

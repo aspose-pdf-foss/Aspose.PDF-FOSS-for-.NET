@@ -91,6 +91,12 @@ internal static partial class HtmlToPdfConverter
             // is charged per block, so the box stops one inset short of it)
             var boxW = bt.block.BgBoxWidthPt > 0 ? bt.block.BgBoxWidthPt
                 : bt.flow.contentWidth - UaBodyMarginPt - bt.block.BgBoxIndentPt;
+            // (the styled flow's box states its content size: its padding stands round that)
+            if (bt.block.UaPadBox)
+            {
+                if (bt.block.BgBoxWidthPt > 0) boxW += bt.block.BgPadLeftPt + bt.block.BgPadRightPt;
+                boxH += bt.block.BgPadTopPt + bt.block.BgPadBottomPt;
+            }
             return (bt.marginLeft + bt.block.BgBoxIndentPt,
                 Math.Min(bt.pageHeight - bt.marginTop, bt.flow.y + bt.block.PadTop),
                 boxW + 2 * pbBw, boxH + 2 * pbBw, pbBw);
@@ -101,6 +107,11 @@ internal static partial class HtmlToPdfConverter
             - boxInset;
         return (bbX, bbTop, bt.block.BgBoxWidthPt + 2 * pbBw, boxH + 2 * pbBw, pbBw);
     }
+
+    /// <summary>The most copies of a background image one box draws.</summary>
+    private const int MaxBackgroundTiles = 1600;
+    /// <summary>A box that ends within this much of a tile's edge takes no further tile.</summary>
+    private const double TileEdgeEpsilon = 1e-6;
 
     /// <summary>Paint the block's background image over its declared box on the block's first
     /// line: the image sits at the box's top-left corner (the default `background-position`),
@@ -114,9 +125,17 @@ internal static partial class HtmlToPdfConverter
         var page = bt.flow.page;
         page.AddContentStream(Encoding.ASCII.GetBytes(
             $"q {bbX.ToString("F2", bt.invc)} {(bbTop - boxH).ToString("F2", bt.invc)} {boxW.ToString("F2", bt.invc)} {boxH.ToString("F2", bt.invc)} re W n "));
+        // The image repeats over the box, across and down, unless its rule holds it to one direction or to one
+        // copy (probed: a 20 px tile fills its 20 x 120 px `repeat-y` box top to bottom; `no-repeat` draws one).
+        var across = bt.block.BgImageRepeat is "no-repeat" or "repeat-y" ? 1 : (int)Math.Ceiling(boxW / w - TileEdgeEpsilon);
+        var down = bt.block.BgImageRepeat is "no-repeat" or "repeat-x" ? 1 : (int)Math.Ceiling(boxH / h - TileEdgeEpsilon);
+        // (a tile so small that the box takes more copies than the cap draws one, as before)
+        if ((long)across * down > MaxBackgroundTiles) (across, down) = (1, 1);
         try
         {
-            page.AddImage(bytes, new Rectangle(bbX, bbTop - h, bbX + w, bbTop));
+            for (var row = 0; row < down; row++)
+                for (var col = 0; col < across; col++)
+                    page.AddImage(bytes, new Rectangle(bbX + col * w, bbTop - (row + 1) * h, bbX + (col + 1) * w, bbTop - row * h));
         }
         catch { /* undecodable image: the box stays empty */ }
         page.AddContentStream(Encoding.ASCII.GetBytes("Q "));
