@@ -285,7 +285,10 @@ internal static partial class AutoTagger
         MarkTocLines(content.Where(l => !pw.Tables.Any(t => InRegion(l, t.region))).ToList());
         // A band at a table's end ruled into columns of its own, the table's text running across them, is no band of it.
         pw.Tables = pw.Tables.Select(t => WithoutForeignEndBands(t, rules, content)).ToList();
-        pw.Tables = pw.Tables.Select(t => SplitDataRows(t, MergedCells(t, rules), content, rules))
+        // A cell of entries, each in two parts side by side, is a column of each part and a row of each entry.
+        var channels = new List<double>();
+        pw.Tables = pw.Tables.Select(t => SplitEntries(t, MergedCells(t, rules), content, rules, channels))
+            .Select(t => SplitDataRows(t, MergedCells(t, rules), content, rules))
             .Select(t => SplitDataColumns(t, MergedCells(t, rules), content, rules))
             // Columns found in the lines of a cell make rows of them.
             .Select(t => SplitDataRows(t, MergedCells(t, rules), content, rules)).ToList();
@@ -294,7 +297,7 @@ internal static partial class AutoTagger
             : 12;
         // The bands the rules enclose at a table's ends are no rows of it, and a grid whose
         // rows hold no cells side by side at the text's size is a framed cover block or a box, no table.
-        pw.Tables = pw.Tables.Select(t => TrimEndBands(t, content, size)).Where(t => IsGrid(t, content, size)).ToList();
+        pw.Tables = pw.Tables.Select(t => TrimEndBands(t, content, size, channels)).Where(t => IsGrid(t, content, size, channels)).ToList();
         // A grid of one row whose cells each hold running text is boxes set side by side, no table.
         var boxes = pw.Tables.Where(t => BoxesSideBySide(t, content)).ToList();
         pw.Tables = pw.Tables.Where(t => !boxes.Contains(t)).ToList();

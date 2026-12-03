@@ -12,16 +12,19 @@ namespace Aspose.Pdf.Tests.Tagged;
 /// stating its box, its content read back as a drawing; a frame round a paragraph is none.</summary>
 public class AutoTagDrawingTests
 {
-    private static byte[] Build(string content)
+    private static byte[] Build(params string[] pages)
     {
         var objects = new List<string>
         {
             "<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            "<< /Type /Pages /Kids [" + string.Join(" ", pages.Select((_, i) => $"{4 + 2 * i} 0 R")) + $"] /Count {pages.Length} >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
-            $"<< /Length {content.Length} >>\nstream\n{content}\nendstream",
         };
+        foreach (var content in pages)
+        {
+            objects.Add($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {objects.Count + 2} 0 R /Resources << /Font << /F1 3 0 R >> >> >>");
+            objects.Add($"<< /Length {content.Length} >>\nstream\n{content}\nendstream");
+        }
         using var ms = new MemoryStream();
         void Write(string s) => ms.Write(Compat.Latin1.GetBytes(s));
         Write("%PDF-1.7\n");
@@ -116,6 +119,33 @@ public class AutoTagDrawingTests
         var drawing = Assert.Single(figure.GetMarkedContent(true), i => i.Kind == MarkedContentKind.Drawing);
         Assert.InRange(drawing.Rectangle.LLX, 437, 439);
         Assert.InRange(drawing.Rectangle.URX, 521, 523);
+    }
+
+    /// <summary>A plate: a frame 400 x 660 pt at (100, 100), reaching into the band at the page's head, and
+    /// <paramref name="blocks"/> blocks filled within it in rows from its foot up.</summary>
+    private static string Plate(int blocks)
+        => "0.5 w 100 100 400 660 re S\n0.2 0.4 0.8 rg "
+           + string.Concat(Enumerable.Range(0, blocks).Select(i => $"{110 + i % 10 * 38} {110 + i / 10 * 50} 30 40 re f ")) + "\n";
+
+    [Fact]
+    public void PagesOfArtworkEachDrawnWithinTheSameFrameAreEachAFigure()
+    {
+        // Three plates: one frame at one place on every page, a drawing of its own within it on each - no running logo.
+        using var doc = Tag(Build(Plate(12), Plate(27), Plate(41)));
+        var drawn = doc.TaggedContent.StructTreeRootElement.FindElements<FigureElement>(true)
+            .SelectMany(f => f.GetMarkedContent(true)).Where(i => i.Kind == MarkedContentKind.Drawing).Select(i => i.Page!.Number).Distinct().OrderBy(n => n);
+        Assert.Equal(new[] { 1, 2, 3 }, drawn);
+    }
+
+    [Fact]
+    public void AnEmblemDrawnAlikeAtTheHeadOfEveryPageIsNoFigure()
+    {
+        // The same emblem over every page's text: a running logo, drawn alike page after page.
+        var emblem = "0 0 0 rg " + Circle(450, 750, 12) + Circle(450, 750, 6) + "f* "
+                     + Circle(480, 750, 12) + Circle(480, 750, 6) + "f* "
+                     + Circle(510, 750, 12) + Circle(510, 750, 6) + "f*\n";
+        using var doc = Tag(Build(Body(700) + emblem, Body(700) + emblem, Body(700) + emblem));
+        Assert.Empty(doc.TaggedContent.StructTreeRootElement.FindElements<FigureElement>(true));
     }
 
     [Fact]

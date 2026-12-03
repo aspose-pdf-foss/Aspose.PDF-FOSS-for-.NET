@@ -22,6 +22,8 @@ public partial class ImageXObject
         // JPEG 2000 (JPXDecode): decode the codestream to raw samples.
         if (IsJpeg2000 && IO.Filters.JpxDecoder.TryDecode(ps.decoded) is (var jp, var jw, var _, var jc))
         {
+            // (palette indices under an /Indexed colour space read through the palette)
+            if (jc == 1 && IndexedToRgb(jp) is { } looked) (jp, jc) = (looked, 3);
             return (int x, int y) =>
             {
                 int o = (y * jw + x) * jc;
@@ -144,6 +146,9 @@ public partial class ImageXObject
         // through - is its transparency, as for every other codec: without it the plane fills its whole box.
         if (IsJpeg2000 && IO.Filters.JpxDecoder.TryDecode(decoded) is (var jp, var jw, var jh, var jc))
         {
+            // (one component under an /Indexed colour space holds palette indices, not grey levels: each is looked up in
+            // the palette, as the renderers do - a map's zones, drawn in a handful of colours, came out black)
+            if (jc == 1 && IndexedToRgb(jp) is { } looked) (jp, jc) = (looked, 3);
             var jpxComponents = jc >= 3 ? 3 : 1;
             if (MaskAlpha(jw, jh) is { } jpxMask)
             {
@@ -365,6 +370,21 @@ public partial class ImageXObject
     /// produce a best-effort RGB palette by replicating gray or treating CMYK
     /// as RGBA-like inversion.
     /// </summary>
+    /// <summary>One-byte samples of an image under an /Indexed colour space, each looked up in its palette (an index past
+    /// the palette's end reads its last entry); null for an image under any other colour space.</summary>
+    private byte[]? IndexedToRgb(byte[] indices)
+    {
+        var (palette, size) = ResolveIndexedPalette();
+        if (palette is null || size <= 0) return null;
+        var rgb = new byte[indices.Length * 3];
+        for (var i = 0; i < indices.Length; i++)
+        {
+            var src = Math.Min(indices[i], size - 1) * 3;
+            (rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]) = (palette[src], palette[src + 1], palette[src + 2]);
+        }
+        return rgb;
+    }
+
     private (byte[]? result, int paletteSize) ResolveIndexedPalette()
     {
         int paletteSize = default;

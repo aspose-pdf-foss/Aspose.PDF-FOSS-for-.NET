@@ -27,6 +27,9 @@ internal static partial class HtmlToPdfConverter
 
     private static readonly Regex FbRowTriggerRx = new(@"display\s*:\s*(?:-webkit-|-ms-)?(?:inline-)?(?:flex|flexbox|box|table-cell|grid)\b|float\s*:\s*(?:left|right)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout);
+    // (a grid declaration of the page's own, which keeps the formatter on a page whose remote sheet is unreachable)
+    private static readonly Regex FbGridTriggerRx = new(@"display\s*:\s*(?:-ms-)?(?:inline-)?grid\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout);
     // (form controls keep the plain flow, whose fields and control lines the page was drawn with - but
     //  for a push button, which the formatter lays out as a box of its label, and an input never shown)
     private static readonly Regex FbUnlaidContentRx = new(@"<(?:svg|canvas|frameset|math|textarea|select)\b|<input\b(?![^>]*(?:\btype\s*=\s*[""']?(?:button|submit|reset|hidden)\b|\bdisplay\s*:\s*none))|\browspan\s*=",
@@ -127,7 +130,7 @@ internal static partial class HtmlToPdfConverter
         if (cv.singlePage) return "single page";
         if (cv.uaFlow && !positioned) return "ua flow";
         if (cv.articleFlow || (cv.printCoverDoc && !positioned) || cv.wikiExportDoc) return "a calibrated flow";
-        if (!positioned && FbCalibratedProfile(cv.profile) is { } flag) return "profile " + flag;
+        if (!positioned && FbCalibratedProfile(cv.profile, SafeRegex.IsMatch(FbGridTriggerRx, html)) is { } flag) return "profile " + flag;
         // (a row the plain flow already lifts out as a styled row keeps its calibrated drawing)
         if (rowBlocks.Count > 0) return "styled rows";
         if (SafeRegex.Match(FbUnlaidContentRx, html) is { Success: true } unlaid) return "content without a box: " + unlaid.Value;
@@ -136,14 +139,17 @@ internal static partial class HtmlToPdfConverter
         return null;
     }
 
-    /// <summary>The profile flag of a calibrated dialect the document is on, or null on the plain flow.</summary>
-    private static string? FbCalibratedProfile(HtmlDocProfile p)
+    /// <summary>The profile flag of a calibrated dialect the document is on, or null on the plain flow. A remote
+    /// sheet the conversion could not fetch does not hold back a page whose own markup declares a grid
+    /// (<paramref name="ownGrid"/>): no other flow lays a grid out, and the page's grid is in hand either way -
+    /// an icon font's sheet left unreachable took a contents grid of three columns down to one.</summary>
+    private static string? FbCalibratedProfile(HtmlDocProfile p, bool ownGrid)
     {
         var flags = new (bool on, string name)[]
         {
             (p.wordExportDoc, nameof(p.wordExportDoc)), (p.wordMailDoc, nameof(p.wordMailDoc)), (p.dwFormDoc, nameof(p.dwFormDoc)),
             (p.msoFilteredDoc, nameof(p.msoFilteredDoc)), (p.uaStdSerif, nameof(p.uaStdSerif)), (p.uaBareDoc, nameof(p.uaBareDoc)),
-            (p.deadExternalCss, nameof(p.deadExternalCss)), (p.escapedAttrDoc, nameof(p.escapedAttrDoc)), (p.metricFlow, nameof(p.metricFlow)),
+            (p.deadExternalCss && !ownGrid, nameof(p.deadExternalCss)), (p.escapedAttrDoc, nameof(p.escapedAttrDoc)), (p.metricFlow, nameof(p.metricFlow)),
             (p.printGrid, nameof(p.printGrid)), (p.bodyBoxGridDoc, nameof(p.bodyBoxGridDoc)), (p.elementGridDoc, nameof(p.elementGridDoc)),
             (p.overDeclaredGridDoc, nameof(p.overDeclaredGridDoc)), (p.emailNewsletterDoc, nameof(p.emailNewsletterDoc)),
             (p.uaBlockCells, nameof(p.uaBlockCells)), (p.uaFormCells, nameof(p.uaFormCells)), (p.redlineDiffDoc, nameof(p.redlineDiffDoc)),

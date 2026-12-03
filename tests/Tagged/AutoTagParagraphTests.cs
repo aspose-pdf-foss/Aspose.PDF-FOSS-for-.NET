@@ -116,6 +116,24 @@ public class AutoTagParagraphTests
     }
 
     [Fact]
+    public void AFiguresLabelLastInItsColumnGoesOnInNoParagraphOfTheNextColumn()
+    {
+        // Two columns. The left ends with a figure's label set small, no stop after it; the right opens with a paragraph
+        // going on from the page before - in lower case, in the body's type.
+        var right = new StringBuilder();
+        string[] lines = ["that should be kept in a dictionary of the R00", "values the page holds for the reader, and R01",
+                          "each of them is read once and written R02", "back where the next one is to stand R03", "when the page is closed again. R04"];
+        for (var i = 0; i < lines.Length; i++) right.Append(Line(296, 700 - 12 * i, lines[i]));
+        var doc = Tag(Build(Column(42, 700, "L", 4) + Line(42, 646, "(prefix-compressed)", "F1", 6) + right));
+
+        // The label is none of the right column's paragraph, which reads from its own first line.
+        var going = Assert.Single(Blocks(doc, "P").Select(TextOf), text => text.Contains("R00"));
+        Assert.StartsWith("that should", going);
+        Assert.DoesNotContain("prefix", going);
+        Assert.Contains(doc.TaggedContent.StructTreeRootElement.GetMarkedContent(true), i => i.Text.Contains("(prefix-compressed)"));
+    }
+
+    [Fact]
     public void HeadingLabelsSetApartFromTheirTitlesAtATabStopReadWithTheirTitles()
     {
         // Three heading rows at a 24 pt pitch, each a label at the margin and its title at a tab stop 90 pt along (a

@@ -349,9 +349,14 @@ internal static partial class AutoTagger
         }
     }
 
+    // Lines whose sizes differ by more than this share of the larger are set in different type.
+    private const double OtherTypeShare = 0.2;
+
     /// <summary>At the top of a column the previous line is the bottom of the column before:
     /// the paragraph goes on only when the text visibly continues there
-    /// (<see cref="ContinuesAfterBreak"/>, the column's right edge being the edge its lines run to).</summary>
+    /// (<see cref="ContinuesAfterBreak"/>, the column's right edge being the edge its lines run to) - and never from a line
+    /// set in another size: a figure's label standing last in its column goes on in no paragraph of the next column's
+    /// text, however that text starts (a paragraph going on from the page before starts in lower case).</summary>
     private static bool ContinuesInNextColumn(Line last, Line first)
-        => ContinuesAfterBreak(last, first, last.ColumnRight);
+        => Math.Abs(last.Size - first.Size) <= OtherTypeShare * Math.Max(last.Size, first.Size) && ContinuesAfterBreak(last, first, last.ColumnRight);
 }

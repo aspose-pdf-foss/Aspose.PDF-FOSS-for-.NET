@@ -1007,7 +1007,12 @@ public sealed partial class TextAbsorber
 
     /// <summary>Whether row member <paramref name="gi"/> starts left of the right edge of the members
     /// before it - drawn back INTO the row's text, not past its end. Only such a segment is seated in
-    /// a gap; one drawn past the row's text whose grid column merely drifted inside it is appended.</summary>
+    /// a gap; one drawn past the row's text whose grid column merely drifted inside it is appended.
+    /// So is one that starts inside the row's text and ends past it: it overlaps the tail of the
+    /// row's last word (a word set wider than the box it was placed by) and reads after that word,
+    /// where a gap would seat it before the word. Only the tail: a segment that lies over the row's
+    /// text for most of its own width (the same text drawn again a little to the right, a fake bold)
+    /// is drawn back into the row, where the row's own reading of it is recognised.</summary>
     private static bool DrawnInsideRow(SortLinesState sl, List<(double y, int idx, string line)> group, int gi)
     {
         var x = AnchorX(sl, group[gi].idx);
@@ -1018,8 +1023,14 @@ public sealed partial class TextAbsorber
             var e = sl.lineEdgeX[group[k].idx];
             if (!double.IsNaN(e) && e > edge) edge = e;
         }
-        return x < edge;
+        var end = sl.lineEdgeX[group[gi].idx];
+        var overTheTail = end > edge && edge - x < TailOverlapShare * (end - x);
+        return x < edge && !overTheTail;
     }
+
+    /// <summary>A segment ending past the row's text overlaps only the tail of the row's last word
+    /// while less than this share of its own width lies over the row's text.</summary>
+    private const double TailOverlapShare = 0.5;
 
     /// <summary>A segment drawn back into a row whose glyphs collide with the row's text at its
     /// grid column - the row's text runs one character per glyph, so a proportional line drifts

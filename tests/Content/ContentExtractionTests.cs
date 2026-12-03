@@ -26,6 +26,26 @@ public class ContentExtractionTests
         Assert.Contains("Hello content", abs.Text);
     }
 
+    /// <summary>Words placed one by one, each set wider than the box it was placed by (a recognised
+    /// text layer sized by its line height): a word starting inside the tail of the word before it
+    /// reads after that word, not in an earlier gap of the line.</summary>
+    [Fact]
+    public void TextAbsorber_WordOverlappingTheLineTail_ReadsAfterIt()
+    {
+        var content = Encoding.ASCII.GetBytes(
+            "BT /F1 20 Tf 3 Tr 72 680 Td (to) Tj ET " +
+            "BT /F1 20 Tf 3 Tr 92 680 Td (the) Tj ET " +
+            "BT /F1 20 Tf 3 Tr 118 680 Td (project:) Tj ET " +
+            "BT /F1 20 Tf 3 Tr 172 680 Td (Principal) Tj ET");
+        var data = PdfBuilder.BuildWithTextContent(content);
+        using var doc = Document.Open(data);
+
+        var abs = new TextAbsorber();
+        abs.Visit(doc.Pages[1]);
+        Assert.Contains("project: Principal", abs.Text);
+        Assert.StartsWith("to ", abs.Text.TrimStart());
+    }
+
     [Fact]
     public void TextAbsorber_EmptyPage_ReturnsEmptyString()
     {

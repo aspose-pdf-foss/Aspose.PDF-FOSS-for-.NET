@@ -122,12 +122,17 @@ internal static partial class AutoTagger
 #pragma warning disable S3218 // data-only nested type: its members are always reached through an instance
     /// <summary>What a row of the grid holds: how many of its cells hold text, whether a line's
     /// text runs across one of the grid's interior column edges, how many lines stand in it and
-    /// the size most of its text is set in.</summary>
+    /// the size most of its text is set in. An edge between the two parts of a column's entries (<paramref name="channels"/>,
+    /// see <see cref="SplitEntries"/>) is run across by none: text over the entries stands in a cell spanning it.</summary>
     private readonly record struct GridRow(int Cells, bool Crosses, int Lines, double Size);
 #pragma warning restore S3218
 
-    private static GridRow[] RowCells((Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) t, List<Line> lines)
+    private static GridRow[] RowCells((Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) t, List<Line> lines,
+        List<double>? channels = null)
     {
+#pragma warning disable S1244 // a channel is the very value its grid line was given
+        var edges = Enumerable.Range(1, Math.Max(0, t.cols - 1)).Where(k => channels is null || !channels.Contains(t.colX[k])).ToList();
+#pragma warning restore S1244
         var filled = new bool[t.rows, t.cols];
         var crosses = new bool[t.rows];
         var baselines = Enumerable.Range(0, t.rows).Select(_ => new HashSet<double>()).ToArray();
@@ -145,7 +150,7 @@ internal static partial class AutoTagger
             {
                 var mid = line.Frags.FirstOrDefault(f => f.X >= x - 0.5 && f.R <= r + 0.5);
                 if (mid.Text is null || GridCellOf(t, mid) is not { } cell) continue;
-                if (Enumerable.Range(1, t.cols - 1).Any(k => x < t.colX[k] - GridLineTolerance && r > t.colX[k] + GridLineTolerance))
+                if (edges.Any(k => x < t.colX[k] - GridLineTolerance && r > t.colX[k] + GridLineTolerance))
                     crosses[cell.Row] = true;
             }
         }
@@ -165,14 +170,17 @@ internal static partial class AutoTagger
     /// lines or more (a cover's title framed with the table, the paragraph a column's rule
     /// runs beside). <paramref name="bodySize"/> is the page's.</summary>
     private static (Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) TrimEndBands(
-        (Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) t, List<Line> content, double bodySize)
+        (Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) t, List<Line> content, double bodySize,
+        List<double>? channels = null)
     {
         if (t.rowY.Count != t.rows + 1 || t.rows < 2) return t;
-        var rows = RowCells(t, content);
+        var rows = RowCells(t, content, channels);
         double Height(int r) => t.rowY[t.rows - r] - t.rowY[t.rows - 1 - r];
         var dataRow = Enumerable.Range(0, t.rows).Where(r => IsCellRow(rows[r])).Select(Height).DefaultIfEmpty(0).Max();
+        // (a row of entries mixes the sizes of an entry's parts - a large character over small notes: no title's row)
+        var entries = HoldsEntries(t, channels);
         bool Apart(int r) => rows[r].Cells == 0
-                             || rows[r].Size > GridTextFactor * bodySize
+                             || (!entries && rows[r].Size > GridTextFactor * bodySize)
                              || (rows[r].Cells == 1 && Height(r) > ApartBandFactor * dataRow)
                              || (rows[r].Crosses && (Height(r) > CrossingBandFactor * dataRow || rows[r].Lines >= CrossingBandLines));
         int first = 0, last = t.rows - 1;
@@ -183,13 +191,20 @@ internal static partial class AutoTagger
         return (new Aspose.Pdf.Rectangle(t.region.LLX, rowY[0], t.region.URX, rowY[^1]), last - first + 1, t.cols, t.colX, rowY);
     }
 
+    /// <summary>Whether a column edge of the grid stands between the two parts of a column's entries.</summary>
+    private static bool HoldsEntries((Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) t, List<double>? channels)
+        => channels is not null && t.colX.Any(channels.Contains);
+
     /// <summary>Whether a ruled grid is a table: two columns or more, and a row of cells
     /// (<see cref="IsCellRow"/>) set at the page's text size (a framed cover block holds the
-    /// title, a boxed paragraph has one column). <paramref name="bodySize"/> is the page's.</summary>
-    private static bool IsGrid((Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) t, List<Line> content, double bodySize)
+    /// title, a boxed paragraph has one column) - or rows of entries (<see cref="SplitEntries"/>), whatever sizes an
+    /// entry's parts are set in. <paramref name="bodySize"/> is the page's.</summary>
+    private static bool IsGrid((Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) t, List<Line> content, double bodySize,
+        List<double>? channels = null)
     {
         if (t.cols < 2 || t.rowY.Count != t.rows + 1) return false;
-        var rows = RowCells(t, content);
+        if (HoldsEntries(t, channels)) return true;
+        var rows = RowCells(t, content, channels);
         var sizes = GridText(t, content).Select(f => (Cell: GridCellOf(t, f), f.Size))
             .Where(x => x.Cell is { } cell && IsCellRow(rows[cell.Row])).Select(x => x.Size).OrderBy(v => v).ToList();
         return sizes.Count > 0 && sizes[sizes.Count / 2] <= GridTextFactor * bodySize;
@@ -329,17 +344,13 @@ internal static partial class AutoTagger
         var tables = new List<(Aspose.Pdf.Rectangle, int, int, List<double>, List<double>)>();
         var drawn = rules.Where(r => r.Horizontal && r.Drawn && r.To - r.From >= MinRuleLength).ToList();
         var chains = new List<(double At, List<double> Cuts)>();
+        // (rows of a piece-ruled table, some of whose columns are ruled in finer rows: a figure over its range)
+        var finer = new List<(double At, List<double> Cuts)>();
         foreach (var at in ClusterValues(drawn.Select(r => r.At), PieceJoin))
-        {
-            List<double>? cuts = null;
-            foreach (var piece in drawn.Where(r => Math.Abs(r.At - at) <= PieceJoin).OrderBy(r => r.From))
-            {
-                if (cuts is not null && Math.Abs(piece.From - cuts[^1]) <= PieceJoin) { cuts.Add(piece.To); continue; }
-                if (cuts is { Count: > 2 }) chains.Add((at, cuts));
-                cuts = [piece.From, piece.To];
-            }
-            if (cuts is { Count: > 2 }) chains.Add((at, cuts));
-        }
+            foreach (var cuts in PieceChains(drawn.Where(r => Math.Abs(r.At - at) <= PieceJoin)))
+                (cuts.Count > 2 ? chains : finer).Add((at, cuts));
+        // (the chains cut at most places first: a table takes the rules of its finer rows before they read as a table of their own)
+        chains = chains.OrderByDescending(c => c.Cuts.Count).ToList();
         var taken = new HashSet<int>();
         for (var i = 0; i < chains.Count; i++)
         {
@@ -350,8 +361,17 @@ internal static partial class AutoTagger
             if (alike.Count < 2) continue;
             var colX = Enumerable.Range(0, chains[i].Cuts.Count).Select(c => alike.Average(k => chains[k].Cuts[c])).ToList();
             var rowY = alike.Select(k => chains[k].At).OrderBy(y => y).ToList();
+            // Rules within the table cut at its column edges, under some of its columns only, rule those columns' finer rows:
+            // the cells they do not divide span them.
+            var within = finer.Concat(chains.Where((_, k) => !taken.Contains(k)))
+                .Where(c => c.At > rowY[0] && c.At < rowY[^1] && !rowY.Any(y => Math.Abs(y - c.At) <= PieceJoin)
+                            && c.Cuts.All(x => colX.Any(e => Math.Abs(e - x) <= GridLineTolerance))).ToList();
+            rowY = rowY.Concat(within.Select(c => c.At)).Distinct().OrderBy(y => y).ToList();
+            taken.UnionWith(Enumerable.Range(0, chains.Count).Where(k => within.Contains(chains[k])));
             if (known.Any(t => t.region.LLX < colX[^1] && t.region.URX > colX[0] && t.region.LLY < rowY[^1] && t.region.URY > rowY[0])) continue;
-            if (PieceRuled(colX, rowY, lines) is not { } table) continue;
+            // (an end edge a rule runs the whole width of, over its pieces, closes the table there: its frame)
+            bool Closed(double at) => drawn.Any(r => Math.Abs(r.At - at) <= PieceJoin && r.From <= colX[0] + PieceJoin && r.To >= colX[^1] - PieceJoin);
+            if (PieceRuled(colX, rowY, lines, Closed(rowY[^1]), Closed(rowY[0])) is not { } table) continue;
             for (var c = 1; c < table.colX.Count - 1; c++)
                 rules.Add(new PageContentScan.Rule(false, table.colX[c], table.rowY[0], table.rowY[^1], Drawn: false));
             // The edges of the head and of the last row are where their text shows them.
@@ -362,10 +382,33 @@ internal static partial class AutoTagger
         return tables;
     }
 
-    /// <summary>The table rules drawn column by column rule the rows of, its head and last row taken in; null when
-    /// its rows hold no text.</summary>
+    /// <summary>The runs of rule pieces at one height, each as the places it is cut at, from its start to its end: pieces
+    /// meeting end to end, or overlapping - a piece drawn twice, as the foot of the row over it and the head of the row under
+    /// it, or a rule over pieces of it - run on, every end within a run a cut.</summary>
+    private static List<List<double>> PieceChains(IEnumerable<PageContentScan.Rule> pieces)
+    {
+        var runs = new List<List<double>>();
+        List<double>? cuts = null;
+        foreach (var piece in pieces.OrderBy(r => r.From).ThenBy(r => r.To))
+        {
+            if (cuts is not null && piece.From <= cuts[^1] + PieceJoin)
+            {
+                foreach (var x in new[] { piece.From, piece.To }.Where(x => !cuts.Any(c => Math.Abs(c - x) <= PieceJoin)))
+                    cuts.Add(x);
+                cuts.Sort();
+                continue;
+            }
+            if (cuts is not null) runs.Add(cuts);
+            cuts = [piece.From, piece.To];
+        }
+        if (cuts is not null) runs.Add(cuts);
+        return runs;
+    }
+
+    /// <summary>The table rules drawn column by column rule the rows of, its head and last row taken in - none past an end
+    /// a rule closes (<paramref name="closedAbove"/>, <paramref name="closedBelow"/>); null when its rows hold no text.</summary>
     private static (Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY)? PieceRuled(
-        List<double> colX, List<double> rowY, List<Line> lines)
+        List<double> colX, List<double> rowY, List<Line> lines, bool closedAbove, bool closedBelow)
     {
         // A line's parts standing across the table, and whether each stands within one column of it.
         List<(double X, double R, double Y, double Size)> Across(Line l) => l.Frags.Where(f => !string.IsNullOrWhiteSpace(f.Text)
@@ -384,21 +427,35 @@ internal static partial class AutoTagger
         bool OfTheTable((Line Line, List<(double X, double R, double Y, double Size)> Parts) l)
             => InColumns(l.Parts) && l.Parts.All(f => Math.Abs(f.Size - size) <= 0.5);
 
+        // A line of the table's head, or of its last row, is none where a line not of the table stands level with it (a heading
+        // running over the columns, set between the lines of the head beside it): the band would cut that line into cells.
+        bool Level((Line Line, List<(double X, double R, double Y, double Size)> Parts) a, (Line Line, List<(double X, double R, double Y, double Size)> Parts) b)
+            => a.Line.Y < b.Line.Y + b.Line.Size && b.Line.Y < a.Line.Y + a.Line.Size;
         var rows = new List<double>(rowY);
-        var edge = rowY[^1];
-        foreach (var l in content.Where(l => l.Line.Y >= rowY[^1]).OrderBy(l => l.Line.Y))
+        var head = new List<(Line Line, List<(double X, double R, double Y, double Size)> Parts)>();
+        foreach (var l in content.Where(l => !closedAbove && l.Line.Y >= rowY[^1]).OrderBy(l => l.Line.Y))
         {
-            if (!OfTheTable(l) || l.Line.Y - edge > BandLineEms * size) break;
-            edge = l.Parts.Max(f => f.Y + f.Size);
+            var edge = head.Count > 0 ? head.Max(h => h.Parts.Max(f => f.Y + f.Size)) : rowY[^1];
+            if (!OfTheTable(l) || l.Line.Y - edge > BandLineEms * size)
+            {
+                head.RemoveAll(h => Level(h, l));
+                break;
+            }
+            head.Add(l);
         }
-        if (edge > rowY[^1]) rows.Add(edge + room);
-        edge = rowY[0];
-        foreach (var l in content.Where(l => l.Line.Y < rowY[0]).OrderByDescending(l => l.Line.Y))
+        if (head.Count > 0) rows.Add(head.Max(h => h.Parts.Max(f => f.Y + f.Size)) + room);
+        var foot = new List<(Line Line, List<(double X, double R, double Y, double Size)> Parts)>();
+        foreach (var l in content.Where(l => !closedBelow && l.Line.Y < rowY[0]).OrderByDescending(l => l.Line.Y))
         {
-            if (!OfTheTable(l) || edge - (l.Line.Y + l.Line.Size) > BandLineEms * size) break;
-            edge = l.Parts.Min(f => f.Y);
+            var edge = foot.Count > 0 ? foot.Min(h => h.Parts.Min(f => f.Y)) : rowY[0];
+            if (!OfTheTable(l) || edge - (l.Line.Y + l.Line.Size) > BandLineEms * size)
+            {
+                foot.RemoveAll(h => Level(h, l));
+                break;
+            }
+            foot.Add(l);
         }
-        if (edge < rowY[0]) rows.Insert(0, edge - room);
+        if (foot.Count > 0) rows.Insert(0, foot.Min(h => h.Parts.Min(f => f.Y)) - room);
         if (rows.Count < 3) return null;
         return (new Aspose.Pdf.Rectangle(colX[0], rows[0], colX[^1], rows[^1]), rows.Count - 1, colX.Count - 1, colX, rows);
     }
@@ -536,7 +593,7 @@ internal static partial class AutoTagger
                 var sharedByAll = multi.Select(kv => kv.Value.Select(x => x.Index).ToHashSet())
                     .Aggregate((a, b) => { a.IntersectWith(b); return a; });
                 if (sharedByAll.Count < MinDataRowLines) continue;
-                splits = Enumerable.Range(1, rowLines.Count - 1).ToList();
+                splits = GridSplits(rowLines.Select(l => l.Line.Baseline).ToList(), multi.OrderByDescending(kv => kv.Value.Count).First().Value.Select(x => x.Index).ToHashSet());
             }
 
             foreach (var i in splits)
@@ -556,6 +613,19 @@ internal static partial class AutoTagger
         if (rowY.Count == t.rowY.Count) return t;
         rowY.Sort();
         return (t.region, rowY.Count - 1, t.cols, t.colX, rowY);
+    }
+
+    /// <summary>Where a band of data rows splits: before each line of the cell holding the most lines - the grid the rows
+    /// stand on - with a line of the other cells standing on none of its baselines (a name set a little off the lines of
+    /// the changes beside it) in the row of the grid line nearest it, not a row of its own a few points tall.
+    /// <paramref name="baselines"/> run top down; <paramref name="grid"/> holds the indices of the grid's lines.</summary>
+    private static List<int> GridSplits(List<double> baselines, HashSet<int> grid)
+    {
+        // Each line's row: the grid line nearest it (the one over it when it stands midway).
+        var row = new int[baselines.Count];
+        for (var i = 0; i < baselines.Count; i++)
+            row[i] = grid.Contains(i) ? i : grid.OrderBy(g => Math.Abs(baselines[g] - baselines[i])).ThenBy(g => g).First();
+        return Enumerable.Range(1, baselines.Count - 1).Where(i => row[i] != row[i - 1]).ToList();
     }
 
     /// <summary>The table without a band at its end that is ruled into columns of its own: upright rules standing in
