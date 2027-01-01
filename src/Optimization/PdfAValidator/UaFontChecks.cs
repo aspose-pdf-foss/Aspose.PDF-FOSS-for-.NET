@@ -83,13 +83,14 @@ internal static partial class PdfAValidator
     /// <summary>
     /// PDF/UA-1 clause 7.21.4.2: a CIDFont that ships a /CIDSet must account for the whole
     /// embedded program in it — the set carries one bit per CID and the number of bits SET
-    /// has to equal the program's glyph count. A short set means the file claims fewer
-    /// glyphs than it actually embeds, so an assistive reader cannot tell which glyphs are
-    /// real.
+    /// has to equal the number of CIDs the program holds. A set that says otherwise misstates
+    /// the font, so an assistive reader cannot tell which glyphs are real.
     /// </summary>
     /// <remarks>A font with no /CIDSet at all is not checked: the entry is optional and its
-    /// absence is a different (unreported) matter. The count is the program's raw glyph
-    /// count — not the glyphs that carry outlines, and not the CIDs the content uses.</remarks>
+    /// absence is a different (unreported) matter. The count is of the CIDs that reach a glyph
+    /// of the program - every glyph under an Identity map, the CIDs a /CIDToGIDMap stream maps
+    /// to a glyph of the program otherwise - not of the glyphs that carry outlines, nor of the
+    /// CIDs the content uses.</remarks>
     private static void CheckUaCidSet(Document document, PdfDictionary font, int objectNumber,
         int pageNumber, UaReport report)
     {
@@ -109,19 +110,28 @@ internal static partial class PdfAValidator
         if (program is null) return;
 
         byte[] cidSet, programBytes;
+        byte[]? cidToGid = null;
         try
         {
             cidSet = reader.DecodeStream(cidSetStream);
             programBytes = reader.DecodeStream(program);
+            if (descriptor.Get("FontFile2") is not null && reader.ResolveStream(cidFont!.Get("CIDToGIDMap")) is { } map)
+                cidToGid = reader.DecodeStream(map);
         }
         catch { return; }
 
         var glyphs = EmbeddedGlyphCount(programBytes);
         if (glyphs <= 0) return;
+        var present = glyphs;
+        if (cidToGid is not null)
+        {
+            present = 0;
+            foreach (var b in Document.MappedCidSet(cidToGid, glyphs)) present += Compat.PopCount(b);
+        }
 
         var marked = 0;
         foreach (var b in cidSet) marked += Compat.PopCount(b);
-        if (marked == glyphs) return;
+        if (marked == present) return;
 
         // The problem names the CIDFont dictionary, not the Type0 wrapper.
         var cidFontObject = (descendants[0] as PdfIndirectRef)?.ObjectNumber ?? objectNumber;

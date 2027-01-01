@@ -49,10 +49,11 @@ internal static partial class AutoTagger
     }
 
     /// <summary>Where the text of a table's cell stands: the left and right ends of the page's text inside the
-    /// cell's box, and the text; null for an empty cell.</summary>
+    /// cell's box, and the text; null for an empty cell. (What the page's layout sets there - a revision bar beside the
+    /// row, drawn once a cell - is no text of the cell.)</summary>
     private static (double L, double R, string Text)? TextIn(List<Line> lines, double left, double right, double bottom, double top)
     {
-        var frags = lines.Where(l => l.Baseline > bottom && l.Baseline <= top)
+        var frags = lines.Where(l => l.Running != ContentMarker.LayoutArtifact && l.Baseline > bottom && l.Baseline <= top)
             .SelectMany(l => l.Frags)
             .Where(f => !string.IsNullOrWhiteSpace(f.Text) && (f.X + f.R) / 2 >= left && (f.X + f.R) / 2 <= right).ToList();
         return frags.Count == 0 ? null : (frags.Min(f => f.X), frags.Max(f => f.R), string.Concat(frags.Select(f => f.Text)).Trim());

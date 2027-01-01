@@ -44,7 +44,11 @@ public sealed class RenderingOptions
     /// <summary>Scale images on the page so they fit the page width.</summary>
     public bool ScaleImagesToFitPageWidth { get; set; }
 
-    /// <summary>Use native rendering for system fonts.</summary>
+    /// <summary>Use native rendering for system fonts. A page sent to a printer goes there as shapes, every glyph
+    /// the document's own outline; with this set, a glyph of a font installed on the machine - one the installed
+    /// face draws as the document's font does - is sent as its character in that face, so what a printer driver
+    /// that writes a file makes of the page (a PDF printer, the XPS writer) holds text that can be selected, copied
+    /// and searched. Any other glyph stays an outline.</summary>
     public bool SystemFontsNativeRendering { get; set; }
 
     /// <summary>Enable font hinting.</summary>

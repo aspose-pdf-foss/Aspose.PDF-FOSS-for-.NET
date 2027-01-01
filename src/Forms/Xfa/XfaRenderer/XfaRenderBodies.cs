@@ -105,7 +105,7 @@ internal static partial class XfaRenderer
                     FlowRows(xr, c, mlB, mrB, bodyPath);
                     continue;
                 }
-                bool sliced = OverTallLeaf(xr, c, ch);
+                bool sliced = CutBetweenLines(xr, c, ch);
                 while (ch > xr.areas[xr.ai].h - xr.used + 0.1 && !(AtAreaTop(xr) && ch > xr.areas[xr.ai].h - xr.used)
                        && !(sliced && RoomToStartSlicing(xr, c)))
                     NextArea(xr);

@@ -67,6 +67,10 @@ public sealed partial class GraphicsAbsorber : IDisposable
         public (double R, double G, double B) Stroke = (0, 0, 0);
         public double LineWidth = 1.0;
         public int LineJoin;
+        // The named colour spaces the fill and the stroke are set in (cs/CS): their colours as the renderers paint them;
+        // null for a device colour's own operators (g, rg, k) and a pattern.
+        public System.Func<double[], (double R, double G, double B)>? FillSpace;
+        public System.Func<double[], (double R, double G, double B)>? StrokeSpace;
         // The most recent clip set in this graphics-state scope (restored by Q like
         // any other state). Elements painted under it record it so a source-page
         // move can translate the clip path along with the element.
@@ -79,6 +83,7 @@ public sealed partial class GraphicsAbsorber : IDisposable
             Ctm = new Aspose.Pdf.Matrix(Ctm),
             Fill = Fill, Stroke = Stroke,
             LineWidth = LineWidth, LineJoin = LineJoin,
+            FillSpace = FillSpace, StrokeSpace = StrokeSpace,
             ActiveClip = ActiveClip,
             Clip = Clip,
         };
@@ -123,6 +128,27 @@ public sealed partial class GraphicsAbsorber : IDisposable
         }
     }
 
+    // The forms being walked now on this thread, outermost first.
+    [ThreadStatic] private static HashSet<Core.PdfStream>? _openForms;
+
+    /// <summary>What a form draws. A form that draws itself, directly or through another, is walked
+    /// once: placed inside itself it holds nothing.</summary>
+    private static GraphicElementCollection FormChildren(Core.PdfStream form, byte[] bytes, Core.PdfDictionary formResources,
+        IO.PdfReader reader, int depth, Aspose.Pdf.Matrix childBase, ClipRegion? clip)
+    {
+        var children = new GraphicElementCollection();
+        if (!(_openForms ??= new HashSet<Core.PdfStream>()).Add(form)) return children;
+        try
+        {
+            var formOps = new List<Aspose.Pdf.Operator>();
+            foreach (var raw in ContentStreamOperatorParser.ParseOperators(bytes))
+                formOps.Add(TypedOperatorParser.Parse(raw));
+            Walk(formOps, formResources, reader, children, depth + 1, childBase, clip);
+        }
+        finally { _openForms.Remove(form); }
+        return children;
+    }
+
     /// <summary>Extract a Form XObject invocation as an <see cref="XFormPlacement"/>:
     /// children are walked under the composed CTM (form /Matrix × placement CTM);
     /// the placement rectangle is the form /BBox mapped the same way.</summary>
@@ -145,12 +171,8 @@ public sealed partial class GraphicsAbsorber : IDisposable
         // Children carry the FULL composed CTM (form /Matrix × placement CTM), so
         // replaying a child onto another page reproduces it at the position it
         // had on the source page.
-        var children = new GraphicElementCollection();
-        var formOps = new List<Aspose.Pdf.Operator>();
-        foreach (var raw in ContentStreamOperatorParser.ParseOperators(bytes))
-            formOps.Add(TypedOperatorParser.Parse(raw));
         var childBase = formMatrix is null ? gs.Ctm : formMatrix.Multiply(gs.Ctm);
-        Walk(formOps, formResources, reader, children, depth + 1, childBase, gs.Clip);
+        var children = FormChildren(xobj, bytes, formResources, reader, depth, childBase, gs.Clip);
 
         // Placement rectangle: /BBox under /Matrix × CTM.
         var rect = new Rectangle(0, 0, 0, 0);

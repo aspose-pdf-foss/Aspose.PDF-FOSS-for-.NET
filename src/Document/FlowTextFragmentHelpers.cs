@@ -176,6 +176,51 @@ public sealed partial class Document
                 _ => new Rectangle(clip.LLX, clip.LLY + slope * width, clip.URX, clip.URY),
             };
 
+        private readonly Dictionary<byte[], Text.GlyphOutlineParser?> _inkParsers = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>Ink that passes the clip by less than this share of the font size is the hairline of an
+        /// accent or a tail, not a letter cut short: the clip stays the box of line boxes it is.</summary>
+        private const double InkOverhangSlackEm = 0.005;
+
+        /// <summary>The paragraph's clip, reaching to the ink of the glyphs it draws: up to the top of the
+        /// tallest glyph of its first line and down to the bottom of the deepest of its last. The clip is a
+        /// box of line boxes, and a face whose letters stand above theirs - a script face's capitals, an
+        /// accent over one, the marks of an Arabic face - lost their tops at it, and a deep tail its end.
+        /// A paragraph whose glyphs stay inside keeps the rectangle as it is.</summary>
+        private Rectangle GrownByInk(Rectangle clip, Text.TextState state, double fontSize,
+            string firstLine, double firstBaseline, string lastLine, double lastBaseline)
+        {
+            var ttf = state.FontData?.TtfData ?? state.Font?.SourceFontData?.TtfData;
+            if (ttf is null) return clip;
+            if (!_inkParsers.TryGetValue(ttf, out var parser))
+            {
+                try { parser = new Text.GlyphOutlineParser(ttf); }
+                catch { parser = null; /* a program that cannot be read measures nothing */ }
+                _inkParsers[ttf] = parser;
+            }
+            if (parser is not { HasGlyphOutlines: true, UnitsPerEm: > 0 }) return clip;
+            var scale = fontSize / parser.UnitsPerEm;
+            var top = firstBaseline + InkExtreme(parser, firstLine, above: true) * scale;
+            var bottom = lastBaseline + InkExtreme(parser, lastLine, above: false) * scale;
+            var slack = InkOverhangSlackEm * fontSize;
+            return top > clip.URY + slack || bottom < clip.LLY - slack
+                ? new Rectangle(clip.LLX, Math.Min(clip.LLY, bottom), clip.URX, Math.Max(clip.URY, top))
+                : clip;
+        }
+
+        /// <summary>The highest point above the baseline, or the lowest below it, that the glyphs of a line reach,
+        /// in the face's units.</summary>
+        private static double InkExtreme(Text.GlyphOutlineParser parser, string line, bool above)
+        {
+            double extreme = 0;
+            foreach (var c in line)
+            {
+                if (!parser.CMap.TryGetValue(c, out var glyph) || parser.GetVerticalExtent(glyph) is not { } extent) continue;
+                extreme = above ? Math.Max(extreme, extent.YMax) : Math.Min(extreme, extent.YMin);
+            }
+            return extreme;
+        }
+
         /// <summary>The paragraph's clip, reaching an em past the measure when break
         /// spaces hang there: they paint nothing, but a clip that cuts them makes a
         /// reader of the page see a line that ends without its space.</summary>

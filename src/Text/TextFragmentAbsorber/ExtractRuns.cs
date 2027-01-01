@@ -59,13 +59,24 @@ public sealed partial class TextFragmentAbsorber
                     xr.operands.Add(new PdfReal(token.RealValue));
                     break;
                 case TokenKind.LiteralString:
+                    NoteSpanProperty(xr, token);
                     xr.operands.Add(new PdfString(token.BytesValue!));
                     break;
                 case TokenKind.HexString:
+                    NoteSpanProperty(xr, token);
                     xr.operands.Add(new PdfString(token.BytesValue!, isHex: true));
                     break;
                 case TokenKind.Name:
+                    NoteSpanProperty(xr, token);
                     xr.operands.Add(new PdfName(token.StringValue!));
+                    break;
+                case TokenKind.DictStart:
+                    xr.propertyDepth++;
+                    xr.operands.Clear();
+                    break;
+                case TokenKind.DictEnd:
+                    if (xr.propertyDepth > 0) xr.propertyDepth--;
+                    xr.operands.Clear();
                     break;
                 case TokenKind.ArrayStart:
                 {
@@ -81,7 +92,7 @@ public sealed partial class TextFragmentAbsorber
                         case "q": case "Q": case "cm": case "w": case "Do":
                             ExtractRunsStateOperator(xr, op);
                             break;
-                        case "g": case "rg": case "k": case "sc": case "scn": case "G": case "RG": case "K": case "SC": case "SCN":
+                        case "g": case "rg": case "k": case "sc": case "scn": case "G": case "RG": case "K": case "SC": case "SCN": case "cs": case "CS":
                             ExtractRunsColorOperator(xr, op);
                             break;
                         case "re": case "m": case "l": case "c": case "v": case "y": case "h": case "W": case "W*": case "f": case "F": case "f*": case "B": case "B*": case "b": case "b*": case "S": case "s": case "n":
@@ -92,6 +103,12 @@ public sealed partial class TextFragmentAbsorber
                             break;
                         case "Tj": case "TJ": case "'": case "\"":
                             ExtractRunsTextShowOperator(xr, op);
+                            break;
+                        case "BDC": case "BMC":
+                            OpenMarkedContent(xr);
+                            break;
+                        case "EMC":
+                            CloseMarkedContent(xr);
                             break;
                         // ── Inline image — skip binary data ──
                         case "BI":
@@ -160,6 +177,13 @@ public sealed partial class TextFragmentAbsorber
         // Delegate to TextAbsorber for consistent encoding handling. Fragments keep
         // U+00A0 verbatim (it is folded only in plain-text extraction).
         return TextAbsorber.DecodeStringPublic(bytes, toUnicode, fontDict, reader, foldNbsp: false);
+    }
+
+    /// <summary>The shown string's text in drawing order, or null where that is the text itself.</summary>
+    private static string? DrawnBytes(byte[] bytes, string text, ExtractRunsState xr)
+    {
+        var drawn = TextAbsorber.InDrawnOrder(text, bytes, xr.toUnicode, xr.fontDict, xr.reader, foldNbsp: false);
+        return drawn == text ? null : drawn;
     }
 
     private static Dictionary<string, PdfDictionary> ResolveFonts(PdfDictionary pageDict, PdfReader reader)
@@ -370,18 +394,30 @@ public sealed partial class TextFragmentAbsorber
         // its non-blank pieces: a TJ array's whitespace-only string elements at either
         // end fall outside it (the page content box stops at the last glyph-bearing
         // piece). -1 = the whole run.
-        int InkCharStart = -1, int InkCharEnd = -1);
+        int InkCharStart = -1, int InkCharEnd = -1,
+        // The text in the order it is drawn, where a glyph of several right-to-left characters (or a
+        // span's own text) makes that another order than Text; as long as Text, or null.
+        string? Drawn = null,
+        // The text the run's glyphs decode to, where Text is the one its span states: what an edit finds in the content.
+        string? Glyphs = null,
+        // The span that states another text for this run than its glyphs give, where the search alone reads it
+        // (see StatedTextSearch.cs).
+        StatedSpan? Span = null)
+    {
+        /// <summary>The text whose characters stand in drawing order throughout, as a right-to-left line is turned round.</summary>
+        public string DrawnText => Drawn ?? Text;
+    }
 
     /// <summary>
     /// Detect superscript/subscript fragments heuristically by comparing each fragment
     /// with its neighbors. A fragment is super/subscript if its font size is significantly
     /// smaller than neighbors on the same visual line and its Y position is shifted.
     /// </summary>
-    private static void DetectSuperSubscript(TextFragmentCollection fragments)
+    private static void DetectSuperSubscript(TextFragmentCollection fragments, int first = 1)
     {
         if (fragments.Count < 2) return;
 
-        for (int i = 1; i <= fragments.Count; i++)
+        for (int i = first; i <= fragments.Count; i++)
         {
             var frag = fragments[i];
             // Skip if already detected via Ts operator

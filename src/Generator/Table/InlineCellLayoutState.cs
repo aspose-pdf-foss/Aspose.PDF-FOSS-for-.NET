@@ -16,6 +16,8 @@ private sealed class InlineCellLayoutState
 {
     public List<List<Aspose.Pdf.Table.InlineItem>> rows = null!;
     public List<Aspose.Pdf.Table.InlineItem> current = null!;
+    // The run on the current line that takes the next words of the Hebrew piece being placed.
+    public Aspose.Pdf.Table.InlineItem? hebrewRun;
     public double x;
     // Generator cells pitch inline rows at the run size (K = 1.0, like every
     // other cell line); the other dialects keep the 1.2 em row.

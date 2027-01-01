@@ -60,6 +60,27 @@ internal static class PsType42Fonts
         return total / PsFontProgram.PdfUnitsPerEm * font.Advance;
     }
 
+    /// <summary>Append the outline of each code's glyph to the current path, each at its own pen position on
+    /// the baseline, mapped from the program's em into user space and then through the CTM.</summary>
+    public static void AppendOutlines(PsInterpreter i, PsFontInstance font, PsString text, PsFontProgram program,
+        double startX, double startY)
+    {
+        var pen = startX;
+        var scale = program.ToPdfUnits * font.Size / PsFontProgram.PdfUnitsPerEm;
+        for (var k = 0; k < text.Length; k++)
+        {
+            var gid = GlyphOf(font, text[k]);
+            var originX = pen;
+            if (program.OutlineAtGlyph(gid) is { } outline)
+                PsGlyphOutline.AppendToPath(i.Graphics.Path, outline, (gx, gy) =>
+                {
+                    i.Graphics.ToDevice(originX + gx * scale, startY + gy * scale, out var dx, out var dy);
+                    return (dx, dy);
+                });
+            pen += program.WidthAtGlyph(gid) / PsFontProgram.PdfUnitsPerEm * font.Advance;
+        }
+    }
+
     /// <summary>Show a string: its codes' glyph ids, two bytes each, in the embedded font; returns the advance
     /// consumed in user space.</summary>
     public static double Show(PsInterpreter i, PsFontInstance font, PsString text, double startX, double startY)

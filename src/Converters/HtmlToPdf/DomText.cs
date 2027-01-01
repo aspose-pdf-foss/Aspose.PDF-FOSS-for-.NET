@@ -43,49 +43,85 @@ internal static partial class HtmlToPdfConverter
         return w;
     }
 
-    /// <summary>Greedy wrap on space and after-dash breakpoints with real face
-    /// advances (the quirks CSS-run model): a line takes breakpoints while its
-    /// text fits maxWidth, and a segment longer than maxWidth occupies its line
-    /// whole (the limit is the document's widest segment, so only the defining
-    /// segment ever hits this). Trailing whitespace left after the final
-    /// breakpoint stays on the last line — a collapsed newline before a br
-    /// survives as the fragment's trailing space.</summary>
-    private static string[] DashAwareWordWrap(string text, double maxWidth, string face, double fontSize)
+    /// <summary>The lines of a text that holds characters the page face lacks, each as wide as its box at most
+    /// in the face it is drawn in: such a line is drawn in a fallback face whose letters are wider, so lines cut
+    /// by the page face's widths ran past the box. Words wrap on spaces and after dashes; a piece that alone is
+    /// wider than the box is cut where the box ends.</summary>
+    private static string[] WrapByDrawnFace(string text, double maxWidth, string pageFace, double sizePt)
     {
         var lines = new List<string>();
-        var n = text.Length;
-        var start = 0;
-        while (start < n)
+        foreach (var hard in text.Split('\u0001'))
         {
-            var end = -1;          // best line end (exclusive)
-            var nextStart = n;
-            var scan = start;
-            while (scan < n)
+            var line = "";
+            foreach (var word in hard.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             {
-                var sp = text.IndexOf(' ', scan);
-                var da = text.IndexOf('-', scan);
-                int cut, resume;
-                if (sp < 0 && da < 0) { cut = n; resume = n; }
-                else if (da < 0 || (sp >= 0 && sp < da)) { cut = sp; resume = sp + 1; }
-                else { cut = da + 1; resume = da + 1; }
-                var w = MeasureFaceText(face, text[start..cut].TrimEnd(' '), fontSize);
-                if (w <= maxWidth + 1e-6 || end < 0)
+                var spaced = line.Length > 0;
+                foreach (var piece in DashSegments(word))
                 {
-                    end = cut;
-                    nextStart = resume;
-                    if (w > maxWidth + 1e-6) break;   // over-long first segment, taken whole
-                    scan = resume;
-                    continue;
+                    var joined = line + (spaced ? " " : "") + piece;
+                    spaced = false;
+                    if (line.Length > 0 && DrawnLineAdvance(joined, pageFace, sizePt) > maxWidth)
+                    {
+                        lines.Add(line);
+                        joined = piece;
+                    }
+                    line = CutToTheBox(joined, maxWidth, pageFace, sizePt, lines);
                 }
-                break;
             }
-            if (end < 0) { end = n; nextStart = n; }
-            // Only whitespace left past the final breakpoint: it belongs to this line.
-            if (nextStart >= n && end < n && text[end..].Trim().Length == 0) end = n;
-            lines.Add(text[start..end]);
-            start = Math.Max(nextStart, end);
+            lines.Add(line);
         }
-        return lines.Count == 0 ? new[] { text } : lines.ToArray();
+        return lines.ToArray();
+    }
+
+    /// <summary>Moves the leading parts of <paramref name="line"/> that fill the box into
+    /// <paramref name="lines"/> while it is wider than the box, and returns what is left of it.</summary>
+    private static string CutToTheBox(string line, double maxWidth, string pageFace, double sizePt, List<string> lines)
+    {
+        while (line.Length > 1 && DrawnLineAdvance(line, pageFace, sizePt) > maxWidth)
+        {
+            // (the longest start of the line that fits: doubled until it does not, then halved between)
+            var fits = 1;
+            var over = 2;
+            while (over < line.Length && DrawnLineAdvance(line[..over], pageFace, sizePt) <= maxWidth) { fits = over; over *= 2; }
+            over = Math.Min(over, line.Length);
+            while (over - fits > 1)
+            {
+                var middle = (fits + over) / 2;
+                if (DrawnLineAdvance(line[..middle], pageFace, sizePt) <= maxWidth) fits = middle; else over = middle;
+            }
+            if (fits > 1 && char.IsHighSurrogate(line[fits - 1])) fits--;
+            lines.Add(line[..fits]);
+            line = line[fits..];
+        }
+        return line;
+    }
+
+    /// <summary>The advance of a line as it is drawn. A line of WinAnsi text is the page face's; a line holding
+    /// other characters is drawn whole in the fallback face that has them all - or, where no one face has them or
+    /// they are replacement marks only, run by run: its WinAnsi text in the page face, each other stretch in the
+    /// face that has it.</summary>
+    private static double DrawnLineAdvance(string line, string pageFace, double sizePt)
+    {
+        if (!NeedsUnicode(line)) return MeasureFaceText(pageFace, line, sizePt);
+        if (!OnlySpecialsNonAnsi(line) && FaceAdvanceEm(ResolveUnicodeFont(line), line) is { } whole) return whole * sizePt;
+        double advance = 0;
+        foreach (var (run, font) in SegmentByFont(line))
+            advance += FaceAdvanceEm(font, run) is { } em ? em * sizePt : MeasureFaceText(pageFace, run, sizePt);
+        return advance;
+    }
+
+    /// <summary>The advance of a text in a face, in em: each character at its glyph's advance, one the face
+    /// lacks at its missing glyph's, as the embedded face draws it; null where the face's program is not at hand.</summary>
+    private static double? FaceAdvanceEm(Text.Font? font, string text)
+    {
+        if (font?.FontName is not { Length: > 0 } name || PosFace(name) is not { parser: { } parser } face) return null;
+        double units = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var codePoint = char.IsSurrogatePair(text, i) ? char.ConvertToUtf32(text, i++) : text[i];
+            units += parser.GetAdvanceWidth(parser.CMap.TryGetValue(codePoint, out var glyph) ? glyph : 0);
+        }
+        return units / face.upm;
     }
 
     private static string[] MeasuredWordWrap(string text, double maxWidth, string face, double sizePt,
@@ -95,7 +131,7 @@ internal static partial class HtmlToPdfConverter
         // the calibrated legacy dialects keep that.
         bool wordFirst = false,
         // A hyphen is a break opportunity too, the hyphen staying on its line (probed on the
-        // UA grid: `(866) 331-3925` in a 65.14 pt column draws `(866) 331-` over `3925`).
+        // UA grid: `(555) 010-0123` in a 65.14 pt column draws `(555) 010-` over `0123`).
         bool dashBreaks = false,
         // The first line's own width where a text-indent gives it one (0 = the block's width).
         double firstLineWidth = 0)

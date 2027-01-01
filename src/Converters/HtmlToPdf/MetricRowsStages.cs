@@ -26,10 +26,18 @@ internal static partial class HtmlToPdfConverter
         // inside the collapsed grid so the shared border strokes stay.
         if (c < mr.r.Count && mr.r[c].Bg is { } cbg)
         {
-            var fIn = mr.mps.collapsedGrid ? 0.75 : 0;
+            // (the box holds the rule at its right - the grid's last column apart, whose rule stands past it -
+            // and the one at its bottom, and at its top where the row strokes its own: the fill reaches the
+            // rule at its left, which stands outside the box)
+            var fIn = mr.mps.collapsedGrid ? GridRulePt : 0;
+            var fTop = mr.mps.collapsedGrid && mr.collapsedTopRuled ? GridRulePt : 0;
+            var fRight = c + Math.Max(1, mr.r[c].ColSpan) < mr.nCols ? fIn : 0;
+            // (a sheet-boxed grid's row rule stands under its box: the fill reaches the box's foot)
+            var fBottom = mr.mps.sheetBoxCells ? 0 : fIn;
+            var (lapRight, lapDown) = mr.s == 0 ? MetricFillOverlap(mr, c, cbg, fRight == 0, fBottom == 0) : (0d, 0d);
             mr.cursor.page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(mr.invc,
                 $"q {cbg.R / 255.0:0.###} {cbg.G / 255.0:0.###} {cbg.B / 255.0:0.###} rg " +
-                $"{mr.colX + fIn:F2} {mr.cursor.y - mr.s - mr.rowBoxH + fIn:F2} {boxW - 2 * fIn:F2} {mr.rowBoxH - 2 * fIn:F2} re f Q\n")));
+                $"{mr.colX:F2} {mr.cursor.y - mr.s - mr.rowBoxH + fBottom - lapDown:F2} {boxW - fRight + lapRight:F2} {mr.rowBoxH - fBottom - fTop + lapDown:F2} re f Q\n")));
         }
         // <fieldset> in a cell: the UA frames it with a 0.75 pt #808080 box around the cell,
         // with or without a legend (probed: a legend-less fieldset and a legend-bearing one
@@ -182,6 +190,13 @@ internal static partial class HtmlToPdfConverter
         {
             RenderMetricCellSubTables(mr, boxW);
         }
+    }
+
+    /// <summary>One line of a cell of one style, and the rule under it when the cell is underlined.</summary>
+    private static void EmitPlainCellLine(MetricRowsState mr, Page page, double x, double baseline, string line, double width)
+    {
+        EmitCellLineRuns(page, mr.fontRes, mr.cellFs, x, baseline, line, mr.mFace, mr.cellShear, mr.mps.rtlParagraph);
+        if (mr.mc.Underline) StrokeMetricUnderline(mr, page, x, baseline, width, mr.cellFs, mr.mc.Fore);
     }
 
     /// <summary>A cell whose content is a nested table draws that grid at the cell's seat.</summary>
@@ -733,12 +748,14 @@ internal static partial class HtmlToPdfConverter
             // (the last line drops by what an inline broken image rises above its ascent)
             if (mr.mc.ImgAfterText && mr.mc.ImgPlaceholder && li == mr.mc.Lines.Length - 1)
                 mr.lineTop -= Math.Max(0, mr.mc.ImgHPt - CellFm(mr.fm, mr.mc).asc * mr.cellFs);
+            var floatW = li == 0 ? EmitLeadFloat(mr, page, mr.lineTop - drop, ref ln) : 0;
             var lw = mr.mc.Runs is not null ? MeasureStyledLine(mr.face, mr.boldFace, mr.mc, mr.cellFs, ln, lineOffs![li], mr.mc.Runs)
                 : MeasureFaceText(mr.mFace, ln, mr.cellFs);
             var lx = mr.mc.Align switch
             {
-                HorizontalAlignment.Right => mr.colX + boxW - mr.p - lw,
-                HorizontalAlignment.Center => mr.colX + (boxW - lw) / 2,
+                HorizontalAlignment.Right => mr.colX + boxW - mr.p - CellPadRightExtra(mr.mc, mr.p) - lw // (ends at its own right padding)
+                    - (li == mr.mc.Lines.Length - 1 ? TrailHiddenWidth(mr) : 0),
+                HorizontalAlignment.Center => mr.colX + (boxW - lw + floatW) / 2,
                 // A span cell's content sits 1.5 pt further in; a
                 // class border-left pushes the content past itself.
                 _ => mr.colX + mr.mc.BorderLeftW + (mr.mc.PadLeft >= 0 ? mr.mc.PadLeft : mr.p)
@@ -748,8 +765,8 @@ internal static partial class HtmlToPdfConverter
             {
                 // (a partly bold line draws run by run, each in its own weight)
                 if (mr.mc.Runs is not null)
-                    EmitStyledLine(mr, page, mr.mc, mr.cellFs, lx, mr.lineTop - drop, ln, lineOffs![li], mr.mc.Runs, mr.cellShear);
-                else EmitCellLineRuns(page, mr.fontRes, mr.cellFs, lx, mr.lineTop - drop, ln, mr.mFace, mr.cellShear, mr.mps.rtlParagraph);
+                    EmitStyledLine(mr, page, mr.mc, mr.cellFs, lx, mr.lineTop - drop, ln, lineOffs![li], mr.mc.Runs, mr.cellShear, (mr.mc.Fore, null));
+                else EmitPlainCellLine(mr, page, lx, mr.lineTop - drop, ln, lw);
                 // a cell inside an anchor links each of its text lines over the line's box
                 if (mr.mc.LinkUrl is { } cellHref)
                     mr.cursor.pendingLinks?.Add((page, new Rectangle(lx, mr.lineTop - drop - CellLinkDescentEm * mr.cellFs,
@@ -875,7 +892,10 @@ internal static partial class HtmlToPdfConverter
         if (!ReferenceEquals(mr.cursor.page, page) && mr.mc.RowSpan <= 1)
             mr.rowSubBottom = Math.Min(mr.rowSubBottom, mr.segTop);
         // (a quirks cell drops the last paragraph's bottom margin, as it drops the first's top)
-        if ((mr.mps.uaBlockCells || (mr.stdSerif && !QuirksDropsCellBlockMargins)) && !(QuirksDropsCellBlockMargins && mr.lastBandParagraph)) mr.segTop -= mr.sgPrevMb;
+        // (...the last band before a nested grid is not the cell's last child: its bottom margin stands between
+        //  them in either mode - probed: a grid under a cell's h2 opens the heading's 13.5 below its line)
+        var gridFollows = mr.stdSerif && mr.mc.Flow is null && mr.mc.SubTables is { Count: > 0 };
+        if (gridFollows || ((mr.mps.uaBlockCells || (mr.stdSerif && !QuirksDropsCellBlockMargins)) && !(QuirksDropsCellBlockMargins && mr.lastBandParagraph))) mr.segTop -= mr.sgPrevMb;
         mr.lineTop = mr.segTop;   // the cell's drawn bottom
     }
 
@@ -1128,7 +1148,7 @@ internal static partial class HtmlToPdfConverter
     /// to inside the cell's own side padding.</summary>
     private readonly record struct BandTypography(MetricCell Probe, string Face, string Res,
         (double asc, double sum) Fm, double Fs, double LineH, double Shear,
-        double WrapW, double CellPadL, double CellPadR);
+        double WrapW, double CellPadL, double CellPadR, double StrutDrop = 0);
 
     /// <summary>Resolves the band's typography. The overflowing image grew the content box, so
     /// the lines wrap at its width, exactly like the layout pass; the cell's own side padding
@@ -1143,9 +1163,17 @@ internal static partial class HtmlToPdfConverter
         if (sgShear > 0) sgProbe.Italic = false;
         var sgFmv = CellFm(mr.fm, sgProbe);
         var sgSum0 = sgFmv.sum <= 1.0 ? 1.2 : sgFmv.sum;
-        var sgLineH = mr.paragraphCells
+        var sgLineH = mr.paragraphCells || mr.mps.sheetBoxCells
             ? CellLineOf(mr.mps, mr.stdSerif, mr.wrapperStacks, mr.face, mr.fm, sgProbe, sgFs)
             : MetricLineHeight(sgFs, sgSum0);
+        // (a sheet-boxed grid's line holds the cell's own strut: a browser lines a cell's 10 px span in a 12 px cell
+        //  as high as the cell's own line, its baseline where the cell's text would stand)
+        double strutDrop = 0;
+        if (mr.mps.sheetBoxCells)
+        {
+            sgLineH = Math.Max(sgLineH, CellLineOf(mr.mps, mr.stdSerif, mr.wrapperStacks, mr.face, mr.fm, mr.mc, mr.cellFs));
+            strutDrop = MetricBaselineDrop(mr.cellFs, sgLineH, CellFm(mr.fm, mr.mc));
+        }
         var cellPadL = mr.mc.PadLeft >= 0 ? mr.mc.PadLeft : mr.p;
         var cellPadR = mr.mc.PadRight >= 0 ? mr.mc.PadRight : mr.p;
         var sgWrapW = mr.mc.ImgBytes is not null
@@ -1154,7 +1182,7 @@ internal static partial class HtmlToPdfConverter
             : boxW - cellPadL - cellPadR - sg.PadLeft - sg.PadRight - mr.mc.BorderLeftW;
         return new BandTypography(sgProbe, CellFaceName(mr.face, mr.boldFace, sgProbe),
             BandFontRes(mr, sg, sgProbe, page), sgFmv, sgFs, sgLineH, sgShear,
-            sgWrapW, cellPadL, cellPadR);
+            sgWrapW, cellPadL, cellPadR, strutDrop);
     }
 
     /// <summary>A class background fills the segment's band over the cell content width (the
@@ -1195,7 +1223,7 @@ internal static partial class HtmlToPdfConverter
                 broke = true;
                 breakAt = BandBreakLine(sgLines.Length, li, segLy, bt.LineH, mr.marginBottom);
             }
-            var sgDrop = MetricBaselineDrop(bt.Fs, bt.LineH, bt.Fm);
+            var sgDrop = Math.Max(MetricBaselineDrop(bt.Fs, bt.LineH, bt.Fm), bt.StrutDrop);
             var sgLw = (sg.Runs is not null ? MeasureStyledLine(mr.face, mr.boldFace, bt.Probe, bt.Fs, ln, lineOffs![li], sg.Runs)
                 : MeasureFaceText(bt.Face, ln, bt.Fs)) + ShearOverhangPt(bt.Shear, bt.Fm, bt.Fs);
             double sgLx;
@@ -1206,11 +1234,34 @@ internal static partial class HtmlToPdfConverter
             if (ln.Length > 0)
             {
                 if (sg.Runs is not null)
-                    EmitStyledLine(mr, page, bt.Probe, bt.Fs, sgLx, segLy - sgDrop, ln, lineOffs![li], sg.Runs, bt.Shear);
-                else EmitCellLineRuns(page, sgRes, bt.Fs, sgLx, segLy - sgDrop, ln, bt.Face, bt.Shear);
+                    EmitStyledLine(mr, page, bt.Probe, bt.Fs, sgLx, segLy - sgDrop, ln, lineOffs![li], sg.Runs, bt.Shear, (sg.Fore, sg.Fore));
+                else
+                {
+                    EmitCellLineRuns(page, sgRes, bt.Fs, sgLx, segLy - sgDrop, ln, bt.Face, bt.Shear);
+                    if (sg.Underline) StrokeMetricUnderline(mr, page, sgLx, segLy - sgDrop, MeasureFaceText(bt.Face, ln, bt.Fs), bt.Fs, sg.Fore);
+                }
             }
             segLy -= bt.LineH;
         }
         return (page, segLy, broke);
+    }
+
+    /// <summary>How far a grid cell's fill runs under the same-coloured fill beside or under it, in points.</summary>
+    private const double MetricFillOverlapPt = 1.0;
+
+    /// <summary>The overlap of a cell's fill with the cell to its right and the one under it, where
+    /// those are filled in the same colour, are drawn after it and no rule stands between them:
+    /// fills that only meet show a light seam along their shared edge where a viewer smooths it.
+    /// Not under a row that may open the next page.</summary>
+    private static (double Right, double Down) MetricFillOverlap(MetricRowsState mr, int c, Color fill, bool openRight, bool openBottom)
+    {
+        var next = c + Math.Max(1, mr.r[c].ColSpan);
+        var right = openRight && next < mr.r.Count && fill.Equals(mr.r[next].Bg) ? MetricFillOverlapPt : 0;
+        var at = mr.rows.IndexOf(mr.r);
+        var under = at >= 0 && at + 1 < mr.rows.Count ? mr.rows[at + 1] : null;
+        var rowFoot = mr.cursor.y - mr.s - mr.rowBoxH;
+        var down = openBottom && mr.r[c].RowSpan <= 1 && under is not null && under.Count == mr.r.Count
+            && fill.Equals(under[c].Bg) && rowFoot - 2 * mr.rowBoxH >= mr.marginBottom ? MetricFillOverlapPt : 0;
+        return (right, down);
     }
 }

@@ -18,6 +18,11 @@ public partial class StructureElement
     // Text an element's later lines start under, standing on its first line more than this share of the size after the
     // text before it, hangs past a label (a reference's text beside a long key): it starts a run of its own as well.
     private const double HangGapEms = 1.0;
+    // Text standing on a line more than HangGapEms after the text before it, with text of the page starting under its
+    // own start within this share of its size, heads that text (a second heading beside the first, each over its own
+    // column): it starts a run of its own as well. A heading is set at least this many times as large as its text.
+    private const double HeadedTextReachEms = 3.0;
+    private const double HeadingOverTextShare = 1.2;
     // Lines starting within this (points) of one another start together.
     private const double LineStartSlack = 1.0;
     // A piece that goes on along the line but stands this share of a size or more off its
@@ -44,6 +49,8 @@ public partial class StructureElement
     // Tr 2 and 6 fill and stroke the glyphs: how bold is faked without a bold face.
     private const int FillStrokeMode = 2;
     private const int FillStrokeClipMode = 6;
+    // Text rendering mode 3 neither fills nor strokes: the text is on the page unseen (a scan's text layer).
+    private const int InvisibleMode = 3;
 
     private static readonly string[] BoldNameParts = ["Bold", "Black", "Heavy", "Semibold", "Demi"];
     // A face naming its weight in two letters after the family (HelveticaNeueLTPro-Bd, -BdIt, -BdCn).
@@ -156,7 +163,8 @@ public partial class StructureElement
                     if (reader.Resolve(kd.Get("Stm")) is PdfStream stm)
                     {
                         var placement = pg is not null ? MarkedContentScan.FormPlacement(reader, pg, stm) : null;
-                        AddPieces(MarkedContentScan.ForStream(reader, stm, placement), (int)m.Value, page);
+                        var clip = pg is not null ? MarkedContentScan.FormClip(reader, pg, stm) : null;
+                        AddPieces(MarkedContentScan.ForStream(reader, stm, placement, clip), (int)m.Value, page);
                     }
                     else if (pg is not null)
                         AddPieces(MarkedContentScan.ForPage(reader, pg), (int)m.Value, page);
@@ -209,14 +217,14 @@ public partial class StructureElement
                     && runStarts?.Contains(index) != true)
                 {
                     last.Rectangle = Grown(last.Rectangle, piece.Llx, piece.Lly, piece.Urx, piece.Ury);
-                    // (paths of other colours paint it in none)
-                    if (last.ForegroundColor is { } colour && !colour.Equals(Color.FromRgb(piece.R, piece.G, piece.B))) last.ForegroundColor = null;
+                    // (paths of other colours, or a shading, paint it in none)
+                    if (last.ForegroundColor is { } colour && (piece.Shaded || !colour.Equals(Color.FromRgb(piece.R, piece.G, piece.B)))) last.ForegroundColor = null;
                     continue;
                 }
                 result.Add(new MarkedContentItem(MarkedContentKind.Drawing, owner, page, piece.Mcid)
                 {
                     Rectangle = new Rectangle(piece.Llx, piece.Lly, piece.Urx, piece.Ury),
-                    ForegroundColor = Color.FromRgb(piece.R, piece.G, piece.B),
+                    ForegroundColor = piece.Shaded ? null : Color.FromRgb(piece.R, piece.G, piece.B),
                 });
                 itemStarts?.Add(index);
                 run = null;
@@ -228,7 +236,9 @@ public partial class StructureElement
                 {
                     Image = new XImage(piece.ImageName ?? string.Empty, piece.ImageStream!, reader),
                     ImageMatrix = piece.ImageMatrix,
-                    Rectangle = new Rectangle(piece.Llx, piece.Lly, piece.Urx, piece.Ury),
+                    // (an image a clip cuts stands where it shows)
+                    Rectangle = piece.Visible ?? new Rectangle(piece.Llx, piece.Lly, piece.Urx, piece.Ury),
+                    UnclippedRectangle = piece.Visible is null ? null : new Rectangle(piece.Llx, piece.Lly, piece.Urx, piece.Ury),
                 });
                 itemStarts?.Add(index);
                 run = null;
@@ -241,17 +251,36 @@ public partial class StructureElement
             var (along, before0, inked0) = (OnLine(piece, piece.Angle)!, OnLine(previous, piece.Angle), OnLine(inked, piece.Angle));
             var tabbed = TabGap(before0, along)
                          || previous is not null && string.IsNullOrWhiteSpace(previous.Text) && TabGap(inked0, along)
-                         || piece.Angle == 0 && HangsPastLabel(inked, piece, owner is not null && lineStarts.TryGetValue(owner, out var lines) ? lines : null);
+                         || piece.Angle == 0 && HangsPastLabel(inked, piece, owner is not null && lineStarts.TryGetValue(owner, out var lines) ? lines : null)
+                         || piece.Angle == 0 && HeadsText(reader, page, inked, piece);
             var shifted = Shifted(before0, along);
             var before = run?.Text ?? (result.Count > 0 && result[^1].Kind == MarkedContentKind.Text ? result[^1].Text : string.Empty);
+            // A hyphen shown in a face of its own is an item of its own: the word it ends is the text right before it on
+            // its line, and the hyphen is read with that word.
+            var head = run is { Text: "-" } && result.Count > 1 && ReferenceEquals(result[^1], run) && result[^2] is { Kind: MarkedContentKind.Text } word
+                       && ReferenceEquals(word.Element, run.Element) && ReferenceEquals(word.Page, run.Page) && word.Text.Length > 0 && char.IsLetter(word.Text[^1])
+                       && Math.Abs(run.Rectangle.LLX - word.Rectangle.URX) <= WordGapEms * Math.Max(run.FontSize, 1)
+                       && Math.Abs(run.Rectangle.LLY - word.Rectangle.LLY) < SameLineEms * Math.Max(run.FontSize, 1) ? word : null;
+            if (head is not null) before = head.Text + before;
             var (separator, dropHyphen) = Separator(before0, along, before, LineAhead(pieces, index, before.Length > 0 ? before : previous?.Text ?? string.Empty));
             if (dropHyphen)
             {
                 // The word goes on where the hyphen stood: the break is noted there (in the text before a drawing or a
                 // picture standing between the lines - the last item is then not the one the hyphen ends).
-                var broken = run ?? result.FindLast(item => item.Kind == MarkedContentKind.Text)!;
-                broken.Text = broken.Text.Substring(0, broken.Text.Length - 1);
-                broken.NoteHyphenBreak(broken.Text.Length);
+                if (head is not null)
+                {
+                    // (the hyphen's own item goes with the hyphen; the break is noted at the word's end)
+                    result.RemoveAt(result.Count - 1);
+                    itemStarts?.RemoveAt(itemStarts.Count - 1);
+                    head.NoteHyphenBreak(head.Text.Length);
+                    run = null;
+                }
+                else
+                {
+                    var broken = run ?? result.FindLast(item => item.Kind == MarkedContentKind.Text)!;
+                    broken.Text = broken.Text.Substring(0, broken.Text.Length - 1);
+                    broken.NoteHyphenBreak(broken.Text.Length);
+                }
             }
             // A run ends with its line: the next line's text starts a run of its own (a reader can tell
             // where the author's lines broke) - unless a word goes on across the break (nothing parts them) at a hyphen
@@ -278,8 +307,10 @@ public partial class StructureElement
                 Text = text,
                 Font = style.Font,
                 FontName = style.Name ?? string.Empty,
-                FontSize = (float)piece.Size,
+                // (the size the run is seen at: a face embedded with its outlines scaled down is set as much larger)
+                FontSize = (float)(piece.Size * (piece.FontDict is null ? 1 : DrawnShare(reader, piece.FontDict))),
                 IsBold = style.Bold || piece.RenderMode is FillStrokeMode or FillStrokeClipMode,
+                IsInvisible = piece.RenderMode == InvisibleMode,
                 IsItalic = style.Italic,
                 ForegroundColor = Color.FromRgb(piece.R, piece.G, piece.B),
                 Rectangle = BoxOf(piece),
@@ -311,6 +342,52 @@ public partial class StructureElement
             inked = piece;
         }
         return result;
+    }
+
+    // Where the text of each page scanned starts (see TextStarts), kept with the scan.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Dictionary<int, List<MarkedContentScan.Piece>>, List<(double X, double Y, double Size)>> PageTextStarts = new();
+
+    /// <summary>Where the text of a page starts, whatever element holds it: the unturned strings opening a line, or set
+    /// apart on it from the text before them by a tab's gap (their start from the page's left edge, their baseline and
+    /// their size).</summary>
+    private static List<(double X, double Y, double Size)> TextStarts(Dictionary<int, List<MarkedContentScan.Piece>> scan)
+    {
+        var inked = scan.Values.SelectMany(list => list)
+            .Where(p => !p.IsDrawing && !p.IsImage && p.Angle == 0 && !string.IsNullOrWhiteSpace(p.Text))
+            .OrderByDescending(p => p.Y).ThenBy(p => p.X0).ToList();
+        var starts = new List<(double X, double Y, double Size)>();
+        var line = new List<MarkedContentScan.Piece>();
+        void Close()
+        {
+            MarkedContentScan.Piece? before = null;
+            foreach (var piece in line.OrderBy(p => p.X0))
+            {
+                if (before is null || piece.X0 - before.X1 > TabGapEms * Math.Max(Math.Max(before.Size, piece.Size), 1)) starts.Add((piece.X0, piece.Y, piece.Size));
+                if (before is null || piece.X1 > before.X1) before = piece;
+            }
+            line.Clear();
+        }
+        foreach (var piece in inked)
+        {
+            if (line.Count > 0 && line[0].Y - piece.Y >= SameLineEms * Math.Max(Math.Max(line[0].Size, piece.Size), 1)) Close();
+            line.Add(piece);
+        }
+        Close();
+        return starts;
+    }
+
+    /// <summary>Whether <paramref name="next"/> goes on along the line of the text before it, more than an em after it,
+    /// with smaller text of the page starting right under its own start: a heading over a column of its own beside the
+    /// text before it.</summary>
+    private static bool HeadsText(PdfReader reader, Page? page, MarkedContentScan.Piece? inked, MarkedContentScan.Piece next)
+    {
+        if (inked is null || page is null || inked.Angle != 0) return false;
+        var size = Math.Max(Math.Max(inked.Size, next.Size), 1);
+        if (Math.Abs(next.Y - inked.Y) >= SameLineEms * size || next.X0 - inked.X1 <= HangGapEms * size) return false;
+        // (read only for a gap that may set text apart: few strings stand so far after the one before)
+        var starts = PageTextStarts.GetValue(MarkedContentScan.ForPage(reader, page.Dict), TextStarts);
+        return starts.Any(s => Math.Abs(s.X - next.X0) <= LineStartSlack && next.Size >= HeadingOverTextShare * s.Size
+                               && next.Y - s.Y >= SameLineEms * size && next.Y - s.Y <= HeadedTextReachEms * size);
     }
 
     /// <summary>Whether <paramref name="next"/> goes on along its element's first line, more than an em after the text
@@ -348,8 +425,9 @@ public partial class StructureElement
     {
         var (cos, sin) = (Math.Cos(piece.Angle * Math.PI / 180), Math.Sin(piece.Angle * Math.PI / 180));
         var (under, over) = (-DescentEms * piece.Size, AscentEms * piece.Size);
-        var xs = new[] { piece.X0 - sin * under, piece.X0 - sin * over, piece.X1 - sin * under, piece.X1 - sin * over };
-        var ys = new[] { piece.Y + cos * under, piece.Y + cos * over, piece.Y1 + cos * under, piece.Y1 + cos * over };
+        var (x1, y1) = piece.InkEnd;
+        var xs = new[] { piece.X0 - sin * under, piece.X0 - sin * over, x1 - sin * under, x1 - sin * over };
+        var ys = new[] { piece.Y + cos * under, piece.Y + cos * over, y1 + cos * under, y1 + cos * over };
         return new Rectangle(xs.Min(), ys.Min(), xs.Max(), ys.Max());
     }
 

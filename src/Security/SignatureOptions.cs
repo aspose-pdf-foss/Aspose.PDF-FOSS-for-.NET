@@ -75,6 +75,12 @@ public sealed class SignatureOptions
     /// verifiable after the signing certificate expires.</summary>
     public bool UseLtv { get; set; }
 
+    /// <summary>How long one request for a certificate's revocation standing may take when <see cref="UseLtv"/>
+    /// gathers it, in milliseconds.</summary>
+    internal int RevocationTimeoutMs { get; set; } = DefaultRevocationTimeoutMs;
+
+    internal const int DefaultRevocationTimeoutMs = 15_000;
+
     /// <summary>When set, produce a certifying (author) signature: a /DocMDP
     /// SigRef with this /P access-permission level (1/2/3, ISO 32000-1
     /// §12.8.2.2) is written into the signature dictionary before signing and a

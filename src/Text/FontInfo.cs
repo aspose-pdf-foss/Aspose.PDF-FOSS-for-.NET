@@ -46,6 +46,8 @@ public class FontInfo
             var flagsVal = (int)descriptor.GetInt("Flags");
             IsItalic = (flagsVal & 64) != 0;
             IsBold = (flagsVal & (1 << 18)) != 0; // ForceBold in descriptor
+            IsFixedPitch = (flagsVal & FixedPitchFlag) != 0;
+            IsSerif = (flagsVal & SerifFlag) != 0;
         }
     }
 
@@ -218,6 +220,11 @@ public class FontInfo
     /// embedded in a document it was read out of, or the file it was opened from.
     /// </summary>
     internal byte[]? ProgramBytes() => GetEmbeddedProgramBytes() ?? SourceFontData?.TtfData;
+
+    /// <summary>The embedded program as a TrueType file mapping Unicode (see
+    /// <see cref="Converters.PdfToHtmlConverter.UnicodeTrueTypeOf"/>); null for a font read from no document, or one
+    /// that embeds no program that converts.</summary>
+    internal byte[]? UnicodeTrueType() => _reader is null ? null : Converters.PdfToHtmlConverter.UnicodeTrueTypeOf(_fontDict, _reader);
 
     /// <summary>Decoded embedded font program (FontFile2 / FontFile3 / FontFile),
     /// or null when the font is not embedded or has no reachable program.</summary>
@@ -592,6 +599,16 @@ public class FontInfo
 
     /// <summary>Whether the font is bold.</summary>
     public bool IsBold { get; }
+
+    // The font descriptor's /Flags: bit 1, every glyph of one width; bit 2, glyphs with serifs.
+    private const int FixedPitchFlag = 1;
+    private const int SerifFlag = 2;
+
+    /// <summary>Whether the font's descriptor says its glyphs have serifs; false when the font states no descriptor.</summary>
+    public bool IsSerif { get; }
+
+    /// <summary>Whether the font's descriptor says its glyphs are all of one width; false when the font states no descriptor.</summary>
+    public bool IsFixedPitch { get; }
 
     /// <summary>Whether the font is a CID (Type0) font — used for Arabic, CJK, etc.</summary>
     public bool IsCid => Subtype == "Type0";

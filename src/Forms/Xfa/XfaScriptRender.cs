@@ -40,6 +40,22 @@ internal sealed partial class XfaScriptRunner
                 Exec(GetAst(script), n);
     }
 
+    /// <summary>The names of each template's script objects whose functions ask the layout, read once a document.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<XmlDocument, string[]> LayoutScriptObjects = new();
+
+    /// <summary>True for a script that asks the layout a question: in its own text, or through a function of a
+    /// script object that does (`scoAPI.locateSubform(this)` finding the section a page shows).</summary>
+    private static bool AsksTheLayout(XmlElement script)
+    {
+        var text = script.InnerText;
+        if (text.Contains(LayoutObject, StringComparison.Ordinal)) return true;
+        var objects = LayoutScriptObjects.GetValue(script.OwnerDocument, doc => doc.GetElementsByTagName("variables").OfType<XmlElement>()
+            .SelectMany(v => v.ChildNodes.OfType<XmlElement>())
+            .Where(v => v.LocalName == "script" && v.GetAttribute("name").Length > 0 && v.InnerText.Contains(LayoutObject, StringComparison.Ordinal))
+            .Select(v => v.GetAttribute("name") + ".").Distinct().ToArray());
+        return objects.Any(o => text.Contains(o, StringComparison.Ordinal));
+    }
+
     /// <summary>The scripts of a node's events of one activity; <paramref name="reference"/> null takes
     /// every event object. A layout-ready script that asks the layout for page numbers is left out:
     /// its answer differs from page to page, and the page-number fields have their own path.</summary>
@@ -53,7 +69,7 @@ internal sealed partial class XfaScriptRunner
             foreach (XmlNode sc in ev.ChildNodes)
             {
                 if (sc is not XmlElement script || script.LocalName != "script" || !IsJavaScript(script)) continue;
-                if ((target == "$layout" && script.InnerText.Contains(LayoutObject, StringComparison.Ordinal)) != paged) continue;
+                if ((target == "$layout" && AsksTheLayout(script)) != paged) continue;
                 yield return script;
             }
         }
@@ -103,7 +119,7 @@ internal sealed partial class XfaScriptRunner
             case "caption": return new CaptionRef(n);
             case "className": return n.Kind;
             case "index": return (double)SameNamedSiblings(n).IndexOf(n);
-            case "all": return SameNamedSiblings(n);
+            case "all": return PageAreaInstances(n) ?? SameNamedSiblings(n);
         }
         return n.Child(name) ?? InstanceManagerOf(n, name, upward: false) ?? Unknown();
     }

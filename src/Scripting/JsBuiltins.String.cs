@@ -16,13 +16,15 @@ internal sealed partial class JsEngine
             a => new JsPrimitiveObject(StringPrototype, a.Length == 0 ? "" : ToString(a[0]), "String"));
         Method(ctor, "fromCharCode", 1, (_, a) => new string(a.Select(x => (char)ToUint32(x)).ToArray()));
         Method(ctor, "fromCodePoint", 1, StringFromCodePoint);
+        StringPrototype.DefineHidden(IteratorSymbol.Key, NewFunction("[Symbol.iterator]", 0, (t, _) => NewIterator(IterateString(ThisString(t)))));
         InstallStringReaders(StringPrototype);
         InstallStringBuilders(StringPrototype);
         InstallStringPatterns(StringPrototype);
     }
 
     /// <summary>String(value): unlike ToString it does not refuse a symbol-like host value.</summary>
-    private string StringOf(object? value) => ToString(value);
+    /// <summary>String(value): the one conversion to text that takes a symbol.</summary>
+    private string StringOf(object? value) => value is JsSymbol symbol ? symbol.ToString() : ToString(value);
 
     private void InstallStringReaders(JsObject p)
     {

@@ -37,6 +37,7 @@ internal static partial class HtmlToPdfConverter
         => pb.rawAnchors.Any(r => r.end > at) || pb.isolateRanges.Any(r => r.End > at) || pb.rawBolds.Any(r => r.end > at)
             || pb.rawUnders.Any(r => r.end > at) || pb.rawStrikes.Any(r => r.end > at) || pb.rawItalics.Any(r => r.end > at)
             || pb.rawColorRuns.Any(r => r.end > at) || pb.rawUnderColors.Any(r => r.end > at) || pb.rawSizeRuns.Any(r => r.end > at)
+            || pb.rawRiseRuns.Any(r => r.end > at)
             || pb.rawFamilyRuns.Any(r => r.end > at) || pb.rawDecorRuns.Any(r => r.end > at);
 
     /// <summary>A closing span gives back the typography, background and emphasis run it opened.</summary>
@@ -61,6 +62,7 @@ internal static partial class HtmlToPdfConverter
             }
             Flush(pb, pb.controlBoxes, pb.uaBlockRhythm, pb.articleRhythm, pb.spanPtTypography, pb.styleStack.Peek());
             pb.floatRightFlush = false;
+            RestoreContextBlockSpanStyle(pb);
         }
         // The ledger's absolute column closes: its text flushes as its
         // own block at the column x. position:absolute anchors at the

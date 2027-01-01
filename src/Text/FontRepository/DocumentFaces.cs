@@ -6,7 +6,29 @@ public partial class FontRepository
     /// <see cref="DocumentFaces.CacheFor"/>): the process-wide one unless the document being worked on declares the
     /// name's family itself.</summary>
     internal static T FaceCache<T>(T processCache, string name) where T : class, new()
-        => DocumentFaces.Current?.CacheFor(processCache, name) ?? processCache;
+    {
+        var cache = DocumentFaces.Current?.CacheFor(processCache, name) ?? processCache;
+        if (ReferenceEquals(cache, processCache)) StartOverWhenTheSourcesChanged(processCache, Sources.Version);
+        return cache;
+    }
+
+    // The font sources' version each process-wide face cache was filled under.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, System.Runtime.CompilerServices.StrongBox<int>> FaceCacheVersions = new();
+
+    /// <summary>A process-wide face cache holds what the font sources answered when it was filled: once the caller
+    /// adds, removes or clears a source it starts over, so a family the new sources resolve - or no longer do - is
+    /// looked up again. <paramref name="version"/> is the sources' version now.</summary>
+    internal static void StartOverWhenTheSourcesChanged(object processCache, int version)
+    {
+        var filledUnder = FaceCacheVersions.GetValue(processCache, _ => new System.Runtime.CompilerServices.StrongBox<int>(version));
+        if (filledUnder.Value == version || processCache is not System.Collections.IDictionary entries) return;
+        lock (FaceCacheVersions)
+        {
+            if (filledUnder.Value == version) return;
+            entries.Clear();
+            filledUnder.Value = version;
+        }
+    }
 
     /// <summary>The font programs a document declares for itself (a converted page's @font-face faces). While the
     /// table is entered - the conversion, and the layout of what it leaves to the save - a family the document

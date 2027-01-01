@@ -36,6 +36,8 @@ internal static class LinkTextSplit
     // On such a line a TJ adjustment of at least this many thousandths of an em, either way, places a glyph apart (kerning
     // moves the pen less).
     private const double ApartAdjustment = 250;
+    // The horizontal scaling is stated in hundredths.
+    private const double PerCent = 100;
 
     private sealed class ShownString
     {
@@ -47,6 +49,8 @@ internal static class LinkTextSplit
 #pragma warning disable S3218 // data-only nested type: its members are always reached through an instance
         /// <summary>The TJ adjustment standing before the string (0: none), in thousandths of an em.</summary>
         public double AdjustmentBefore;
+        /// <summary>Its codes are set a word's gap apart by the character spacing: each stands where a word of its own would.</summary>
+        public bool Spaced;
 #pragma warning restore S3218
     }
 
@@ -98,13 +102,28 @@ internal static class LinkTextSplit
         IReadOnlyList<Rectangle> apart, bool snapWords = false)
     {
         if (linkRects.Count == 0 && leads.Count == 0 && apart.Count == 0) return false;
-        var reader = page.Reader;
         var bytes = page.GetContentStreamBytes();
-        if (bytes is null || bytes.Length == 0) return false;
+        if (bytes is null || bytes.Length == 0
+            || Split(page.Reader, bytes, PageContentScan.InheritedResources(page.Reader, page.Dict), (linkRects, leads, apart), snapWords) is not { } cut)
+            return false;
+        page.SetContentStream(cut);
+        return true;
+    }
 
-        PdfDictionary? resources = null;
-        for (var node = page.Dict; node is not null && resources is null; node = reader.ResolveDict(node.Get("Parent")))
-            resources = reader.ResolveDict(node.Get("Resources"));
+    /// <summary>The content of a form the page draws, its text shows split at the edges of <paramref name="columns"/>
+    /// (given in the form's own space) as <see cref="ApplyToColumns"/> splits the page's - but only where the pen steps
+    /// from one cell to the next, by an adjustment or by the character spacing: words a space apart running on over a
+    /// column's edge are one cell's text. Null when nothing is cut.</summary>
+    public static byte[]? ColumnsCut(IO.PdfReader reader, byte[] content, PdfDictionary? resources, IReadOnlyList<Rectangle> columns)
+        => columns.Count == 0 || content.Length == 0 ? null : Split(reader, content, resources, (columns, [], []), snapWords: true, stepsOnly: true);
+
+    /// <summary>The content stream <paramref name="bytes"/>, drawn with <paramref name="resources"/>, with its text shows
+    /// split at the rectangles' edges, after the leads' labels and on the lines cut apart; null when nothing is cut.</summary>
+    private static byte[]? Split(IO.PdfReader reader, byte[] bytes, PdfDictionary? resources,
+        (IReadOnlyList<Rectangle> Rects, IReadOnlyList<(Rectangle At, string Label)> Leads, IReadOnlyList<Rectangle> Apart) cuts, bool snapWords,
+        bool stepsOnly = false)
+    {
+        var (linkRects, leads, apart) = cuts;
         var fonts = new Dictionary<string, PdfDictionary>();
         if (resources is not null && reader.ResolveDict(resources.Get("Font")) is { } fontDict)
             foreach (var key in fontDict.Keys)
@@ -119,7 +138,11 @@ internal static class LinkTextSplit
         var decoder = new ShownTextDecoder(reader, fonts);
         parser.OnTextShown += (text, shownBytes, state) =>
         {
-            shown = new ShownString { Bytes = shownBytes, Text = decoder.Decode(state.FontName, shownBytes, text) };
+            shown = new ShownString
+            {
+                Bytes = shownBytes, Text = decoder.Decode(state.FontName, shownBytes, text),
+                Spaced = state.FontSize > 0 && state.CharSpacing / state.FontSize * 1000 >= SpaceAdjustment,
+            };
             if (capture.Current is { } current)
             {
                 shown.AdjustmentBefore = AdjustmentBefore(current, current.Strings.Count);
@@ -133,9 +156,12 @@ internal static class LinkTextSplit
             var m = GraphicsState.MultiplyMatrices(state.TextMatrix, state.Ctm);
             var size = Math.Abs(state.FontSize) * Math.Sqrt(m[2] * m[2] + m[3] * m[3]);
             var previous = 0.0;
+            // (cut into a table's columns, a glyph stands before the character spacing set after it: spacing wide enough to
+            // carry the pen to the next cell reaches into that cell's column)
+            var spacing = snapWords ? state.CharSpacing * state.HorizontalScaling / PerCent : 0;
             foreach (var (byteEnd, advance) in ends)
             {
-                var centre = (previous + advance) / 2;
+                var centre = (previous + advance - spacing) / 2;
                 previous = advance;
                 var x = m[0] * centre + m[4];
                 var y = m[1] * centre + m[5];
@@ -188,13 +214,13 @@ internal static class LinkTextSplit
         }
         catch
         {
-            return false;
+            return null;
         }
 
         if (snapWords) foreach (var op in ops) SnapWords(op);
         var split = ops.Where(o => o.End > o.Start && o.Strings.SelectMany(s => s.Codes).Select(c => c.Link).Distinct().Count() > 1
-                && CutsBetweenWords(o)).ToList();
-        if (split.Count == 0) return false;
+                && CutsBetweenWords(o, stepsOnly)).ToList();
+        if (split.Count == 0) return null;
 
         using var output = new System.IO.MemoryStream();
         var at = 0;
@@ -207,8 +233,7 @@ internal static class LinkTextSplit
             at = op.End;
         }
         output.Write(bytes, at, bytes.Length - at);
-        page.SetContentStream(output.ToArray());
-        return true;
+        return output.ToArray();
     }
 
     /// <summary>Split the page's text shows at the edges of <paramref name="columns"/>, each word going whole to the
@@ -240,6 +265,7 @@ internal static class LinkTextSplit
             for (var i = 0; i < s.Codes.Count; i++)
             {
                 if (char.IsWhiteSpace(s.Text[i])) { Snap(); continue; }
+                if (s.Spaced) Snap();
                 word.Add((s, i));
             }
         }
@@ -249,7 +275,7 @@ internal static class LinkTextSplit
     /// <summary>Whether every place the operation's link changes falls between words: a link
     /// rectangle that ends inside a word is placed wrongly, and cutting there would part the
     /// word's letters. Such an operation stays whole (its link then takes it or leaves it).</summary>
-    private static bool CutsBetweenWords(TextOp op)
+    private static bool CutsBetweenWords(TextOp op, bool stepsOnly = false)
     {
         char? previousChar = null;
         int? previousLink = null;
@@ -259,10 +285,11 @@ internal static class LinkTextSplit
             {
                 char? c = s.Text.Length > 0 ? s.Text[i] : null;
                 var link = s.Codes[i].Link;
-                // (the pen moved on a word's gap, or placed a glyph apart on a line cut apart)
-                var spaced = i == 0 && Math.Abs(s.AdjustmentBefore) >= (link >= ApartLinks ? ApartAdjustment : WordGapAdjustment);
+                // (the pen moved on a word's gap, or placed a glyph apart on a line cut apart; or the character spacing sets
+                // every glyph of the string apart - marks set into their columns by it)
+                var spaced = s.Spaced || i == 0 && Math.Abs(s.AdjustmentBefore) >= (link >= ApartLinks ? ApartAdjustment : WordGapAdjustment);
                 if (previousLink is { } before && before != link && !spaced
-                    && (c is null || previousChar is null || (char.IsLetterOrDigit(c.Value) && char.IsLetterOrDigit(previousChar.Value))))
+                    && (stepsOnly || c is null || previousChar is null || (char.IsLetterOrDigit(c.Value) && char.IsLetterOrDigit(previousChar.Value))))
                     return false;
                 previousChar = c;
                 previousLink = link;

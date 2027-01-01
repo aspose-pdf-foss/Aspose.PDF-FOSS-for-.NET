@@ -42,6 +42,10 @@ public sealed partial class PdfPageStamp : Stamp
     /// the placed tile's geometry — turn this off to avoid double-adding.</summary>
     internal bool CarryAnnotations { get; set; } = true;
 
+    /// <summary>Draw the source page as content of the page it lands on - a picture the page shows - rather
+    /// than as a stamp laid over it: no artifact marking round it, and no graphics state of its own.</summary>
+    internal bool DrawnAsPageContent { get; set; }
+
     /// <summary>Draw the source page as stored - its whole media box, unturned - for a caller that draws
     /// over it in the page's own media coordinates (the side-by-side comparison sheet).</summary>
     internal bool KeepsMediaFrame { get; set; }
@@ -122,8 +126,11 @@ public sealed partial class PdfPageStamp : Stamp
     /// <summary>Alias for <see cref="ApplyTo"/> matching the public surface.</summary>
     public override void Put(Page page) => ApplyTo(page);
 
+    /// <summary>The whole of a stream's PDF: a stream that can seek is read from its start wherever it was left - one
+    /// open file stamps page after page, each stamp reading it again.</summary>
     private static byte[] ReadStream(Stream stream)
     {
+        if (stream.CanSeek) stream.Position = 0;
         using var ms = new MemoryStream();
         stream.CopyTo(ms);
         return ms.ToArray();
@@ -195,12 +202,19 @@ public sealed partial class PdfPageStamp : Stamp
 
         ComputeStampPlacement(pg);
 
+        if (DrawnAsPageContent)
+        {
+            pg.content = $"q\n{pg.matrix} cm\n/{pg.xobjName} Do\nQ\n";
+            return System.Text.Encoding.ASCII.GetBytes(pg.content);
+        }
         // The stamp's opacity rides the graphics state the form is drawn under.
         pg.gsName = pg.targetPage.AddExtGState(new Content.ExtGState { FillAlpha = Opacity, StrokeAlpha = Opacity });
         if (Opacity < FullOpacity) DrawFormAsTransparencyGroup(pg);
         pg.idComment = StampId != 0 ? $"%StampId={StampId}\n" : "";
         // A tag with no property list opens marked content with BMC; BDC takes both.
         pg.content = $"/Artifact BMC\n{pg.idComment}q\n/{pg.gsName} gs\n{pg.matrix} cm\n/{pg.xobjName} Do\nQ\nEMC\n";
+        // The links the stamp carries are placed as the page is: through its turn, if it shows turned, and the placement.
+        _linkPlacement = ShownTurn(pg.mb, pg.srcRot) is { } turn ? Concatenate(turn, pg.placement) : pg.placement;
         return System.Text.Encoding.ASCII.GetBytes(pg.content);
     }
 
@@ -290,9 +304,55 @@ public sealed partial class PdfPageStamp : Stamp
                 foreach (var key in srcDict.Keys) clone.Set(key, srcDict.Get(key)!);
             }
             clone.Remove("P"); // re-homed: the old page ref must not survive the import
+            PlaceLink(clone, target.Reader);
             target.Annotations.AddImportedDict(clone);
         }
     }
+
+    private double[]? _linkPlacement;
+
+    /// <summary>First <paramref name="first"/>, then <paramref name="then"/>: the product of two matrices in a cm
+    /// operand's (a b c d e f) form.</summary>
+    private static double[] Concatenate(double[] first, double[] then) =>
+    [
+        first[0] * then[0] + first[1] * then[2], first[0] * then[1] + first[1] * then[3],
+        first[2] * then[0] + first[3] * then[2], first[2] * then[1] + first[3] * then[3],
+        first[4] * then[0] + first[5] * then[2] + then[4], first[4] * then[1] + first[5] * then[3] + then[5],
+    ];
+
+    /// <summary>A carried link stands where the stamped page shows the text it covers: its rectangle becomes the
+    /// bounds of the placed one, and its quads, when it has them, are placed point by point.</summary>
+    private void PlaceLink(PdfDictionary link, PdfReader reader)
+    {
+        if (_linkPlacement is not { } m || m.SequenceEqual(Identity)) return;
+        (double X, double Y) Map(double x, double y) => (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        if (reader.Resolve(link.Get("QuadPoints")) is PdfArray quads)
+        {
+            var placed = new PdfArray();
+            for (var i = 0; i + 1 < quads.Count; i += 2)
+            {
+                var (x, y) = Map(Number(quads[i]), Number(quads[i + 1]));
+                placed.Add(new PdfReal(x)); placed.Add(new PdfReal(y));
+            }
+            link.Set("QuadPoints", placed);
+        }
+        if (reader.Resolve(link.Get("Rect")) is not PdfArray { Count: >= 4 } rect) return;
+        double x0 = Number(rect[0]), y0 = Number(rect[1]), x1 = Number(rect[2]), y1 = Number(rect[3]);
+        var corners = new[] { Map(x0, y0), Map(x1, y0), Map(x1, y1), Map(x0, y1) };
+        var bounds = new PdfArray();
+        bounds.Add(new PdfReal(corners.Min(c => c.X))); bounds.Add(new PdfReal(corners.Min(c => c.Y)));
+        bounds.Add(new PdfReal(corners.Max(c => c.X))); bounds.Add(new PdfReal(corners.Max(c => c.Y)));
+        link.Set("Rect", bounds);
+    }
+
+    private static readonly double[] Identity = [1, 0, 0, 1, 0, 0];
+
+    private static double Number(PdfObject value) => value switch
+    {
+        PdfInteger i => i.Value,
+        PdfReal r => r.Value,
+        _ => 0,
+    };
 
     /// <summary>Resolve a source page's effective /Resources, walking the /Parent chain when
     /// the page itself declares none (an inheritable attribute). Without this, a stamped page

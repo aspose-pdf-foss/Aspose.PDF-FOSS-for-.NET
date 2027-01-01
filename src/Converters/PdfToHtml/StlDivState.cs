@@ -28,7 +28,7 @@ private sealed class StlDivState
     public bool lineHasSpaceGlyph;
     // A uniformly letter-spread line (every inter-char pen gap carries the
     // same tracking) is LETTER-SPACING, not word gaps: such a heading is
-    // emitted as plain words ("Journal of Xiangfan University"), not
+    // emitted as plain words ("Journal of Harbour Studies"), not
     // atomized per gap into 'J o u r n a l …'. The em-compensation
     // synthesis therefore measures each gap against the line's TYPICAL
     // inter-char gap (median over positive gaps, 4+ samples) instead of

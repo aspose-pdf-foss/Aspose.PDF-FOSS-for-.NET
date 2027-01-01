@@ -41,6 +41,11 @@ internal static partial class HtmlToPdfConverter
             && SafeRegex.Match(tstPt, @"(?<![-\w])width\s*:\s*([\d.]+\s*(?:pt|in|cm|mm))", RegexOptions.IgnoreCase) is { Success: true } tswPt
             && TryParseLength(tswPt.Groups[1].Value.Replace(" ", "")) is { } tswPtV && tswPtV > 0)
             mt.tableWpt = tswPtV;
+        // …and so does the sheet's own table rule's length (`table { width: 640px }`: a chart's figures table stands
+        // as wide as the chart above it, where it hugged its columns)
+        if (mt.tableWpt <= 0 && mt.tablePct <= 0 && mt.stdSerif && ElementRule(mt.css, "table") is { } elemRule
+            && elemRule.TryGetValue("width", out var elemW) && TryParseLength(StripImportant(elemW).Trim()) is { } elemWPt && elemWPt > 0)
+            mt.tableWpt = elemWPt;
         // …and so does the sheet's rule on the table's class (`table.AdvTbl { width:
         // 800px }`): the grid fills the declared box, its auto columns sharing the
         // surplus, the way the attribute's width does.
@@ -249,10 +254,16 @@ internal static partial class HtmlToPdfConverter
             mt.s = csv;
         // an inline `border-spacing` is CSS's cellspacing
         // The table's own inline margin-left indents it, as a class rule's does.
+        // (...its longhand or the side of its `margin` shorthand; and its right margin ends the box that far short
+        //  of its container's edge - probed: a `margin: 10px` grid of the body's width stands 7.5 in on either side)
         if (ta.TryGetValue("style", out var tmlSt) && tmlSt is not null
-            && SafeRegex.Match(tmlSt, @"margin-left\s*:\s*([^;]+)", RegexOptions.IgnoreCase) is { Success: true } tmlM
-            && TryParseLength(tmlM.Groups[1].Value.Trim()) is { } tmlPt && tmlPt > 0)
+            && InlineMarginSide(tmlSt, MarginSideLeft) is { } tmlDecl
+            && TryParseLength(tmlDecl) is { } tmlPt && tmlPt > 0)
             mt.indent += tmlPt;
+        if (ta.TryGetValue("style", out var tmrSt) && tmrSt is not null
+            && InlineMarginSide(tmrSt, MarginSideRight) is { } tmrDecl
+            && TryParseLength(tmrDecl) is { } tmrPt && tmrPt > 0)
+            mt.rightInset += tmrPt;
         if (ta.TryGetValue("style", out var bspSt) && bspSt is not null
             && SafeRegex.Match(bspSt, @"border-spacing\s*:\s*([\d.]+)\s*(px|pt)",
                 RegexOptions.IgnoreCase) is { Success: true } bspM
@@ -280,6 +291,7 @@ internal static partial class HtmlToPdfConverter
             mt.p = cpv;
         // …and a sheet rule on the cells outranks that presentational attribute.
         var sheetPad = SheetCellPaddingPt(mt.css);
+        mt.mps.cellPadIsDefault = mt.stdSerif && sheetPad < 0 && !ta.ContainsKey("cellpadding") && Math.Abs(mt.p - UaCellPaddingPt) < PaddingSamePt;
         if (sheetPad >= 0) mt.p = sheetPad;
         mt.mps.cellPadFromSheet = mt.stdSerif && sheetPad > 0 && !CellsStateInlineHeights(mt.tableHtml);
         // (…a td rule alone pads the td cells, not the th cells: the table keeps the UA padding
@@ -368,6 +380,48 @@ internal static partial class HtmlToPdfConverter
         }
     }
 
+    /// <summary>The sheet sizes and borders the grid's cells: the bordered grid draws them - unless the grid collapses
+    /// its borders, where each cell keeps its own rules on the box model (a calendar's light 1 px rules, its classes'
+    /// heights and fills, its spans' sizes and inks: the bordered grid stroked every cell's box apart, in black).</summary>
+    private static void ReadSheetBorderedCells(MetricTableState mt)
+    {
+        if (!mt.stdSerif || mt.mps.bordered || !SheetBordersCells(mt.css)) return;
+        if (mt.css.TryGetValue("table", out var tableRule) && tableRule.TryGetValue("border-collapse", out var collapse)
+            && collapse.Trim().Equals("collapse", StringComparison.OrdinalIgnoreCase))
+        {
+            // (its rows share each rule: the pitch grows one rule a row, the grid strokes in the cells' colour)
+            mt.mps.sheetBoxCells = true;
+            mt.mps.collapsedGrid = true;
+            if (SheetCellBorderColour(mt.css) is { } ruleColour) mt.mps.collapsedCol = ruleColour;
+            return;
+        }
+        mt.mps.bordered = true;
+        mt.mps.borderHugs = true;
+    }
+
+    /// <summary>The colour a grid's cells inherit: the table's element rule's, else the body's (null when neither
+    /// states one).</summary>
+    private static Color? InheritedTableInk(IReadOnlyDictionary<string, Dictionary<string, string>> css)
+    {
+        foreach (var inkTag in new[] { "table", "body" })
+            if (ElementRule(css, inkTag) is { } inkRule && inkRule.TryGetValue("color", out var ink))
+                return ParseCssColor(StripImportant(ink).Trim());
+        return null;
+    }
+
+    /// <summary>The colour of the first border a td or th rule of the grid's structure states (null when none states one).</summary>
+    private static Color? SheetCellBorderColour(IReadOnlyDictionary<string, Dictionary<string, string>> css)
+    {
+        foreach (var kv in css)
+        {
+            var segs = kv.Key.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Length > 0 && segs[^1].ToLowerInvariant() is "td" or "th"
+                && kv.Value.TryGetValue("border", out var border) && ParseCssColor(border) is { } colour)
+                return colour;
+        }
+        return null;
+    }
+
     /// <summary>Metric table open: the legacy attribute grid - border, align and bordercolor.</summary>
     /// <summary>The sheet sizes AND borders the grid's cells: a td or th rule - bare, or a chain through the
     /// grid's own structure - declares an absolute width and a border that is neither none nor zero (the
@@ -413,11 +467,7 @@ internal static partial class HtmlToPdfConverter
         // …and a sheet whose td/th rule borders the cells (bare, or through the grid's own chain:
         // `table tr th, td { border: 1px solid black }`) draws the grid bordered the same way
         // (probed: every cell of the 20-column grid strokes its 0.75 box).
-        if (mt.stdSerif && !mt.mps.bordered && SheetBordersCells(mt.css))
-        {
-            mt.mps.bordered = true;
-            mt.mps.borderHugs = true;
-        }
+        ReadSheetBorderedCells(mt);
         if (mt.mps.bordered && ta.TryGetValue("style", out var tcst)
             && SafeRegex.IsMatch(tcst, @"border-collapse\s*:\s*collapse",
                 RegexOptions.IgnoreCase))

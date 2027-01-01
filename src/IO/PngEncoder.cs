@@ -46,7 +46,34 @@ internal static class PngEncoder
                 Buffer.BlockCopy(pixels, rowStart, raw, y * (rowBytes + 1) + 1, rowLen);
         }
         var idat = Filters.ManagedDeflater.DeflateZlib(raw, level);
+        return Write(width, height, bitDepth, colorType, idat, pixelsPerMetre, null);
+    }
 
+    private const int PaletteColorType = 3;
+
+    /// <summary>A stencil - one colour where its bits are 1, clear elsewhere - as a PNG of one bit a pixel: a palette
+    /// of two entries, the first transparent and the second the colour at its alpha. Written as RGBA samples, a bitmap
+    /// font's glyph took 32 times its bits before deflating.</summary>
+    /// <param name="bits">1-bit packed rows (MSB first, each row starting on a byte).</param>
+    public static byte[] EncodeStencil(byte[] bits, int width, int height, (byte R, byte G, byte B, byte A) colour,
+        Filters.DeflateLevel level = Filters.DeflateLevel.Fast)
+    {
+        var rowBytes = (width + 7) / 8;
+        var raw = new byte[(rowBytes + 1) * height];
+        for (var y = 0; y < height; y++)
+        {
+            var rowLen = Math.Max(0, Math.Min(rowBytes, bits.Length - y * rowBytes));
+            if (rowLen > 0) Buffer.BlockCopy(bits, y * rowBytes, raw, y * (rowBytes + 1) + 1, rowLen);
+        }
+        var idat = Filters.ManagedDeflater.DeflateZlib(raw, level);
+        var palette = new byte[] { 0, 0, 0, colour.R, colour.G, colour.B };
+        return Write(width, height, 1, PaletteColorType, idat, null, (palette, new byte[] { 0, colour.A }));
+    }
+
+    /// <summary>A PNG of the deflated rows, with its pHYs chunk and its palette and transparency when given.</summary>
+    private static byte[] Write(int width, int height, int bitDepth, int colorType, byte[] idat, (int X, int Y)? pixelsPerMetre,
+        (byte[] Palette, byte[] Transparency)? palette)
+    {
         var ihdr = new MemoryStream(13);
         WriteUInt32BE(ihdr, (uint)width);
         WriteUInt32BE(ihdr, (uint)height);
@@ -61,6 +88,11 @@ internal static class PngEncoder
         WriteChunk(output, "IHDR", ihdr.ToArray());
         if (pixelsPerMetre is { } ppm)
             WritePhysChunk(output, ppm.X, ppm.Y);
+        if (palette is { } p)
+        {
+            WriteChunk(output, "PLTE", p.Palette);
+            WriteChunk(output, "tRNS", p.Transparency);
+        }
         WriteChunk(output, "IDAT", idat);
         WriteChunk(output, "IEND", Array.Empty<byte>());
         return output.ToArray();

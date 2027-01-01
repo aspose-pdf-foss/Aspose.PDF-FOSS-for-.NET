@@ -19,27 +19,42 @@ public sealed partial class GdiPlusPageRenderer
     /// <summary>Annotation flag bits (PDF 32000 12.5.3): a Hidden annotation is never shown, a
     /// NoView one is not displayed on screen (a no-print watermark stamp carries it).</summary>
     private const int AnnotHiddenFlag = 0x02;
+    private const int AnnotPrintFlag = 0x04;
     private const int AnnotNoViewFlag = 0x20;
+
+    /// <summary>Whether the page is drawn for a printer rather than a screen. A NoView annotation that carries the
+    /// Print flag is made for exactly that - a mark for the paper only - and is drawn then; it used to be left out of
+    /// the printout as it is left off the screen, so it appeared nowhere.</summary>
+    internal bool ForPrinter { get; set; }
+
+    /// <summary>Whether an annotation's flags keep it off what is being drawn: hidden, or not for the screen - unless
+    /// this is a printout and the annotation is to be printed.</summary>
+    private bool IsLeftOut(int flags)
+    {
+        if ((flags & AnnotHiddenFlag) != 0) return true;
+        if ((flags & AnnotNoViewFlag) == 0) return false;
+        return !(ForPrinter && (flags & AnnotPrintFlag) != 0);
+    }
 
     private void DrawAnnotations(PdfDictionary pageDict)
     {
         if (_reader.Resolve(pageDict.Get("Annots")) is not PdfArray annots) return;
         // Whether the form asks viewers to build its field appearances, read once per page.
-        bool? formNeedsAppearances = null;
+        Aspose.Pdf.Forms.WidgetRenderAppearance.FormFacts? formFacts = null;
         foreach (var item in annots)
         {
             var annot = _reader.ResolveDict(item);
             if (annot is null) continue;
             var flags = (int)annot.GetInt("F");
-            if ((flags & AnnotHiddenFlag) != 0 || (flags & AnnotNoViewFlag) != 0) continue;
+            if (IsLeftOut(flags)) continue;
             var subtype = annot.GetName("Subtype");
 
             // A field value the file carries without a usable appearance is laid out as a viewer
             // lays it out, instead of the field being painted as an empty box.
             if (subtype == "Widget")
             {
-                formNeedsAppearances ??= Aspose.Pdf.Forms.WidgetRenderAppearance.FormNeedsAppearances(_reader);
-                var valueForm = Aspose.Pdf.Forms.WidgetRenderAppearance.Build(annot, _reader, formNeedsAppearances.Value);
+                formFacts ??= new Aspose.Pdf.Forms.WidgetRenderAppearance.FormFacts(_reader);
+                var valueForm = Aspose.Pdf.Forms.WidgetRenderAppearance.Build(annot, _reader, formFacts);
                 if (valueForm is not null)
                 {
                     SafeDraw(() => DrawAppearanceForm(annot, valueForm));

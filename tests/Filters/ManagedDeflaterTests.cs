@@ -64,6 +64,24 @@ public class ManagedDeflaterTests
     }
 
     [Fact]
+    public void AnInputLargerThanTheStartingBuffer_RoundTrips()
+    {
+        // Rows of a picture, some of them noise: the output outgrows the buffer it starts in.
+        var data = new byte[40 * 1024 * 1024];
+        var noise = new byte[data.Length / 2];
+        new Random(7).NextBytes(noise);
+        Array.Copy(noise, data, noise.Length);
+
+        var compressed = ManagedDeflater.DeflateZlib(data, DeflateLevel.Fast);
+
+        using var input = new MemoryStream(compressed);
+        using var z = new ZLibStream(input, CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        z.CopyTo(output);
+        Assert.Equal(SHA256.Create().ComputeHash(data), SHA256.Create().ComputeHash(output.ToArray()));
+    }
+
+    [Fact]
     public void RawDeflate_RoundTrips()
     {
         foreach (var (_, data) in Corpus())

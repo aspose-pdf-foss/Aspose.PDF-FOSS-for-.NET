@@ -71,6 +71,16 @@ internal static partial class HtmlToPdfConverter
     {
         foreach (var oa in pb.openAnchors)
             pb.rawAnchors.Add((oa.start, pb.currentText.Length, oa.url));
+        if (pb.openAnchorDress.Count > 0)
+        {
+            var dressed = pb.openAnchorDress.ToArray();
+            pb.openAnchorDress.Clear();
+            for (var oi = dressed.Length - 1; oi >= 0; oi--)
+            {
+                AddAnchorDressRuns(pb, dressed[oi]);
+                pb.openAnchorDress.Push((0, dressed[oi].Ink, dressed[oi].Family));
+            }
+        }
         // A bold run still open at the flush boundary covers text up to here and
         // re-opens at the start of the next block.
         if (pb.inlineBoldDepth > 0 && pb.currentText.Length > pb.inlineBoldStart && pb.inlineBoldStart >= 0)
@@ -220,6 +230,14 @@ internal static partial class HtmlToPdfConverter
                 if (rawOf[k] >= ss0 && rawOf[k] < se0) { if (ss < 0) { ss = k; } se = k + 1; }
             if (ss >= 0) (blk.SizeRuns ??= new()).Add((ss, se - ss, sp0));
         }
+        foreach (var (rs0, re0, rp0) in pb.rawRiseRuns)
+        {
+            int rs = -1;
+            int re = -1;
+            for (int k = 0; k < rawOf.Count; k++)
+                if (rawOf[k] >= rs0 && rawOf[k] < re0) { if (rs < 0) { rs = k; } re = k + 1; }
+            if (rs >= 0) (blk.RiseRuns ??= new()).Add((rs, re - rs, rp0));
+        }
         foreach (var (fs0, fe0, ff0) in pb.rawFamilyRuns)
         {
             int fs = -1;
@@ -228,7 +246,9 @@ internal static partial class HtmlToPdfConverter
                 if (rawOf[k] >= fs0 && rawOf[k] < fe0) { if (fs < 0) { fs = k; } fe = k + 1; }
             if (fs >= 0) (blk.FamilyRuns ??= new()).Add((fs, fe - fs, ff0));
         }
-        if (pb.wordExport) TakeWholeBlockRuns(blk);
+        // (a face the sheet's anchor rule gives sets its line's box too, as it does in a Word export)
+        if (pb.wordExport || pb.anchorFaceRuns) TakeWholeBlockRuns(blk);
+        pb.anchorFaceRuns = false;
         foreach (var (ds0, de0, dk0, dc0) in pb.rawDecorRuns)
         {
             int ds = -1;
@@ -254,6 +274,15 @@ internal static partial class HtmlToPdfConverter
         else if (pb.uaBoxes && pb.cv is { uaNoFontDoc: true } && !string.IsNullOrEmpty(blk.FontFamily) && !IsDrawableFace(blk.FontFamily)
                  && ResolvableFamily(blk.FontFamilyStack) is { } drawable)
             blk.FontFamily = drawable;
+        // Any other flow: a family it has no face for, installed or shipped by the page, gives way to the next
+        // face of its declared stack it can draw - `'Open Sans', sans-serif` with the web font out of reach draws
+        // in the generic's Arial, not in the flow's default serif. A built-in face (Helvetica, Times, Courier) is
+        // drawn in its installed twin already and keeps its name.
+        else if (!string.IsNullOrEmpty(blk.FontFamily) && !IsDrawableFace(blk.FontFamily)
+                 && BuiltInFaceInstalledTwin(blk.FontFamily) is null
+                 && (pb.cv is null || DataFaceFor(pb.cv.profile, blk.FontFamily, false, false) is null)
+                 && StackFallbackFace(blk.FontFamilyStack) is { } stackFace)
+            blk.FontFamily = stackFace;
         // An empty paragraph's margin max-collapses onto this block.
         if (pb.pendingEmptyPMarginPt > 0)
         {

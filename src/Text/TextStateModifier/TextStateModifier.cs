@@ -110,6 +110,8 @@ internal sealed partial class TextStateModifier
         string? tfRes = null;
         double tfSize = 0;
         Dictionary<int, string>? toUnicode = null;
+        ShowCodespace? codes = null;
+        string? arrayDecoded = null;
         var simple = false;
         var resolved = false;
 
@@ -146,9 +148,10 @@ internal sealed partial class TextStateModifier
                         if (t.Kind == TokenKind.ArrayEnd) break;
                         if ((t.Kind == TokenKind.LiteralString || t.Kind == TokenKind.HexString)
                             && t.BytesValue is not null)
-                            arr.Append(DecodeTextString(t.BytesValue, toUnicode));
+                            arr.Append(DecodeTextString(t.BytesValue, toUnicode, codes));
                     }
-                    operands.Add((TokenKind.ArrayStart, new PdfString(Cp1252.GetBytes(arr.ToString())),
+                    arrayDecoded = arr.ToString();
+                    operands.Add((TokenKind.ArrayStart, new PdfString(Cp1252.GetBytes(arrayDecoded)),
                         startPos, (int)lexer.Position));
                     break;
                 }
@@ -170,14 +173,18 @@ internal sealed partial class TextStateModifier
                         if (resolved)
                         {
                             toUnicode = TextAbsorber.ParseToUnicodeFromDict(fontDict!, reader);
+                            codes = ShowCodespace.OfFont(fontDict, reader);
                             simple = fontDict!.GetName("Subtype") != "Type0";
                         }
-                        else { toUnicode = null; simple = false; }
+                        else { toUnicode = null; codes = null; simple = false; }
                     }
                     else if (op is "Tj" or "TJ" or "'" or "\"" && operands.Count >= 1
                              && operands[^1].obj is PdfString show)
                     {
-                        var decoded = DecodeTextString(show.Value, toUnicode);
+                        // A TJ operand is its array's text, already decoded.
+                        var decoded = operands[^1].kind == TokenKind.ArrayStart && arrayDecoded is not null
+                            ? arrayDecoded
+                            : DecodeTextString(show.Value, toUnicode, codes);
                         // A run under a font the resources do not resolve cannot be restyled at all.
                         result.Add(resolved
                             ? new ShowOp(tfNameStart, tfNameEnd, tfRes, decoded,
@@ -195,10 +202,15 @@ internal sealed partial class TextStateModifier
         return result;
     }
 
-    private static string DecodeTextString(byte[] bytes, Dictionary<int, string>? toUnicode)
+    /// <summary>The text a show string reads as through the ToUnicode map, each code cut as the font cuts it
+    /// (<paramref name="codes"/>: one byte for a simple font, a composite font's codespace), so a simple font's
+    /// code 0 is not read together with the byte after it. A font not known has its codes guessed: two bytes
+    /// when every pair maps, else one.</summary>
+    private static string DecodeTextString(byte[] bytes, Dictionary<int, string>? toUnicode, ShowCodespace? codes)
     {
         if (toUnicode is not null && toUnicode.Count > 0)
         {
+            if (codes is not null) return DecodeCodes(bytes, toUnicode, codes);
             var sb = new StringBuilder();
             // Try 2-byte codes first (CID fonts)
             if (bytes.Length >= 2 && bytes.Length % 2 == 0)
@@ -230,6 +242,32 @@ internal sealed partial class TextStateModifier
         }
         // Default: WinAnsiEncoding / Latin1
         return Cp1252.GetString(bytes);
+    }
+
+    /// <summary>Each code of <paramref name="bytes"/> as <paramref name="codes"/> cuts it, through the map; a code
+    /// the map does not name reads as its own value.</summary>
+    private static string DecodeCodes(byte[] bytes, Dictionary<int, string> toUnicode, ShowCodespace codes)
+    {
+        var sb = new StringBuilder(bytes.Length);
+        for (var i = 0; i < bytes.Length;)
+        {
+            var length = codes.CodeLength(bytes, i);
+            var code = CodeAt(bytes, i, length);
+            if (toUnicode.TryGetValue(code, out var mapped)) sb.Append(mapped);
+            else if (code is < 0xD800 or > 0xDFFF and <= 0xFFFF) sb.Append((char)code);
+            else sb.Append('\uFFFD');
+            i += length;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>The code of <paramref name="length"/> bytes at <paramref name="at"/>, big-endian.</summary>
+    private static int CodeAt(byte[] bytes, int at, int length)
+    {
+        const int byteBits = 8;
+        var code = 0;
+        for (var k = 0; k < length; k++) code = (code << byteBits) | bytes[at + k];
+        return code;
     }
 
     private static List<byte[]> GetContentStreams(Page page, PdfReader reader)

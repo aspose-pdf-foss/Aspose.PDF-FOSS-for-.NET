@@ -208,7 +208,7 @@ internal static partial class HtmlToPdfConverter
     /// the table - the dead-stylesheet invoice's 571 pt grid fills its grown span exactly and
     /// keeps its 60 pages; an inset there wrapped it onto a 61st).</summary>
     private static double MetricRightInsetPt(MetricTableState mt)
-        => mt.stdSerif && (mt.pageWidth <= DefaultSheetWidthLimitPt || (mt.keepRightInset && mt.tablePct <= 0)) ? mt.symInsetPt : 0;
+        => mt.stdSerif && !mt.boxEndsAtBodyMargin && (mt.pageWidth <= DefaultSheetWidthLimitPt || (mt.keepRightInset && mt.tablePct <= 0)) ? mt.symInsetPt : 0;
 
     /// <summary>The widest sheet that is still the default (A4 or letter), not one grown to its content.</summary>
     private const double DefaultSheetWidthLimitPt = 612.0;
@@ -403,7 +403,7 @@ internal static partial class HtmlToPdfConverter
         // hug) — re-inflating it here spills the border past the content edge.
         // A grid whose every text cell spans the whole row has no column of its own to
         // size by: its declared percent width is the only measure, in every dialect.
-        if ((mt.stdSerif || mt.wrapperStacks || MetricTableOnlySpanningCells(mt)) && mt.tablePct > 0 && !mt.uaPctGrid && !mt.mps.bordered)
+        if ((mt.stdSerif || mt.wrapperStacks || mt.ruledClass is not null || MetricTableOnlySpanningCells(mt)) && mt.tablePct > 0 && !mt.uaPctGrid && !mt.mps.bordered)
         {
             // (the percent resolves against the symmetric body box: the flow's right margin
             // keeps no body inset, the table's box does)
@@ -580,6 +580,18 @@ internal static partial class HtmlToPdfConverter
         return s[end..].IndexOf('\u00A0') >= 0 ? s : s[..end];
     }
 
+    /// <summary>One line of a cell's text, unwrapped: in the face the cell draws - and, where the line's ink
+    /// is in more than one style, each run in its own (measured whole in the cell's one face, a partly bold
+    /// line was fitted short of its bold words and broke before its last one).</summary>
+    private static double MetricLineMaxContentPt(MetricTableState mt, MetricCell mc, string line, int lineStart)
+    {
+        var measured = BrLineMeasureText(line);
+        var fs = mc.FontSize ?? mt.mps.fontSize;
+        if (mc.Runs is null || measured.Length == 0) return MeasureFaceText(CellFaceName(mt.face, mt.boldFace, mc), measured, fs);
+        var lead = line.IndexOf(measured, StringComparison.Ordinal);
+        return MeasureStyledLine(mt.face, mt.boldFace, mc, fs, measured, lineStart + Math.Max(0, lead), mc.Runs);
+    }
+
     /// <summary>The widest content any NON-SPANNING cell of the column holds, unwrapped: its
     /// text lines in the face the cell draws, a report cell's image box, its div bands, a
     /// nested grid's max-content capped by the usable box, and a leading checkbox's margin box
@@ -598,16 +610,18 @@ internal static partial class HtmlToPdfConverter
             if (mc.Text.Length > 0 && !(mc.AltTextOnly && mc.ImgWPt > 0))
             {
                 var first = true;
+                var lineStart = 0;
                 foreach (var brSeg in mc.Text.Split('\u0001'))
                 {
                     // (measured on the face the cell draws: a cell naming its own family and
                     // sized on the table's face broke its words whenever its own was wider)
-                    w = Math.Max(w, MeasureFaceText(CellFaceName(mt.face, mt.boldFace, mc),
-                        BrLineMeasureText(brSeg), mc.FontSize ?? mt.mps.fontSize)
+                    w = Math.Max(w, MetricLineMaxContentPt(mt, mc, brSeg, lineStart)
                         // a class padding-left is part of the cell's box —
-                        // the wrap pass subtracts it back out (and so is a padding-right)
-                        + CellPadLeftExtra(mc, mt.p) + CellPadRightExtra(mc, mt.p) + (first ? lead : 0));
+                        // the wrap pass subtracts it back out (and so is a padding-right, and the
+                        // cell's left border: left out, the column's widest cell broke its line)
+                        + CellPadLeftExtra(mc, mt.p) + mc.BorderLeftW + CellPadRightExtra(mc, mt.p) + (first ? lead : 0));
                     first = false;
+                    lineStart += brSeg.Length + 1;
                 }
             }
             else if (lead > 0) w = Math.Max(w, lead + CellPadLeftExtra(mc, mt.p) + CellPadRightExtra(mc, mt.p));
@@ -692,7 +706,7 @@ internal static partial class HtmlToPdfConverter
                 w = Math.Max(w, MetricGridMaxContentPt(mt, sub, mc));
                 if (mt.stdSerif && NestedGridDeclaredWidthPt(mt, sub) is { } declSub && declSub > 0) w = Math.Max(w, declSub);
             }
-        return w + CellPadLeftExtra(mc, mt.p) + CellPadRightExtra(mc, mt.p);
+        return w + CellPadLeftExtra(mc, mt.p) + mc.BorderLeftW + CellPadRightExtra(mc, mt.p);
     }
 
     /// <summary>A nested grid's max-content: the widest of its rows, each row the sum of its
@@ -850,7 +864,7 @@ internal static partial class HtmlToPdfConverter
             }
         mt.tableX = mt.marginLeft + mt.indent;
         // (an inline frame is inside the table's box: the cells share what it leaves)
-        mt.availW = mt.contentWidth - mt.indent - 2 * mt.frameW;
+        mt.availW = mt.contentWidth - mt.indent - mt.rightInset - 2 * mt.frameW;
 
         // Column content widths: an inline-table span fixes the column; a width="%"
         // attribute takes its share of the table box; otherwise the widest measured

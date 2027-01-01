@@ -46,5 +46,16 @@ private sealed class SvgTextRenderState
     public string anchor = null!;
     public double x;
     public bool visible;
+    /// <summary>The x positions the element being walked states for its characters still to come, the next
+    /// character's first; empty when it states one x or none.</summary>
+    public Queue<double> glyphXs = new();
+    /// <summary>Each text node's characters after the text's white space is collapsed as one run.</summary>
+    public Dictionary<XmlNode, string> collapsed = null!;
+    /// <summary>Where the open text chunk's operators start in the content, -1 when none is open.</summary>
+    public int chunkAt = -1;
+    /// <summary>The pen's x where the open chunk starts.</summary>
+    public double chunkStartX;
+    /// <summary>The anchor of the open chunk's first run, null before it.</summary>
+    public string? chunkAnchor;
 }
 }

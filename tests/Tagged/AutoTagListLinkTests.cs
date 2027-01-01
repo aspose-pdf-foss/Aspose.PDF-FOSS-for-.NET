@@ -46,10 +46,10 @@ public class AutoTagListLinkTests
     // Two numbered references, each label a show of its own, its text 31.5 pt further on, the later lines under the
     // text; each ends with its address on a line of its own, and the second's first line names one as well.
     private const string References =
-        "BT /F1 12 Tf 77.4 720 Td ([1] ) Tj 31.5 0 Td (Rose S, Borchert O, Mitchell S, Connelly S \\(2020\\) Zero Trust) Tj\n"
+        "BT /F1 12 Tf 77.4 720 Td ([1] ) Tj 31.5 0 Td (Lane M, Ashworth E, Fairwell T, Corwell A \\(2020\\) Zero Trust) Tj\n"
         + "0 -13.8 Td (Architecture. NIST Special Publication 800-207.) Tj\n"
         + "0 -13.8 Td (https://doi.org/10.6028/NIST.SP.800-207) Tj ET\n"
-        + "BT /F1 12 Tf 77.4 664.8 Td ([2] ) Tj 31.5 0 Td (Weidman J, Grossklags J \\(2017\\) I Like It but I Hate It, see) Tj ET\n"
+        + "BT /F1 12 Tf 77.4 664.8 Td ([2] ) Tj 31.5 0 Td (Wexford J, Greenhalgh J \\(2017\\) I Like It but I Hate It, see) Tj ET\n"
         + "BT /F1 12 Tf 420 664.8 Td (https://example.org/talk) Tj ET BT /F1 12 Tf 108.9 664.8 Td\n"
         + "0 -13.8 Td (Proceedings of the 33rd Annual Computer Security Applications Conference, pp 212-224.) Tj\n"
         + "0 -13.8 Td (https://doi.org/10.1145/3134600.3134629) Tj ET\n";
@@ -83,7 +83,7 @@ public class AutoTagListLinkTests
         Assert.Equal(new[] { "https://doi.org/10.6028/NIST.SP.800-207" }, links[0]);
         Assert.Equal(new[] { "https://example.org/talk", "https://doi.org/10.1145/3134600.3134629" }, links[1]);
         // The body reads on in order, its text around the links.
-        Assert.StartsWith("Weidman J, Grossklags J (2017) I Like It but I Hate It, see https://example.org/talk Proceedings", TextOf(bodies[1]), System.StringComparison.Ordinal);
+        Assert.StartsWith("Wexford J, Greenhalgh J (2017) I Like It but I Hate It, see https://example.org/talk Proceedings", TextOf(bodies[1]), System.StringComparison.Ordinal);
         Assert.EndsWith("pp 212-224. https://doi.org/10.1145/3134600.3134629", TextOf(bodies[1]), System.StringComparison.Ordinal);
     }
 

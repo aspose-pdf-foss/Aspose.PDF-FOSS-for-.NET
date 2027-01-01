@@ -17,7 +17,8 @@ public sealed partial class Form
     /// /Matrix on the XObject), and returns the <c>q … cm /FRMn Do Q</c> string. Null when there
     /// is no usable appearance or rectangle.</summary>
     private static string? BuildWidgetFlattenFragment(
-        PdfDictionary pageDict, PdfDictionary annotDict, PdfReader reader, string frmName)
+        PdfDictionary pageDict, PdfDictionary annotDict, PdfReader reader, string frmName,
+        WidgetRenderAppearance.FormFacts? form = null)
     {
         var apDict = reader.ResolveDict(annotDict.Get("AP"));
         if (apDict is null) return null;
@@ -38,6 +39,9 @@ public sealed partial class Form
         else
             appearanceStream = nResolved as PdfStream;
         if (appearanceStream is null) return null;
+        // A value the form's template formats is baked as the form shows it, not as a filling tool drew it raw.
+        if (asName is null && form is not null && WidgetRenderAppearance.FormattedByTheForm(annotDict, reader, form) is { } formatted)
+            appearanceStream = formatted;
 
         if (reader.Resolve(annotDict.Get("Rect")) is not PdfArray rectArr || rectArr.Count < 4)
             return null;
@@ -90,6 +94,7 @@ public sealed partial class Form
         // RegenerateAppearanceForFlatten).
         RegenerateAppearanceForFlatten(field);
 
+        WidgetRenderAppearance.FormFacts? formFacts = null;
         foreach (var page in doc.Pages)
         {
             if (reader.Resolve(page.Dict.Get("Annots")) is not PdfArray annots) continue;
@@ -106,7 +111,8 @@ public sealed partial class Form
                     // A widget that draws nothing (an /Off option with no /Off appearance) leaves
                     // with its field all the same, as in the whole-form flatten: kept, it stayed a
                     // live widget of a field no longer listed.
-                    var frag = BuildWidgetFlattenFragment(page.Dict, annotDict, reader, $"FRM{frm}");
+                    formFacts ??= new WidgetRenderAppearance.FormFacts(reader);
+                    var frag = BuildWidgetFlattenFragment(page.Dict, annotDict, reader, $"FRM{frm}", formFacts);
                     if (frag is not null) { writer.Write(frag); frm++; }
                     changed = true;
                     continue;

@@ -46,7 +46,7 @@ public class AutoTagBibliographyTests
     // string, the text stepped to 108 pt - "[1] " and "[9] " 22 pt before it, the wider "[10] " 16 pt (under 1.5 em).
     private const string References =
         "BT /F1 12 Tf 72 720 Td (A list of the works this recommendation refers to follows, each under its number.) Tj\n"
-        + "0 -41.4 Td [([1] )-1583(Ferguson, N., Authentication Weaknesses in GCM, National Institute of)] TJ\n"
+        + "0 -41.4 Td [([1] )-1583(Fairburn, N., Authentication Weaknesses in GCM, National Institute of)] TJ\n"
         + "36 -13.8 Td (Standards and Technology, comments on the drafts, May 20, 2005.) Tj\n"
         + "-36 -27.6 Td [([9] )-1583(National Institute of Standards and Technology, Implementation Guidance)] TJ\n"
         + "36 -13.8 Td (for the validation of cryptographic modules, and the program they serve.) Tj\n"
@@ -86,7 +86,7 @@ public class AutoTagBibliographyTests
         + "BT /F1 12 Tf 77.4 692.4 Td ([M-19-17]) Tj ( ) Tj 90 0 Td (Office of Management and Budget \\(2019\\) Enabling Mission) Tj\n"
         + "0 -13.8 Td (Delivery through Improved Identity, Credential, and Access) Tj\n"
         + "0 -13.8 Td (Management, May 21, 2019.) Tj ET\n"
-        + "BT /F1 12 Tf 77.4 637.2 Td ([NISTIR 7987]) Tj ( ) Tj 90 0 Td (Ferraiolo DF, Gavrila S, Jansen W \\(2015\\) Policy Machine:) Tj\n"
+        + "BT /F1 12 Tf 77.4 637.2 Td ([NISTIR 7987]) Tj ( ) Tj 90 0 Td (Fennimore DF, Garland S, Janeway W \\(2015\\) Policy Machine:) Tj\n"
         + "0 -13.8 Td (Features, Architecture, and Specification. NIST Interagency) Tj\n"
         + "0 -13.8 Td (or Internal Report \\(IR\\) 7987, Rev. 1.) Tj ET\n";
 
@@ -97,7 +97,7 @@ public class AutoTagBibliographyTests
         var items = doc.TaggedContent.StructTreeRootElement.GetMarkedContent(true).Where(i => i.Kind == MarkedContentKind.Text).ToList();
 
         // The text after the long key is a run of its own, as the text after the short one is, starting where it stands.
-        foreach (var start in new[] { "Office of", "Ferraiolo" })
+        foreach (var start in new[] { "Office of", "Fennimore" })
         {
             var text = Assert.Single(items, i => i.Text.TrimStart().StartsWith(start, System.StringComparison.Ordinal));
             Assert.InRange(text.Rectangle.LLX, 166.4, 168.4);

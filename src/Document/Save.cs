@@ -721,12 +721,15 @@ public sealed partial class Document : IDisposable
     }
 
     // FreeMemory keeps the document usable (caches rebuild lazily from the reader); Dispose
-    // additionally drops the source buffer, so the file bytes stop being
-    // reachable even while the disposed instance itself is still referenced.
+    // additionally drops the source buffer, the page collection and what the file was read
+    // into, so neither the file bytes nor the objects parsed from them stay reachable while
+    // the disposed instance itself is still referenced. A page the caller holds keeps what
+    // it has already read.
     public void Dispose()
     {
         _disposed = true;
         FreeMemory();
+        _pages = null;
         _data = Array.Empty<byte>();
         _reader.ReleaseBuffers();
     }

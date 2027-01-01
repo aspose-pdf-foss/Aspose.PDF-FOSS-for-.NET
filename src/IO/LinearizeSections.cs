@@ -42,7 +42,10 @@ internal static partial class PdfLinearizer
     private static void OrderSections(LinearizeState lz)
     {
         var groups = new Dictionary<Placement, List<RawObject>>();
-        foreach (var o in lz.objs.Values.OrderBy(o => o.Num))
+        // The encryption dictionary no object names: it stands with the catalog, where a reader that has only the
+        // first page's section finds it.
+        var encryptNum = lz.enc?.EncryptObjectNumber ?? 0;
+        foreach (var o in lz.objs.Values.Where(o => o.Num != encryptNum).OrderBy(o => o.Num))
         {
             var placement = Classify(lz, o.Num);
             if (!groups.TryGetValue(placement, out var list)) groups[placement] = list = new List<RawObject>();
@@ -52,6 +55,7 @@ internal static partial class PdfLinearizer
 
         var firstPage = lz.objs[lz.pages[0]];
         lz.part4 = new List<RawObject> { lz.objs[lz.rootNum] };
+        if (encryptNum > 0) lz.part4.Add(lz.objs[encryptNum]);
         lz.part4.AddRange(Group(Placement.OpenDocument));
         var part6 = new List<RawObject> { firstPage };
         part6.AddRange(Group(Placement.FirstPagePrivate).Where(o => o != firstPage));

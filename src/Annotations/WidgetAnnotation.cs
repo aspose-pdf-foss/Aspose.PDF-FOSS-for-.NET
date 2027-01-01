@@ -16,12 +16,17 @@ public partial class WidgetAnnotation : Annotation
         Dict.Set("Ff", new PdfInteger(value ? flags | bit : flags & ~bit));
     }
 
+    /// <summary>The Print flag (PDF 32000 12.5.3), which a widget made here carries from the start: a field without
+    /// it is shown on screen and left out of every printout, by any reader that prints by the flags.</summary>
+    internal const int PrintFlag = 4;
+
     /// <summary>Detached ctor — a document-less widget used as a configuration holder
     /// (see <see cref="Annotation()"/>). Tags the dict as a Widget annotation.</summary>
     protected WidgetAnnotation() : base()
     {
         Dict.Set("Type", new PdfName("Annot"));
         Dict.Set("Subtype", new PdfName("Widget"));
+        Dict.Set("F", new PdfInteger(PrintFlag));
     }
 
     /// <summary>Programmatic ctor — creates a bare widget annotation
@@ -31,6 +36,7 @@ public partial class WidgetAnnotation : Annotation
     {
         Dict.Set("Type", new PdfName("Annot"));
         Dict.Set("Subtype", new PdfName("Widget"));
+        Dict.Set("F", new PdfInteger(PrintFlag));
     }
 
     /// <summary>Always <see cref="AnnotationType.Widget"/>. Redeclared

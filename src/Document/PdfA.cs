@@ -21,6 +21,8 @@ public sealed partial class Document : IDisposable
         pa.format = pa.options.TargetFormat;
         pa.fix = true;
         pa.strip = pa.options.ErrorAction == ConvertErrorAction.Delete;
+        _convertedAttachmentStreams = null;
+        AdoptRawXmpPacket();
 
         if (ConvertToPlainVersion(pa) is { } convertToPlainVersionResult) return convertToPlainVersionResult;
         // PDF/UA-1 (ISO 14289-1) accessibility: tag the document, give it a title + natural

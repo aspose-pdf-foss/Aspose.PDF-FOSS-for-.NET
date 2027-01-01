@@ -46,6 +46,38 @@ public class PdfFileSignatureTests
         Assert.Equal("Jane Smith", facade.GetSignerName("sig"));
     }
 
+    /// <summary>A signature as most signers write it states no name of its own; the signer is then who the
+    /// certificate was issued to, as a reader shows it.</summary>
+    [Fact]
+    public void GetSignerName_OfASignatureThatStatesNone_IsTheCommonNameOfItsCertificate()
+    {
+        var signed = Aspose.Pdf.Security.PdfSigner.Sign(PdfBuilder.BuildMinimal(),
+            Aspose.Pdf.Tests.Security.PdfSignerTests.CreateTestCertificate(), new Aspose.Pdf.Security.SignatureOptions());
+        // The name entry of the signature dictionary is spelt away, byte for byte, so nothing else in the file moves.
+        var text = Encoding.GetEncoding("ISO-8859-1").GetString(signed);
+        var dictionary = text.IndexOf("/Type /Sig", System.StringComparison.Ordinal);
+        if (dictionary < 0) dictionary = text.IndexOf("/Type/Sig", System.StringComparison.Ordinal);
+        var name = text.IndexOf("/Name", dictionary, System.StringComparison.Ordinal);
+        Assert.True(dictionary >= 0 && name > dictionary && name < text.IndexOf("endobj", dictionary, System.StringComparison.Ordinal));
+        signed[name + 1] = (byte)'Q';
+
+        var facade = new PdfFileSignature();
+        facade.BindPdf(signed);
+        var field = Assert.Single(facade.GetSignNames());
+
+        Assert.Equal("Test Signer", facade.GetSignerName(field));
+    }
+
+    [Fact]
+    public void GetSignerName_OfASignatureWithNoNameAndNoCertificate_IsEmpty()
+    {
+        var pdf = Encoding.ASCII.GetBytes(Encoding.ASCII.GetString(BuildSignedPdf()).Replace("/Name (Jane Smith)", "/Qame (Jane Smith)"));
+        var facade = new PdfFileSignature();
+        facade.BindPdf(pdf);
+
+        Assert.Equal(string.Empty, facade.GetSignerName("sig"));
+    }
+
     [Fact]
     public void GetReason_ReturnsReason()
     {

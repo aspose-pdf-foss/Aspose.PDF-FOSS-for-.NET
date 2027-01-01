@@ -11,6 +11,12 @@ public partial class TextFragment
         _textEditOptions is { NoCharacterBehaviorExplicit: true,
             NoCharacterBehavior: TextEditOptions.NoCharacterAction.ReplaceFonts };
 
+    /// <summary>The family of the font the caller named to stand in for characters the fragment's own font
+    /// cannot show, when the edit options ask for a custom replacement font; null otherwise.</summary>
+    private string? CustomReplacementFamily =>
+        _textEditOptions is { NoCharacterBehavior: TextEditOptions.NoCharacterAction.UseCustomReplacementFont, ReplacementFont.FontName: { Length: > 0 } family }
+            ? family : null;
+
     /// <summary>The explicit-ReplaceFonts font assignment on an absorbed fragment:
     /// when the caller-assigned face cannot cover the fragment's text, the run
     /// re-dresses through the substitution scan (caller sources → the named Han

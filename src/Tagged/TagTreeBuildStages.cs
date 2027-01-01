@@ -50,6 +50,18 @@ internal static partial class AutoTagger
         foreach (var icon in icons.Where(i => i.X < b.TextMinX).OrderBy(i => i.X))
             h.AppendChild(FigureEl(tg, b.Id, icon.Fig));
         h.AppendChild(NewSlot(tg, new Slot { Kind = SlotKind.Text, BlockId = b.Id, Tag = $"H{b.Level}" }));
+        if (b.FigsAmid && tg.run.PageOfBlock.TryGetValue(b.Id, out var pw))
+        {
+            // Pictures among the heading's words - words drawn as bitmaps in the gaps left for them - split its text
+            // round themselves, as a paragraph's do.
+            var read = HeadingFigsRead(pw, b);
+            for (var i = 0; i < read.Count; i++)
+            {
+                h.AppendChild(FigureEl(tg, b.Id, read[i].op));
+                h.AppendChild(NewSlot(tg, new Slot { Kind = SlotKind.Text, BlockId = b.Id, Segment = i + 1, Tag = $"H{b.Level}" }));
+            }
+            return h;
+        }
         foreach (var icon in icons.Where(i => i.X >= b.TextMinX).OrderBy(i => i.X))
             h.AppendChild(FigureEl(tg, b.Id, icon.Fig));
         return h;
@@ -221,6 +233,10 @@ internal static partial class AutoTagger
                         StateEndIndent(cell, widthEdges![c + 1] - (TextIn(pw.Lines, colX[c], colX[c + 1], rowY[b.Rows - r - rowSpan], rowY[b.Rows - r])?.R ?? figureEnds![c]));
                 }
                 if (placements is not null && placements.TryGetValue((r, c), out var placement)) StatePlacement(cell, placement);
+                // A cell whose text is a column of vertical writing states that it is written from the top down.
+                if (pw is not null && colX is not null && rowY is not null && c + colSpan < colX.Count && b.Rows - r < rowY.Count && b.Rows - r - rowSpan >= 0
+                    && WrittenDown(pw.Lines, colX[c], colX[c + colSpan], rowY[b.Rows - r - rowSpan], rowY[b.Rows - r]))
+                    StateWrittenDown(cell);
                 // A label set flush left in its cell states how far in it starts; a cell set any other way states nothing.
                 if (columnStarts is not null && colSpan == 1 && r >= headers.Rows && c + 1 < colX!.Count && b.Rows - r - rowSpan >= 0
                     && cell.Attributes.GetAttributes(LogicalStructure.AttributeOwnerStandard.Layout).GetAttribute(LogicalStructure.AttributeKey.TextAlign) is null)
@@ -259,6 +275,8 @@ internal static partial class AutoTagger
             var li = tg.tc.CreateListLIElement();
             var lbl = tg.tc.CreateListLblElement();
             lbl.AppendChild(NewSlot(tg, new Slot { Kind = SlotKind.Label, BlockId = b.Id, Row = i, Tag = "Lbl" }));
+            // (a sign its face draws under a letter's code says what it is)
+            if (b.Items![i].Lines is [{ ListSign: true }, ..]) lbl.ActualText = ListSign;
             li.AppendChild(lbl);
             var body = tg.tc.CreateListLBodyElement();
             LogicalStructure.MCRElement Segment(int s) => NewSlot(tg, new Slot { Kind = SlotKind.Body, BlockId = b.Id, Row = i, Segment = s, Tag = "LBody" });

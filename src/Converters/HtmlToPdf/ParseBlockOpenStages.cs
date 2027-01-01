@@ -98,6 +98,7 @@ internal static partial class HtmlToPdfConverter
             pb.pendingBorderBox = (bbWPt, pb.style.ExplicitHeight, pb.style.BorderWidth,
                 pb.style.BorderColor, pb.style.BorderRadiusPt);
             pb.pendingBorderBoxDepth = pb.styleStack.Count + 1;
+            pb.pendingBorderBoxOutOfFlow = SafeRegex.IsMatch(bbSt, @"(?<![-\w])position\s*:\s*(?:absolute|fixed)", RegexOptions.IgnoreCase);
             pb.style.ExplicitHeight = 0;
             pb.style.BorderWidth = 0;
             pb.style.BorderColor = null;

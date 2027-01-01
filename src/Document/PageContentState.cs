@@ -14,6 +14,10 @@ namespace Aspose.Pdf;
 
 public sealed partial class Document
 {
+/// <summary>The number of the last note the layout marked without a label of its own: the notes
+/// of a document are numbered through, whichever page or table cell raises them.</summary>
+private int _noteAutoNumber;
+
 /// <summary>Per-call working state of the enclosing method. One instance per
 /// invocation; never shared.</summary>
 private sealed class PageContentState

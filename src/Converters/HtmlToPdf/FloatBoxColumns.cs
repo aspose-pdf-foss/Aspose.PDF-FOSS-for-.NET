@@ -23,9 +23,12 @@ internal static partial class HtmlToPdfConverter
         + "h5{font-size:.83em;margin:1.5em 0;font-weight:bold}h6{font-size:.75em;margin:1.67em 0;font-weight:bold}"
         + "p,dl,ul,ol,pre{margin:1.12em 0}blockquote{margin:1.12em 40px}dd{margin-left:40px}ul,ol{padding-left:40px}"
         + "ul ul,ul ol,ol ul,ol ol{margin:0}hr{border-top:1px solid #808080;margin:.5em 0}center{text-align:center}"
-        + "fieldset{border:2px solid #c0c0c0;padding:.35em .75em .625em;margin:0 2px}a:link{color:#0000ee}";
+        + "fieldset{border:2px solid #c0c0c0;padding:.35em .75em .625em;margin:0 2px}a:link{color:#0000ee}th{text-align:center}";
 
     private static readonly Regex FbRowTriggerRx = new(@"display\s*:\s*(?:-webkit-|-ms-)?(?:inline-)?(?:flex|flexbox|box|table-cell|grid)\b|float\s*:\s*(?:left|right)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout);
+    // (a grid declaration of the page's own, which keeps the formatter on a page whose remote sheet is unreachable)
+    private static readonly Regex FbGridTriggerRx = new(@"display\s*:\s*(?:-ms-)?(?:inline-)?grid\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout);
     // (form controls keep the plain flow, whose fields and control lines the page was drawn with - but
     //  for a push button, which the formatter lays out as a box of its label, and an input never shown)
@@ -67,6 +70,7 @@ internal static partial class HtmlToPdfConverter
             fb.body = FbFindTag(dom, "body") ?? dom;
             FbAdoptStrayText(dom, fb.body);
             FbCloseRowsOpenedInRows(fb.body);
+            FbRowsForStrayCells(fb.body);
             // (a page the column claim finds no row on may still place its boxes by their offsets)
             if (!positioned && !FbHasColumnRow(fb, fb.body) && FbColumnsDecline(cv, options, html, rowBlocks, positioned: true) is null
                 && FbHasPositionedBox(fb, fb.body))
@@ -84,11 +88,18 @@ internal static partial class HtmlToPdfConverter
             // (a caller's own page box is the sheet; the default sheet grows to its ink like the other claims')
             // (under the positioned claim, a page width the caller assigned is the sheet's too)
             // (and a positioned page overflowing a sheet that does not grow is shrunk onto it, as Chrome prints)
-            var growToInk = !cv.marginsExplicit && !(positioned && (cv.pageInfo?.WidthAssigned ?? false));
+            // (the column claim: margins of the caller's own do not size the sheet - it grows to its ink as under the
+            //  default ones, unless the caller sized the page; probed: a 1190 px box under margins of 0 and of 36 pt
+            //  stands on sheets of 892.5 and 964.5)
+            var widthAssigned = cv.pageInfo?.WidthAssigned ?? false;
+            var growToInk = positioned ? !cv.marginsExplicit && !widthAssigned : !cv.marginsExplicit || !widthAssigned;
             var printFit = positioned && !growToInk;
             // (and a page of whole page boxes taller than a sheet prints one box a sheet under its own @page margins)
             if (positioned && !cv.marginsExplicit && FbPrintsWholePageBoxes(fb, cv.pageWidth)) (growToInk, printFit) = (false, true);
-            FbRenderSheets(fb, cv.pageWidth, growToInk, printFit);
+            // (a page asked to be scaled to the sheet's width keeps the caller's sheet: laid out at its own width, drawn at the scale that fits it)
+            var scaled = cv.profile.scaleToPageWidth;
+            if (scaled) (growToInk, printFit) = (false, true);
+            FbRenderSheets(fb, cv.pageWidth, growToInk, printFit, fitWholeWidth: scaled);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException or KeyNotFoundException)
         {
@@ -126,8 +137,9 @@ internal static partial class HtmlToPdfConverter
         if (options is { HtmlMediaType: HtmlMediaType.Screen } && !positioned) return "screen media";
         if (cv.singlePage) return "single page";
         if (cv.uaFlow && !positioned) return "ua flow";
-        if (cv.articleFlow || (cv.printCoverDoc && !positioned) || cv.wikiExportDoc) return "a calibrated flow";
-        if (!positioned && FbCalibratedProfile(cv.profile) is { } flag) return "profile " + flag;
+        // (a sheet of floats the float formatter hands over is no cover page, whatever its body margin and breaks)
+        if (cv.articleFlow || (cv.printCoverDoc && !positioned && FbDeclines(cv) != FbHandedToColumns) || cv.wikiExportDoc) return "a calibrated flow";
+        if (!positioned && FbCalibratedProfile(cv.profile, SafeRegex.IsMatch(FbGridTriggerRx, html)) is { } flag) return "profile " + flag;
         // (a row the plain flow already lifts out as a styled row keeps its calibrated drawing)
         if (rowBlocks.Count > 0) return "styled rows";
         if (SafeRegex.Match(FbUnlaidContentRx, html) is { Success: true } unlaid) return "content without a box: " + unlaid.Value;
@@ -136,14 +148,17 @@ internal static partial class HtmlToPdfConverter
         return null;
     }
 
-    /// <summary>The profile flag of a calibrated dialect the document is on, or null on the plain flow.</summary>
-    private static string? FbCalibratedProfile(HtmlDocProfile p)
+    /// <summary>The profile flag of a calibrated dialect the document is on, or null on the plain flow. A remote
+    /// sheet the conversion could not fetch does not hold back a page whose own markup declares a grid
+    /// (<paramref name="ownGrid"/>): no other flow lays a grid out, and the page's grid is in hand either way -
+    /// an icon font's sheet left unreachable took a contents grid of three columns down to one.</summary>
+    private static string? FbCalibratedProfile(HtmlDocProfile p, bool ownGrid)
     {
         var flags = new (bool on, string name)[]
         {
             (p.wordExportDoc, nameof(p.wordExportDoc)), (p.wordMailDoc, nameof(p.wordMailDoc)), (p.dwFormDoc, nameof(p.dwFormDoc)),
             (p.msoFilteredDoc, nameof(p.msoFilteredDoc)), (p.uaStdSerif, nameof(p.uaStdSerif)), (p.uaBareDoc, nameof(p.uaBareDoc)),
-            (p.deadExternalCss, nameof(p.deadExternalCss)), (p.escapedAttrDoc, nameof(p.escapedAttrDoc)), (p.metricFlow, nameof(p.metricFlow)),
+            (p.deadExternalCss && !ownGrid, nameof(p.deadExternalCss)), (p.escapedAttrDoc, nameof(p.escapedAttrDoc)), (p.metricFlow, nameof(p.metricFlow)),
             (p.printGrid, nameof(p.printGrid)), (p.bodyBoxGridDoc, nameof(p.bodyBoxGridDoc)), (p.elementGridDoc, nameof(p.elementGridDoc)),
             (p.overDeclaredGridDoc, nameof(p.overDeclaredGridDoc)), (p.emailNewsletterDoc, nameof(p.emailNewsletterDoc)),
             (p.uaBlockCells, nameof(p.uaBlockCells)), (p.uaFormCells, nameof(p.uaFormCells)), (p.redlineDiffDoc, nameof(p.redlineDiffDoc)),
@@ -152,7 +167,7 @@ internal static partial class HtmlToPdfConverter
             (p.formDialectTables, nameof(p.formDialectTables)), (p.floatBandDoc, nameof(p.floatBandDoc)),
             (p.floatBothSidesDoc, nameof(p.floatBothSidesDoc)), (p.chartCardDoc, nameof(p.chartCardDoc)), (p.rtlDoc, nameof(p.rtlDoc)),
             (p.fieldListDoc, nameof(p.fieldListDoc)), (p.uaGridBoxes, nameof(p.uaGridBoxes)), (p.uaGridSheet, nameof(p.uaGridSheet)),
-            (p.sectionedReport, nameof(p.sectionedReport)), (p.scaleToPageWidth, nameof(p.scaleToPageWidth)),
+            (p.sectionedReport, nameof(p.sectionedReport)),
         };
         foreach (var (on, name) in flags) if (on) return name;
         return null;

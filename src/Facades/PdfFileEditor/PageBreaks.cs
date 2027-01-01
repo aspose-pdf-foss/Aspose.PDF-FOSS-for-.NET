@@ -295,67 +295,6 @@ public sealed partial class PdfFileEditor
         page.Dict.Set("Annots", kept);
     }
 
-    /// <summary>Apply the content-resize affine (x' = x*sx+tx, y' = y*sy+ty) to each
-    /// annotation's /InkList stroke points. Only /InkList is handled here — the
-    /// resize path already transforms /Rect and /QuadPoints, so they must NOT be
-    /// touched again (double-transform). Mutates the annotation dictionaries in
-    /// place.</summary>
-    private static void TransformAnnotationGeometry(Page page, double sx, double sy, double tx, double ty)
-    {
-        var reader = page.Reader;
-        if (reader.Resolve(page.Dict.Get("Annots")) is not PdfArray annots) return;
-        foreach (var item in annots)
-        {
-            var annot = reader.ResolveDict(item);
-            if (annot is null) continue;
-
-            // /InkList: an array of strokes, each a flat [x1 y1 x2 y2 …] coordinate list.
-            if (reader.Resolve(annot.Get("InkList")) is PdfArray inkList)
-            {
-                var newInk = new PdfArray();
-                foreach (var strokeObj in inkList)
-                {
-                    if (reader.Resolve(strokeObj) is PdfArray stroke)
-                    {
-                        var ns = new PdfArray();
-                        for (var i = 0; i + 1 < stroke.Count; i += 2)
-                        {
-                            ns.Add(new PdfReal(NumberFrom(stroke[i]) * sx + tx));
-                            ns.Add(new PdfReal(NumberFrom(stroke[i + 1]) * sy + ty));
-                        }
-                        newInk.Add(ns);
-                    }
-                    else newInk.Add(strokeObj);
-                }
-                annot.Set("InkList", newInk);
-            }
-
-            // /L: a line annotation's endpoints, a flat [x1 y1 x2 y2] list.
-            if (reader.Resolve(annot.Get("L")) is PdfArray line)
-            {
-                var nl = new PdfArray();
-                for (var i = 0; i + 1 < line.Count; i += 2)
-                {
-                    nl.Add(new PdfReal(NumberFrom(line[i]) * sx + tx));
-                    nl.Add(new PdfReal(NumberFrom(line[i + 1]) * sy + ty));
-                }
-                annot.Set("L", nl);
-            }
-
-            // /Vertices: a flat [x1 y1 x2 y2 …] coordinate list (Polygon / PolyLine).
-            if (reader.Resolve(annot.Get("Vertices")) is PdfArray vertices)
-            {
-                var nv = new PdfArray();
-                for (var i = 0; i + 1 < vertices.Count; i += 2)
-                {
-                    nv.Add(new PdfReal(NumberFrom(vertices[i]) * sx + tx));
-                    nv.Add(new PdfReal(NumberFrom(vertices[i + 1]) * sy + ty));
-                }
-                annot.Set("Vertices", nv);
-            }
-        }
-    }
-
     private static double NumberFrom(PdfObject? o) => o switch
     {
         PdfInteger i => i.Value,

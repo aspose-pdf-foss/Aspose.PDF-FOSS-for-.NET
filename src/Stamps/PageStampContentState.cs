@@ -47,6 +47,8 @@ private sealed class PageStampContentState
     // upright in the displayed view — the /Rotate 90 is baked into
     // the matrix as (0 sx -sy 0  W-YIndent  XIndent), W being the page width.
     public string matrix = null!;
+    // The same placement as numbers (a b c d e f), for the links the stamp carries.
+    public double[] placement = null!;
     public int rot;
     // Draw the stamp form inside an /Artifact marked-content block with a default
     // graphics state: the overlay is a pagination

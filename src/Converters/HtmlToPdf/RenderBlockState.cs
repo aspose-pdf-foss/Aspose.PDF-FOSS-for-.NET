@@ -19,6 +19,8 @@ private sealed class RenderBlockState
     public bool breakAfterTable;
     // the block before this one was a table (see HtmlFlowCursor.lastBlockWasTable)
     public bool afterTable;
+    // the block before this one was a picture in the flow (see HtmlFlowCursor.lastBlockWasImage)
+    public bool afterImage;
     public bool tableAfterSpacer;
     // Margin-collapse partner: the previous FLOW block's bottom margin. Any
     // non-flow block (table, image, input, spacer) between two flow blocks

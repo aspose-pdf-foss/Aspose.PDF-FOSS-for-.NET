@@ -4,6 +4,12 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>Whether the sheet's grids are the metric flow's own - drawn in their UA border spacing - on a page
+    /// that grows to its widest grid by the plain law, none of the dialects that measure their sheet themselves.</summary>
+    private static bool GrowsTheSheetByItsMinBox(ConvertState cv, HtmlDocProfile profile)
+        => profile.metricFlow && profile.uaStdSerif && !profile.deadExternalCss && !cv.marginsExplicit
+           && !profile.printGrid && !profile.floatBandDoc && !profile.fieldListDoc && !profile.ptFormDoc && !profile.wordMailDoc;
+
     /// <summary>What the probe built says about the document: an over-declared or pre-grown grid, the dialect floors its cells carry, and the widest table the sheet must hold.</summary>
     private static void ReadProbedGridIntoProfile(Table probedTable, double natW, Block b, ConvertState cv, HtmlDocProfile profile, double availContentW, HtmlLoadOptions? options)
     {
@@ -53,6 +59,9 @@ internal static partial class HtmlToPdfConverter
         if (profile.wordMailDoc && b.TableHtml is { Length: > 0 } wgHtml
             && WordGridPaintedWidthPt(wgHtml, 0) is var wgPainted && wgPainted > 0 && wgPainted < natW)
             natW = wgPainted;
+        if (GrowsTheSheetByItsMinBox(cv, profile) && natW > availContentW)
+            cv.widestGridMinInkPt = Math.Max(cv.widestGridMinInkPt,
+                MetricTableMinContentPt(cv, options, b.TableHtml ?? "", availContentW, MetricGridBaseFontPt(profile, b.HostFontPt), sheetInk: true));
         if (natW > cv.widestTable)
         {
             cv.widestTable = natW;

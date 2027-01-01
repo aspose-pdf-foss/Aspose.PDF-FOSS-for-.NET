@@ -175,6 +175,13 @@ internal static partial class HtmlToPdfConverter
                 vw = double.Parse(vb2.Groups["c"].Value, System.Globalization.CultureInfo.InvariantCulture);
                 vh = double.Parse(vb2.Groups["d"].Value, System.Globalization.CultureInfo.InvariantCulture);
             }
+            if (!(vw > 0 && vh > 0))
+            {
+                // A viewBox that cannot be read (`0 0 auto auto`, or none at all) is no viewBox:
+                // the drawing keeps its own units, one to a CSS pixel of the box it stands in.
+                vw = div.SrcW / PxPt;
+                vh = div.SrcH / PxPt;
+            }
             if (vw > 0 && vh > 0)
             {
                 var placement = new[]

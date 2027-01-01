@@ -179,6 +179,9 @@ public class JsEngineTests
     [InlineData("var o = Object.create({ inherited: 1 }); o.own = 2; Object.keys(o).join() + ',' + ('inherited' in o)", "own,true")]
     [InlineData("var o = {}; Object.defineProperty(o, 'h', { value: 1 }); Object.keys(o).length + ',' + o.h", "0,1")]
     [InlineData("var o = Object.freeze({ a: 1 }); o.a = 2; o.a", "1")]
+    [InlineData("var o = { a: 1 }, f = Object.freeze({}); [Object.isExtensible(o), Object.isExtensible(f), Object.isExtensible(1), Object.isExtensible([])].join()", "true,false,false,true")]
+    [InlineData("var o = { a: 1 }; var same = Object.preventExtensions(o) === o; o.b = 2; o.a = 3; [same, Object.isExtensible(o), o.b, o.a].join()", "true,false,,3")]
+    [InlineData("var a = Object.preventExtensions([1, 2]); a.push(3); a[0] = 9; a.x = 1; [a.length, a[0], a.x].join()", "2,9,")]
     [InlineData("({ toString() { return 'custom'; } }) + ''", "custom")]
     [InlineData("Object.prototype.toString.call([]) + Object.prototype.toString.call(null)", "[object Array][object Null]")]
     public void ObjectsBehaveAsInTheBrowsers(string source, string expected) => Assert.Equal(expected, Eval(source));
@@ -223,6 +226,24 @@ public class JsEngineTests
         Assert.Contains("TypeError", e.Message);
         Assert.Contains("line 2", e.Message);
     }
+
+    [Theory]
+    [InlineData("var o = { length: 0 }; [].push.call(o, 'a', 'b'); o.length + o[0] + o[1]", "2ab")]
+    [InlineData("var o = { 0: 'c', 1: 'a', 2: 'b', length: 3 }; var r = [].sort.call(o); (r === o) + ',' + o[0] + o[1] + o[2]", "true,abc")]
+    [InlineData("var o = { 0: 1, 1: 2, 2: 3, length: 3 }; var gone = [].splice.call(o, 1, 1); gone + '|' + o.length + '|' + o[0] + o[1] + '|' + (2 in o)", "2|2|13|false")]
+    [InlineData("var o = { 0: 1, 1: 2, length: 2 }; [].pop.call(o) + ',' + [].shift.call(o) + ',' + o.length", "2,1,0")]
+    [InlineData("var o = { 0: 'x', length: 1 }; [].unshift.call(o, 'w') + ',' + [].reverse.call(o)[0] + ',' + [].fill.call(o, 'z')[1]", "2,x,z")]
+    [InlineData("function f() { return Array.prototype.push.call(arguments, 9) + ':' + arguments[2]; } f(7, 8)", "3:9")]
+    public void TheArrayMutatorsWorkOnAnArrayLikeObject(string source, string expected) => Assert.Equal(expected, Eval(source));
+
+    [Theory]
+    [InlineData("var o = { a: 1, b: 2 }; var c = 10; with (o) { c = a + b; } c", "3")]
+    [InlineData("var o = { a: 1 }; with (o) { a = 5; b = 6; } o.a + ',' + o.b + ',' + typeof b", "5,undefined,number")]
+    [InlineData("var d = new Date(2024, 0, 4); with (d) { setDate(getDate() + 3); } d.getDate()", "7")]
+    [InlineData("function f() { with ({ x: 1 }) { var y = x + 1; } return y; } f()", "2")]
+    [InlineData("var o = { v: 4 }; with (o) { function g() { return v * 2; } } g()", "8")]
+    [InlineData("var x = 'outer'; with ({}) { x = 'set'; } x", "set")]
+    public void AWithStatementReadsItsObjectsPropertiesAsNames(string source, string expected) => Assert.Equal(expected, Eval(source));
 
     [Theory]
     [InlineData("var x = ;")]

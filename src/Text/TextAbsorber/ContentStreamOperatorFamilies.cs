@@ -106,18 +106,15 @@ public sealed partial class TextAbsorber
             case "BDC" when xs.operands.Count >= 2:
             {
                 // Check for ActualText in marked content properties
-                if (xs.operands[1] is PdfDictionary props)
+                var stated = xs.operands[1] is PdfName list ? NamedActualText(xs.pageDict, xs.reader, list.Value)
+                    : ActualTextOf(xs.operands[1] as PdfDictionary, xs.reader);
+                if (stated is { } atDecoded && !StatesNothing(atDecoded))
                 {
-                    var at = props.Get("ActualText");
-                    if (at is PdfString ats)
-                    {
-                        var atDecoded = DecodeTextString(ats.Value);
-                        xs.actualText = CollapseTwoCharLigature(atDecoded);
-                        xs.actualTextUsed = false;
-                        xs.actualTextSingleChar = atDecoded.Length == 1;
-                        xs.atSpan = atDecoded;
-                        xs.atOffset = 0;
-                    }
+                    xs.actualText = CollapseTwoCharLigature(atDecoded);
+                    xs.actualTextUsed = false;
+                    xs.actualTextSingleChar = atDecoded.Length == 1;
+                    xs.atSpan = atDecoded;
+                    xs.atOffset = 0;
                 }
                 break;
             }
@@ -154,13 +151,18 @@ public sealed partial class TextAbsorber
                 if (xobjs is not null)
                 {
                     var xstr = xs.reader.ResolveStream(xobjs.Get(doName.Value));
+                    // A form that draws itself, directly or through another, is read once, not inside itself.
                     if (xstr is not null && xs.reader.ResolveName(xstr.Dict, "Subtype") == "Form"
-                        && FormContentWithText(xstr, xs.reader) is { } xbytes)
+                        && FormContentWithText(xstr, xs.reader) is { } xbytes && _openForms.Add(xstr))
                     {
                         // A form XObject inherits the graphics state (incl. font) at the Do.
-                        ExtractTextFromContentStream(xbytes, xstr.Dict, xs.reader, xs.depth + 1,
-                            xs.pageBounds, xs.localCmTx, xs.localCmTy, xs.fontSet, xs.localCmD,
-                            xs.cmLa, xs.cmLb, xs.cmLc, xs.cmLd, xs.cmLe, xs.cmLf, xs.fonts);
+                        try
+                        {
+                            ExtractTextFromContentStream(xbytes, xstr.Dict, xs.reader, xs.depth + 1,
+                                xs.pageBounds, xs.localCmTx, xs.localCmTy, xs.fontSet, xs.localCmD,
+                                xs.cmLa, xs.cmLb, xs.cmLc, xs.cmLd, xs.cmLe, xs.cmLf, xs.fonts);
+                        }
+                        finally { _openForms.Remove(xstr); }
                     }
                 }
                 break;
@@ -173,6 +175,9 @@ public sealed partial class TextAbsorber
     // at every placement; the walk takes only text, state and matrix operators, so a form
     // whose bytes hold no text-showing operator and no Do or BI contributes nothing.
     private readonly Dictionary<PdfStream, (byte[] Raw, bool ShowsText)> _formShowsText = new(ReferenceEqualityComparer.Instance);
+
+    // The forms being read now, outermost first.
+    private readonly HashSet<PdfStream> _openForms = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The form's decoded content, or null when the form cannot show text.</summary>
     private byte[]? FormContentWithText(PdfStream form, PdfReader reader)

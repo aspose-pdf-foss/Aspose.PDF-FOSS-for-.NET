@@ -53,18 +53,22 @@ internal static partial class HtmlToPdfConverter
         // inside another keeps the outer one's table for when the outer one resumes.
         var outer = HoistedPayloads;
         var outerBase = DocumentBaseHref;
+        var outerColumns = columnBalance;
         HoistedPayloads = null;
         DocumentBaseHref = ReadBaseHref(html);
         var ownFaces = ReadDocumentFaces(html, options);
         using var entered = ownFaces?.Enter();
+        // (an image's alt is stated for its bytes where they load and written with the picture where it is drawn -
+        //  read anew for each pass over the markup, see ConvertPass)
+        var outerAlts = ImageAlts;
         try
         {
-            var document = WithFetchSession(options, () => PruneUnusedStandardFonts(ConvertMarkup(HoistBase64Payloads(html), options)));
+            var document = WithFetchSession(options, () => ConvertBalancingColumns(html, options));
             // (what the conversion leaves to the save - a grid's cells, a paragraph - lays out in the same faces)
             document.OwnFaces = ownFaces;
             return document;
         }
-        finally { HoistedPayloads = outer; DocumentBaseHref = outerBase; }
+        finally { HoistedPayloads = outer; DocumentBaseHref = outerBase; columnBalance = outerColumns; ImageAlts = outerAlts; }
     }
 
     private static Document ConvertMarkup(string html, HtmlLoadOptions? options)
@@ -94,6 +98,8 @@ internal static partial class HtmlToPdfConverter
         // A body that is one frame carrying its document converts as that document, and a head
         // a heading opens inside closes there (see FrameSrcdoc.cs) - before any scan of the markup.
         html = CloseHeadAtFlowContent(UnwrapSoleSrcdocFrame(html));
+        // (a bracket inside a quoted attribute value ends no tag - see QuotedAttributeBrackets.cs)
+        html = SpellBracketsInQuotedAttributes(html);
         if (TryConvertSpecialHtmlForm(html, options) is { } special) return special;
         // The archaic <image> tag parses as <img> (the HTML standard's alias) —
         // without it a legacy page's pictures never reach the image pipeline.
@@ -148,7 +154,7 @@ internal static partial class HtmlToPdfConverter
         // A style attribute's var() reads the document's custom properties as a sheet rule's does: every
         // inline-style reader sees the resolved value (color:var(--solid) is red, not a colour keyword
         // read out of the variable's name).
-        cv.html = ResolveInlineStyleVars(cv.html);
+        cv.html = EscapedQuoteAttributesAsParsed(ResolveInlineStyleVars(cv.html));
         cv.linkBase = LinkBase(cv.html, options?.BasePath);
         cv.wikiExportDoc =cv.html.Contains("mw-parser-output", StringComparison.Ordinal) && cv.html.Contains("mw-list-item", StringComparison.Ordinal) && cv.html.Contains("load.php", StringComparison.Ordinal);
         if (cv.wikiExportDoc)

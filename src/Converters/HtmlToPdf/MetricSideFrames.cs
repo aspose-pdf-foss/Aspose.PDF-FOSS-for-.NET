@@ -81,7 +81,8 @@ internal static partial class HtmlToPdfConverter
     /// <summary>A 1-4 value side list expanded to (top, right, bottom, left); null when the value is empty.</summary>
     private static string[]? CssSideValues(string val)
     {
-        var t = val.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // (a colour function is one value whatever spaces it holds: `rgb(1, 63, 120)`)
+        var t = SafeRegex.Matches(val, @"[^\s(]+(?:\([^)]*\))?").Select(m => m.Value).ToArray();
         return t.Length switch
         {
             0 => null,

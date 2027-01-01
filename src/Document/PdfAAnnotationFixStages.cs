@@ -45,12 +45,18 @@ public sealed partial class Document
             && fa.annotDict.Get("FS") is { } attachedFile)
             (_attachmentFileSpecs ??= new List<PdfObject>()).Add(attachedFile);
 
+        // Part 2 admits a PDF/A document as an embedded file (ISO 19005-2 6.8): an attachment of a PDF
+        // stays on its page and its file is converted where it is; a file of another kind cannot conform.
+        if (fa.subtype == "FileAttachment" && fa.options.Format is PdfFormat.PDF_A_2A or PdfFormat.PDF_A_2B
+            or PdfFormat.PDF_A_2U && KeepsAttachedPdf(fa.annotDict, fa.fix))
+            fa.allowedByPart = true;
+
         // Check prohibited subtypes
         if (fa.subtype is not null && !fa.allowedByPart &&
             (ConvertProhibitedAnnotationSubtypes.Contains(fa.subtype) ||
              (fa.isPdfA1 && PdfA1ProhibitedAnnotationSubtypes.Contains(fa.subtype))))
         {
-            // ISO 19005-2 §6.8: for part 2 a file attachment is an EMBEDDED-FILES
+            // ISO 19005-2 §6.8: for part 2 an attachment of a file that is no PDF is an EMBEDDED-FILES
             // violation (the log clause the corpus reads back is "6.8"), and one
             // the conversion can only repair by stripping — under
             // ConvertErrorAction.None the file stays and the conversion fails.
@@ -70,10 +76,7 @@ public sealed partial class Document
                 // document embedded file (the conversion migrates the attachments
                 // there). Plain part 4 restricts attachments to PDF documents, so
                 // non-PDF payloads drop with the annotation; 4e takes any file type.
-                // Part 2 embeds PDF/A files only, so it keeps the PDF payloads the same way;
-                // the embedded-file pass that follows converts them with the others.
-                if (fa.subtype == "FileAttachment"
-                    && (isA2FileAttachment || fa.options.Format is PdfFormat.PDF_A_4 or PdfFormat.PDF_A_4E))
+                if (fa.subtype == "FileAttachment" && fa.options.Format is PdfFormat.PDF_A_4 or PdfFormat.PDF_A_4E)
                     MigrateFileAttachmentToEmbeddedFiles(fa.annotDict,
                         pdfOnly: fa.options.Format is not PdfFormat.PDF_A_4E);
                 fa.indicesToRemove.Add(i);

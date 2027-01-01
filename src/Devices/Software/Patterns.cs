@@ -35,7 +35,10 @@ public sealed partial class SoftwarePageRenderer
         if (pf.ctx.AllXObjects is not null)
             foreach (var kv in pf.ctx.AllXObjects) pf.patXObj.TryAdd(kv.Key, kv.Value);
 
-        if (!PaintPatternTiles(pf)) return;
+        // A cell that paints with its own pattern is painted once, not inside itself.
+        if (pf.patternStream is { } cell && !OpenStream(cell)) return;
+        try { PaintPatternTiles(pf); }
+        finally { if (pf.patternStream is { } painted) CloseStream(painted); }
     }
 
     /// <summary>
@@ -78,6 +81,7 @@ public sealed partial class SoftwarePageRenderer
         ctx.ClipMask = mask;
         try
         {
+            PaintPatternBackground(ctx, shading, state);
             switch (shading)
             {
                 case FunctionBasedShading fn: DrawFunctionShading(ctx, fn, state); break;
@@ -93,6 +97,23 @@ public sealed partial class SoftwarePageRenderer
         {
             ctx.ClipMask = savedClip;
             state.Ctm = savedCtm;
+        }
+    }
+
+    /// <summary>A shading pattern's /Background: the colour its fill takes wherever the shading
+    /// itself paints nothing (PDF 32000 8.7.4.3), laid over the fill's mask before the shading.
+    /// It was not painted, and what the shading left open showed the page.</summary>
+    private static void PaintPatternBackground(RenderContext ctx, ShadingBase shading, GraphicsState state)
+    {
+        if (shading.Background is not { Length: > 0 } background || ctx.ClipMask is not { } mask) return;
+        var (r, g, b) = ComponentsToRgb(background, shading.ColorSpaceName, shading.TintTransform, shading.AltSpaceName);
+        var alpha = ColorByte.Of(state.FillAlpha);
+        var (xStart, xEnd, yStart, yEnd) = ComputeShadingPixelBounds(ctx);
+        for (var py = yStart; py < yEnd; py++)
+        {
+            var rowBase = py * ctx.PixelW;
+            for (var px = xStart; px < xEnd; px++)
+                if (mask[rowBase + px] != 0) SetPixel(ctx, px, py, r, g, b, alpha);
         }
     }
 

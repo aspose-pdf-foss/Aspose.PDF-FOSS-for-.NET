@@ -104,19 +104,19 @@ public sealed partial class GraphicsAbsorber
             case ConcatenateMatrix cm: gw.gs.Ctm = cm.Matrix.Multiply(gw.gs.Ctm); break;
 
             case SetRGBColor rgb:
-                gw.gs.Fill = (rgb.R, rgb.G, rgb.B);
+                (gw.gs.Fill, gw.gs.FillSpace) = ((rgb.R, rgb.G, rgb.B), null);
                 break;
             case SetColorOperator fill when fill is SetGray or SetCMYKColor or SetColor or SetAdvancedColor:
             {
                 var c = fill.getColor();
-                gw.gs.Fill = (c.R / 255.0, c.G / 255.0, c.B / 255.0);
+                (gw.gs.Fill, gw.gs.FillSpace) = ((c.R / 255.0, c.G / 255.0, c.B / 255.0), null);
                 break;
             }
             case SetColorOperator stroke when stroke is SetRGBColorStroke or SetGrayStroke or SetCMYKColorStroke
                 or SetColorStroke or SetAdvancedColorStroke:
             {
                 var c = stroke.getColor();
-                gw.gs.Stroke = (c.R / 255.0, c.G / 255.0, c.B / 255.0);
+                (gw.gs.Stroke, gw.gs.StrokeSpace) = ((c.R / 255.0, c.G / 255.0, c.B / 255.0), null);
                 break;
             }
             case SetLineWidth lw: gw.gs.LineWidth = lw.Width; break;
@@ -168,8 +168,48 @@ public sealed partial class GraphicsAbsorber
                 VisitForm(d, i, gw.resources, gw.reader, gw.gs, gw.elements, gw.depth);
                 break;
 
+            case RawOperator raw: SetSpaceColor(gw, raw); break;
             default: break;                    // colour/clip/text/etc. don't affect path geometry
         }
         return true;
+    }
+
+    /// <summary>The colour spaces' operators the content keeps as they are written (cs/CS name a space, sc/scn and SC/SCN
+    /// set a colour in it): a colour set in a named space - an ICC profile, a separation, Lab, an indexed palette - is the
+    /// one the renderers paint, where the walk kept the colour before it, black for a path filled in such a space alone; a
+    /// colour set in no named space is read by its count of components (grey, RGB, CMYK). A pattern's name, and a name the
+    /// resources do not hold, leave the colour as it was.</summary>
+    private static void SetSpaceColor(GraphicsWalkState gw, RawOperator raw)
+    {
+        var tokens = raw.ToString().Split((char[]?)null, System.StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length < 2) return;
+        var command = tokens[^1];
+        if (command is "cs" or "CS")
+        {
+            var map = SpaceColors(gw, tokens[0].TrimStart('/'));
+            if (command == "cs") gw.gs.FillSpace = map; else gw.gs.StrokeSpace = map;
+            return;
+        }
+        if (command is not ("sc" or "scn" or "SC" or "SCN")) return;
+        var components = new double[tokens.Length - 1];
+        for (var k = 0; k < components.Length; k++)
+            if (!double.TryParse(tokens[k], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out components[k])) return;
+        var fill = command is "sc" or "scn";
+        var colour = (fill ? gw.gs.FillSpace : gw.gs.StrokeSpace) is { } colorIn ? colorIn(components)
+            : SetColorOperator.ToSystemColor(components) is var c ? (c.R / 255.0, c.G / 255.0, c.B / 255.0) : default;
+        if (fill) gw.gs.Fill = colour; else gw.gs.Stroke = colour;
+    }
+
+    /// <summary>The colours of a space a cs/CS names, as the renderers paint them; null for a pattern space and a name the
+    /// page's resources do not hold.</summary>
+    private static System.Func<double[], (double R, double G, double B)>? SpaceColors(GraphicsWalkState gw, string name)
+    {
+        var spaces = gw.reader.ResolveDict(gw.resources?.Get("ColorSpace"));
+        if (name is not ("DeviceGray" or "DeviceRGB" or "DeviceCMYK")
+            && (spaces is null || gw.reader.Resolve(spaces.Get(name)) is not Core.PdfArray { Count: > 0 } entry
+                || (gw.reader.Resolve(entry[0]) as Core.PdfName)?.Value == "Pattern"))
+            return null;
+        var resolver = new Content.ContentStreamParser(gw.reader);
+        return components => resolver.ColorIn(spaces, name, components);
     }
 }

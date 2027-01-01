@@ -318,8 +318,12 @@ public partial class Table
                 // bottom content margin (an 800×600 jpg in a 100 pt
                 // column draws 100 × 451 — the whole height a landscape page
                 // has left — rather than paginating at its natural 600).
-                if (GeneratorDialect && !XmlGeneratorModel && svgFillHeight > 0 && ri.dispH > svgFillHeight)
-                    ri.dispH = svgFillHeight;
+                // The band holds the cell's rules and padding too: a picture capped to the whole band
+                // made a ruled row taller than any page, and the row - its picture with it - was never
+                // placed.
+                var pictureRoom = svgFillHeight - pc.borderV - pc.padV;
+                if (GeneratorDialect && !XmlGeneratorModel && svgFillHeight > 0 && pictureRoom > 0 && ri.dispH > pictureRoom)
+                    ri.dispH = pictureRoom;
             }
         }
         else

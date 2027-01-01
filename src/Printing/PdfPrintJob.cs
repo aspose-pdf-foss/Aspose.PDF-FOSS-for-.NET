@@ -49,15 +49,17 @@ namespace Aspose.Pdf.Printing
         private const int FallbackDeviceDpi = 300;
 
         private readonly PdfPrintOptions _options;
-        private readonly List<PrintedPage> _pages;
+        private List<PrintedPage> _pages;
         private readonly PageSettings? _pageSettings;
         private readonly PrinterSettings? _printerSettings;
         private int _next;
 
-        /// <summary>One sheet of the job: which document page it draws, and where it falls in
-        /// the range and among the copies, both counted from 1.</summary>
-        private readonly record struct PrintedPage(
-            Document Document, int PageNumber, int CurrentPage, int TotalPages, int CurrentCopy, int TotalCopies);
+        /// <summary>One side of the job: which document page it draws, and where it falls in
+        /// the range and among the copies, both counted from 1 - or, <paramref name="Blank"/>, the empty back
+        /// that closes a copy on a printer printing both sides.</summary>
+        internal readonly record struct PrintedPage(
+            Document Document, int PageNumber, int CurrentPage, int TotalPages, int CurrentCopy, int TotalCopies,
+            bool Blank = false);
 
         internal PdfPrintJob(
             PdfPrintOptions options,
@@ -91,6 +93,7 @@ namespace Aspose.Pdf.Printing
             }
             print.PrinterSettings.Copies = DriverCopies;
             if (_pageSettings is not null) print.DefaultPageSettings.Assign(_pageSettings);
+            if (PrintsBothSides(print.PrinterSettings)) _pages = ClosingOddCopies(_pages);
 
             print.QueryPageSettings += OnQueryPageSettings;
             print.PrintPage += OnPrintPage;
@@ -123,6 +126,31 @@ namespace Aspose.Pdf.Printing
             return sheets;
         }
 
+        /// <summary>Whether the printer the job goes to will print it on both sides of the sheet: it can, and
+        /// the job - or, the job saying nothing, the driver - asks for it.</summary>
+        private static bool PrintsBothSides(System.Drawing.Printing.PrinterSettings settings) =>
+            settings.CanDuplex
+            && settings.Duplex is System.Drawing.Printing.Duplex.Vertical or System.Drawing.Printing.Duplex.Horizontal;
+
+        /// <summary>
+        /// The sides of a job for a printer that prints both sides of the sheet: a copy of an odd number of pages
+        /// ends on a front, and the next copy would begin on its back - three copies of a one-page letter came out
+        /// as one sheet printed on both sides and a second sheet. The job prints its copies itself, so it is the
+        /// job that turns the sheet: an empty back closes every such copy but the last.
+        /// </summary>
+        internal static List<PrintedPage> ClosingOddCopies(List<PrintedPage> sides)
+        {
+            var closed = new List<PrintedPage>(sides.Count + sides.Count / 2);
+            foreach (var side in sides)
+            {
+                closed.Add(side);
+                var endsItsCopy = side.CurrentPage == side.TotalPages;
+                if (endsItsCopy && side.TotalPages % 2 == 1 && side.CurrentCopy < side.TotalCopies)
+                    closed.Add(side with { Blank = true });
+            }
+            return closed;
+        }
+
         /// <summary>The first and last page a document contributes, clamped to what it has.</summary>
         private static (int From, int To) ResolveRange(PrinterSettings? settings, int pageCount)
         {
@@ -138,7 +166,7 @@ namespace Aspose.Pdf.Printing
 
         private void OnQueryPageSettings(object? sender, NativeQueryPageSettingsEventArgs e)
         {
-            if (_options.OnQueryPageSettings is null || _next >= _pages.Count) return;
+            if (_options.OnQueryPageSettings is null || _next >= _pages.Count || _pages[_next].Blank) return;
             var args = new PdfQueryPageSettingsEventArgs(e.PageSettings.ToAsposePageSettings());
             _options.OnQueryPageSettings(args, _pages[_next].PageNumber);
             if (args.PageSettings is not null) e.PageSettings.Assign(args.PageSettings);
@@ -147,6 +175,14 @@ namespace Aspose.Pdf.Printing
         private void OnPrintPage(object? sender, NativePrintPageEventArgs e)
         {
             var sheet = _pages[_next];
+            if (sheet.Blank)
+            {
+                // An empty back: nothing is drawn and no page event is raised, it is no page of the document.
+                _next++;
+                e.HasMorePages = _next < _pages.Count;
+                return;
+            }
+
             var start = PageEventArgs(sheet);
             _options.OnStartPage?.Invoke(start);
             if (start.Cancel)
@@ -193,6 +229,11 @@ namespace Aspose.Pdf.Printing
             var state = graphics.Save();
             try
             {
+                // Margins the caller set are kept clear on all four sides: a page drawn at its own size
+                // that runs past the right or the bottom one ends there, as it starts at the left and the
+                // top one - those two margins changed nothing in the print, whatever they were set to.
+                if (MarginsGiven && placement.SpillsOver(sheet.Width, sheet.Height))
+                    graphics.SetClip(new NativeRectangleF(sheet.Left, sheet.Top, sheet.Width, sheet.Height));
                 graphics.TranslateTransform(sheet.Left + placement.X, sheet.Top + placement.Y);
                 if (placement.Rotated && _options.RotateClockwise)
                 {
@@ -275,8 +316,13 @@ namespace Aspose.Pdf.Printing
         /// </summary>
         private bool PrintsWholeSheet
             => (_options.PrintAsGrayscale || (_options.UseIntermediateImage && _options.AutoResize))
-               && !(_pageSettings?.MarginsGiven ?? false)
-               && !(_printerSettings?.DefaultPageSettings.MarginsGiven ?? false);
+               && !MarginsGiven;
+
+        /// <summary>Whether the caller set the job's margins - in its page settings or in the printer's
+        /// default ones - rather than left them as a new settings object holds them.</summary>
+        private bool MarginsGiven
+            => (_pageSettings?.MarginsGiven ?? false)
+               || (_printerSettings?.DefaultPageSettings.MarginsGiven ?? false);
 
         /// <summary>Renders the page to a bitmap and prints that as a PNG: fitted to the sheet, into the
         /// page's seated size (see <see cref="PdfPrintPlacement.SeatedWidth"/>); otherwise at the

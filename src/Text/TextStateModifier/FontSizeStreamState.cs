@@ -46,6 +46,8 @@ private sealed class FontSizeStreamState
     public Stack<double> ctmStack = new();
     public string? currentFontName;
     public Dictionary<int, string>? currentToUnicode;
+    /// <summary>How the current font's show strings are cut into codes; null when the font is not resolved.</summary>
+    public ShowCodespace? currentCodes;
     // Every text show with the Tf that governs it. A fragment's phrase is
     // often split over several consecutive shows, each re-issuing its own
     // Tf (accented glyphs, kerned words), so the match must run over the

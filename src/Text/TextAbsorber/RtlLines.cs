@@ -15,12 +15,12 @@ public sealed partial class TextAbsorber
     /// <summary>True when some line of the page holds two or more tracked show
     /// runs and its letters are RTL-dominant — the case the geometric RTL row
     /// rebuild exists for, whether or not the page otherwise needs sorting.</summary>
-    private bool HasRtlMultiSpanLine(string[] lines, List<RunSpan>[] lineSpans)
+    private bool HasRtlMultiSpanLine(string[] lines, List<RunSpan>[] lineSpans, List<RunSpan>[] statedSpans)
     {
         if (_pageRunSpans.Count < 2) return false;
         for (var i = 0; i < lines.Length; i++)
         {
-            if (lineSpans[i].Count < 2) continue;
+            if (lineSpans[i].Count + statedSpans[i].Count < 2) continue;
             int rtl = 0, ltr = 0;
             foreach (var ch in lines[i])
             {
@@ -40,18 +40,9 @@ public sealed partial class TextAbsorber
         return !s.Any(c => c != ' ' && c != EolShowSpaceSentinel && c != '\r');
     }
 
-    /// <summary>
-    /// Apply RTL reversal to a decoded string from a single Tj/TJ operator.
-    /// If the string consists entirely of RTL characters and neutral punctuation/whitespace,
-    /// returns the string reversed so that visual-order Hebrew/Arabic becomes logical order.
-    /// Otherwise returns the string unchanged.
-    /// </summary>
-    private static string ApplyRtlIfPureRtl(string text) =>
-        IsPureRtlRun(text) ? new string(text.ToCharArray().Reverse().ToArray()) : text;
-
     /// <summary>True when the run consists of RTL characters plus neutral punctuation and
     /// whitespace only (with at least one RTL char) — the condition under which
-    /// <see cref="ApplyRtlIfPureRtl"/> reverses it. The test is char-class based, so it is
+    /// <see cref="ReadRun"/> reverses it. The test is char-class based, so it is
     /// invariant under reversal: applied to an already-reversed run it still answers
     /// "was this run reversed at decode time".</summary>
     private static bool IsPureRtlRun(string text)

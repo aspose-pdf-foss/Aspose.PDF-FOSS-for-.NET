@@ -44,6 +44,13 @@ public sealed partial class XmpMetadata
         _dirty = true;
     }
 
+    /// <summary>A packet the caller handed over whole: the file does not hold it yet, so the save writes it.</summary>
+    internal XmpMetadata(byte[] packet)
+    {
+        ParseXmp(Encoding.UTF8.GetString(packet));
+        _dirty = true;
+    }
+
     /// <summary>Bind this metadata to its source /Metadata stream so that
     /// subsequent edits are re-serialised back into that stream and persist on the
     /// next document save. Call once, right after constructing from a stream.</summary>

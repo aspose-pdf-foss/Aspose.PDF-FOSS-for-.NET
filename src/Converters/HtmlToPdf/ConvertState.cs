@@ -144,7 +144,6 @@ private sealed class ConvertState
     // (Computed before the shorthand expansion: the dialect also opts in to the
     // familyless-`font:`-shorthand reset semantics.)
     public HtmlDocProfile profile = null!;
-    public double quirksWrapW;
     // Radio inputs collected during layout, grouped (after the loop) into one
     // RadioButtonField per HTML `name` so each option surfaces as a
     // RadioButtonOptionField on Form.Fields.
@@ -191,6 +190,9 @@ private sealed class ConvertState
     // difference between the first sheet and the rest.
     public double cssPageFirstTopLift;
     public CssPageRule? cssPageRule;
+    /// <summary>The page's own `@page` rule states its margins (under IsPriorityCssPageRule): the margins are the sheet's,
+    /// not the caller's, so the page keeps the flow its sheet asks for and its body's box stands inside them.</summary>
+    public bool marginsFromSheet;
     // IsRenderToSinglePage: the whole flow is laid out CONTINUOUSLY
     // (no page breaks, uninterrupted paragraph rhythm) and sizes the one sheet
     // to whole CONTENT BANDS of the authored page: height = N × (authored
@@ -236,8 +238,8 @@ private sealed class ConvertState
     // Title-column stylesheets (the Outlook/Teams export shape): a class rule
     // declaring display:inline-block WITH a width marks label columns — the
     // label text is its own run and the value seats at the column's right
-    // edge. Such documents also wrap their plain-text sections on the
-    // dash-overflow model (see quirksWrapW below).
+    // edge. Such documents also measure their plain-text sections in the
+    // page's own face (see WrapsOnThePageFace).
     public bool inlineBlockColRules;
     public double bodyMarT;
     // UA-default metric flow (gated): a STYLESHEET-LESS MSHTML export is laid out
@@ -398,6 +400,9 @@ private sealed class ConvertState
     public double widestTableColGapPt;
     public double widestTableTrailPt;
     public double widestTableTrailingPt;
+    // The widest min-content INK of the grids the metric flow draws wider than the content box: their
+    // columns' unbreakable content, paddings and rules, the border spacing round them and their frame.
+    public double widestGridMinInkPt;
     // …or a <pre>-grown grid (the phantom surplus column): its sheet grows to
     // the longest pre line and the content seats at the UA top margin.
     public bool preGrownGridDoc;

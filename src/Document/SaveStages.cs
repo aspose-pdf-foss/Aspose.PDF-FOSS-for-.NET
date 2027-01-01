@@ -36,7 +36,10 @@ public sealed partial class Document
             var encryptObjNum = sv.writer.AllocateObjectNumber();
             sv.writer.ExcludeFromEncryption(encryptObjNum);
             sv.writer.WriteIndirectObject(encryptObjNum, sv.encryptor.BuildEncryptDict());
-            sv.newTrailer.Set("Encrypt", new PdfIndirectRef(encryptObjNum, 0));
+            // A linearized save hands the linearizer a plain body with the dictionary among its objects: the
+            // trailer of the file it writes names it, once the objects have their final numbers.
+            if (sv.doLinearize) sv.encryptObjNum = encryptObjNum;
+            else sv.newTrailer.Set("Encrypt", new PdfIndirectRef(encryptObjNum, 0));
 
             // Set file ID (required for encryption)
             var idArray = new PdfArray();
@@ -63,7 +66,10 @@ public sealed partial class Document
         if (sv.doLinearize)
         {
             var normal = ((MemoryStream)sv.writeTarget).ToArray();
-            var linearized = IO.PdfLinearizer.Linearize(normal, sv.linearizedObjectStreams);
+            var linearized = sv.encryptor is null
+                ? IO.PdfLinearizer.Linearize(normal, sv.linearizedObjectStreams)
+                : IO.PdfLinearizer.LinearizeEncrypted(normal, new IO.PdfLinearizer.Encryption(sv.encryptor, sv.encryptObjNum,
+                    sv.encryptor.EncryptMetadata || sv.metaObjNum < 0 ? [] : [sv.metaObjNum]));
             output.Write(linearized, 0, linearized.Length);
         }
     }
@@ -305,9 +311,11 @@ public sealed partial class Document
 
         // A linearized file read where it lies is written plain unless linearization was asked for:
         // the linearizer lays the whole output out in memory, which such a file is opened to avoid.
-        sv.doLinearize = (_linearize || (IsLinearized && !ReadsFileInPlace)) && !OptimizeSize && sv.encryptor is null;
+        sv.doLinearize = (_linearize || (IsLinearized && !ReadsFileInPlace)) && !OptimizeSize;
         sv.writeTarget = sv.doLinearize ? new MemoryStream() : output;
-        sv.writer = new PdfWriter(sv.writeTarget, sv.encryptor);
+        // The linearizer renumbers the objects it is given, and an object's key follows its number: a linearized
+        // save writes its body plain, into memory, and the linearizer encrypts it under the final numbers.
+        sv.writer = new PdfWriter(sv.writeTarget, sv.doLinearize ? null : sv.encryptor);
 
         sv.xref = _reader.XRefTable;
         sv.trailer = _reader.Trailer;
@@ -577,7 +585,10 @@ public sealed partial class Document
     }
 
     /// <summary>Whether this save writes a PDF 2.0 file: the version a conversion set, else the loaded header.</summary>
-    private bool SavesAsPdf20 => (_versionOverride ?? PdfVersion) == "2.0";
+    private bool SavesAsPdf20 => SavedVersion == "2.0";
+
+    /// <summary>The version the next save states.</summary>
+    internal string? SavedVersion => _versionOverride ?? PdfVersion;
 
     /// <summary>The 2.0 transfer: each /Info entry becomes <c>xmp:&lt;key&gt;</c>, and leaves /Info unless it is a date.</summary>
     private void MoveInfoIntoXmp()

@@ -187,11 +187,11 @@ public class AutoTagInterleavedTests
     {
         // A row's label with its notes' numbers set small after it, the first number's blank reaching over the comma.
         using var doc = Tag(Build(Show("F1", 12, 72, 400, "The rows of the table follow, each with its label and its figures in turn.")
-                                  + Show("F1", 8, 96.8, 211, "All other consumer loans") + Show("F1", 5, 184.5, 214.3, "15 ")
+                                  + Show("F1", 8, 96.8, 211, "All other garden tools") + Show("F1", 5, 184.5, 214.3, "15 ")
                                   + Show("F1", 5, 189.5, 214.3, ", ") + Show("F1", 5, 193.1, 214.3, "16")
                                   + Show("F1", 12, 72, 150, "The figures are in billions, and the notes follow the table in their order.")));
-        Assert.Contains(Texts(doc), i => i.Text.Trim() == "All other consumer loans");
+        Assert.Contains(Texts(doc), i => i.Text.Trim() == "All other garden tools");
         // Its shows stay as they are written: the line's pieces reach into none of the others.
-        Assert.Contains("(All other consumer loans) Tj", Compat.Latin1.GetString(doc.Pages[1].GetContentStreamBytes() ?? []));
+        Assert.Contains("(All other garden tools) Tj", Compat.Latin1.GetString(doc.Pages[1].GetContentStreamBytes() ?? []));
     }
 }

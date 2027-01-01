@@ -128,7 +128,7 @@ internal static partial class SvgToPdfConverter
             {
                 var comma = url.IndexOf(',');
                 if (comma > 0 && url.IndexOf("base64", 0, comma, StringComparison.OrdinalIgnoreCase) >= 0)
-                    bytes = System.Convert.FromBase64String(url[(comma + 1)..]);
+                    bytes = HtmlToPdfConverter.Base64Payload(url[(comma + 1)..]);
             }
             else if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                      || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -175,16 +175,46 @@ internal static partial class SvgToPdfConverter
             {
                 var s = sel.Trim();
                 if (s.Length == 0) continue;
-                int spec = 1;
-                if (s.StartsWith('#')) spec = 100;
-                else if (s.Contains('.')) spec = 10;
+                // (a selector of several compounds weighs what its compounds weigh together)
+                var spec = s.Replace(">", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries).Sum(CompoundSpecificity);
                 ctx.Css.Add((s, spec, order++, props));
             }
         }
     }
 
-    /// <summary>Match simple selectors: <c>tag</c>, <c>.class</c>, <c>tag.class</c>, <c>#id</c>, <c>*</c>.</summary>
+    private const int IdSpecificity = 100;
+    private const int ClassSpecificity = 10;
+    private static readonly char[] SelectorCombinators = { ' ', '>' };
+
+    private static int CompoundSpecificity(string compound)
+    {
+        if (compound.StartsWith('#')) return IdSpecificity;
+        return compound.Contains('.') ? ClassSpecificity : 1;
+    }
+
+    /// <summary>Match a selector: one compound, or compounds joined by the descendant combinator (a space) and the
+    /// child one (<c>&gt;</c>) - <c>.link .connection</c>, <c>g.tools &gt; circle</c>. An ancestor is looked for no
+    /// further up than the document's root.</summary>
     private static bool SelectorMatches(string selector, XmlElement el)
+    {
+        if (selector.IndexOfAny(SelectorCombinators) < 0) return CompoundMatches(selector, el);
+        var parts = selector.Replace(">", " > ").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || parts[^1] == ">" || !CompoundMatches(parts[^1], el)) return false;
+        var above = el.ParentNode;
+        for (var i = parts.Length - 2; i >= 0; i--)
+        {
+            var parentOnly = parts[i] == ">";
+            if (parentOnly && --i < 0) return false;
+            // (a child combinator asks the parent itself; a descendant one the nearest ancestor that matches)
+            while (!parentOnly && above is XmlElement skipped && !CompoundMatches(parts[i], skipped)) above = skipped.ParentNode;
+            if (above is not XmlElement found || !CompoundMatches(parts[i], found)) return false;
+            above = found.ParentNode;
+        }
+        return true;
+    }
+
+    /// <summary>Match one compound: <c>tag</c>, <c>.class</c>, <c>tag.class</c>, <c>#id</c>, <c>*</c>.</summary>
+    private static bool CompoundMatches(string selector, XmlElement el)
     {
         if (selector == "*") return true;
         if (selector.StartsWith('#'))

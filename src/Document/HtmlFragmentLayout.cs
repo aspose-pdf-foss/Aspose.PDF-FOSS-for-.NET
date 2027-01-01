@@ -44,6 +44,7 @@ public sealed partial class Document
         hl.marginBottom = marginBottom;
         (hl.htmlContent, var inlineSvgs) = Converters.HtmlToPdfConverter.ExtractInlineSvgs(Converters.HtmlToPdfConverter.InlineFragmentSheet(Converters.HtmlToPdfConverter.ApplyKnockoutTextBindings(hl.html.HtmlContent ?? ""),
             hl.html.HtmlLoadOptions is { BasePathAutoDerived: false } options ? options.BasePath : null));
+        hl.inlineSvgs = inlineSvgs;
         hl.htmlColor = hl.html.TextState?.ForegroundColor;
         hl.htmlFragmentLinkEmitted = false;
 

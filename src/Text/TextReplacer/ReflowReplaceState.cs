@@ -15,6 +15,14 @@ private sealed class ReflowReplaceState
     /// <summary>Whether the walk met an operator the replacer can act on - a text-showing
     /// operator, or a Do into a form that may hold one.</summary>
     public bool sawText;
+    /// <summary>A show operator has drawn since the text position was last set: the pen stands past the
+    /// text matrix's origin by advances this state does not measure.</summary>
+    public bool penMoved;
+    /// <summary>How far the show operators have moved the pen along the line since the text position was last set, in
+    /// text space; measured only for an edit scoped to a place (see TextReplacer.AdvancePen).</summary>
+    public double pen;
+    /// <summary>What was shown since then and is not yet measured into <see cref="pen"/>.</summary>
+    public readonly List<ShownText> shownBefore = new();
     public Dictionary<string, Aspose.Pdf.Core.PdfDictionary> fonts = null!;
     public string normalizedSearch = null!;
     public IO.PdfLexer lexer = null!;
@@ -57,7 +65,12 @@ private sealed class ReflowReplaceState
     // Text-state parameters, so they save/restore with q/Q.
     public double tcSpacing;
     public double twSpacing;
-    public Stack<(double tc, double tw)> spacingStack = null!;
+    public double horizontalScale = 1;
+    public Stack<(double tc, double tw, double scale)> spacingStack = null!;
+    /// <summary>The font and the leading q saves with the rest of the graphics state.</summary>
+    public readonly Stack<(string? name, PdfDictionary? dict, Dictionary<int, string>? toUnicode, double size, double leading)> fontStack = new();
+    /// <summary>What a next-line show operator does before it shows, written out ahead of its rewritten string.</summary>
+    public string? lineMove;
     public byte[] output = null!;
     /// <summary>Follower shifts the rewrites owe the line, applied after the walk.</summary>
     public List<PendingShift> pendingShifts = new();

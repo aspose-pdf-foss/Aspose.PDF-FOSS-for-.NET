@@ -64,7 +64,36 @@ internal static partial class FontSubsetter
         stream.Dict.Set("Length1", new PdfInteger(subsetData.Length));
         foreach (var (type0, descriptor) in entry.fonts)
             TagCompositeSubset(sc.reader, type0, descriptor);
+        sc.cutPrograms.Add(stream);
         return true;
+    }
+
+    /// <summary>PDF/A-1 6.3.5, PDF/UA-1 7.21.4.2: a font's /CIDSet names the CIDs its program holds.
+    /// The set a font states for the whole face is restated for the program just cut to the glyphs
+    /// in use - the CIDs that reach one of its glyphs through the font's map, as a conversion
+    /// writes it - where it kept naming the whole face's. A font that states no set gets none.</summary>
+    private static void RestateCidSets(PdfReader reader, PdfStream program,
+        List<(PdfDictionary type0, PdfDictionary descriptor)> fonts)
+    {
+        int glyphs;
+        try { glyphs = PdfAValidator.EmbeddedGlyphCount(reader.DecodeStream(program)); } catch { return; }
+        if (glyphs <= 0) return;
+        foreach (var (type0, descriptor) in fonts)
+        {
+            if (reader.ResolveStream(descriptor.Get("CIDSet")) is not { } cidSet) continue;
+            var cidFont = reader.Resolve(type0.Get("DescendantFonts")) is PdfArray { Count: > 0 } descendants
+                ? reader.ResolveDict(descendants[0]) : null;
+            var stated = reader.Resolve(cidFont?.Get("CIDToGIDMap"));
+            if (stated is not (null or PdfStream or PdfName { Value: "Identity" })) continue;
+            byte[]? map;
+            try { map = stated is PdfStream mapStream ? reader.DecodeStream(mapStream) : null; }
+            catch { continue; }
+            var bits = Document.MappedCidSet(map, glyphs);
+            cidSet.ReplaceData(bits);
+            cidSet.Dict.Remove("Filter");
+            cidSet.Dict.Remove("DecodeParms");
+            cidSet.Dict.Set("Length", new PdfInteger(bits.Length));
+        }
     }
 
     /// <summary>A composite font whose program was just cut is named as a subset (ISO 32000-1 9.6.4), as a

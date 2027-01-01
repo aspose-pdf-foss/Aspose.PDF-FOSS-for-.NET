@@ -101,6 +101,19 @@ internal static partial class XfaRenderer
         public string? ValueOn(XmlElement field, int pageNum) =>
             _nodes.TryGetValue(field, out var node) ? _runner.PageValue(node, pageNum, PageCountSentinel) : null;
 
+        /// <summary>Takes the presence the boxes carry now - a saved state put back over the template's - as the one
+        /// the page's scripts start from.</summary>
+        public void AdoptPresence() => _runner.AdoptPresence();
+
+        /// <summary>Hands the script run what each counted page holds.</summary>
+        public void SetPageContent(IReadOnlyList<HashSet<XmlElement>> pages, IReadOnlyList<XmlElement> masters) => _runner.SetPageContent(pages, masters);
+
+        // The fields the last resolved page's scripts gave a value, with it.
+        private readonly Dictionary<XmlElement, string> _resolved = new();
+
+        /// <summary>The value the page being painted gave the field through its scripts, or null.</summary>
+        public string? ResolvedValue(XmlElement field) => _resolved.TryGetValue(field, out var value) ? value : null;
+
         /// <summary>Settles the form's presence for one page of a counted set: the fields whose layout-ready scripts
         /// ask for page numbers take that page's answers, the calculates that read them run again, and every box
         /// carries the presence that leaves it with (a block shown on the last page only is hidden on the others).</summary>
@@ -111,6 +124,10 @@ internal static partial class XfaRenderer
             // master page's field takes it over what a saved form state carried, which is one page's instance.
             foreach (var n in changed)
                 if (n.PageAreaAncestor is not null || !_hasData(n.Template)) SetValueText(n.Template, n.RawValue ?? string.Empty);
+            // (a master's field keeps what its scripts gave it on this page, changed from the page before or not)
+            _resolved.Clear();
+            foreach (var n in _nodes.Values)
+                if (n.PageAreaAncestor is not null && n.RawAssigned) _resolved[n.Template] = n.RawValue ?? string.Empty;
         }
     }
 

@@ -84,6 +84,13 @@ internal sealed partial class XfaScriptRunner
         return null;
     }
 
+    /// <summary>Every node takes the presence its element carries.</summary>
+    public void AdoptPresence()
+    {
+        foreach (var n in _model.All)
+            if (n.Template.GetAttribute("presence") is { Length: > 0 } presence) n.Presence = presence;
+    }
+
     /// <summary>Gives the page-dependent fields their values on one page of a counted set, for good, runs the
     /// calculates that read them again and writes every box's presence back onto its element: what the masters
     /// show on that page. The count is known here, so the page functions and the count functions both answer; a
@@ -149,13 +156,59 @@ internal sealed partial class XfaScriptRunner
     }
 
     /// <summary>What a layout function answers while a page is being resolved, or null when it has no answer.</summary>
-    private object? LayoutAnswer(string name) => name switch
+    private object? LayoutAnswer(string name, List<object?> args)
     {
-        "page" => (double)_pageNum,
-        "absPage" or "sheet" => (double)(_pageNum - 1),
-        "pageCount" or "absPageCount" or "sheetCount" or "pageSpan" => _pageCount ?? _countPlaceholder,
-        _ => null,
-    };
+        if (name == "pageContent") return PageContent(args);
+        // A box of the body is asked about by the pages it was laid out on; the asking field itself, and any box
+        // the page record does not hold, by the page being resolved.
+        var pages = args.Count > 0 && args[0] is XfaNode asked ? PagesOf(asked) : null;
+        return name switch
+        {
+            "page" => (double)(pages is { Count: > 0 } ? pages[0] + 1 : _pageNum),
+            "absPage" or "sheet" => (double)(pages is { Count: > 0 } ? pages[0] : _pageNum - 1),
+            "absPageSpan" or "pageSpan" or "sheetSpan" when pages is { Count: > 0 } => (double)pages.Count,
+            "pageCount" or "absPageCount" or "sheetCount" or "pageSpan" => _pageCount ?? _countPlaceholder,
+            _ => null,
+        };
+    }
+
+    /// <summary>The subforms laid out on each page, by their elements; null until the pages are counted.</summary>
+    private IReadOnlyList<HashSet<XmlElement>>? _pageContent;
+
+    /// <summary>Takes the record of what the counted pages hold: the layout's content questions are answered from it.</summary>
+    public void SetPageContent(IReadOnlyList<HashSet<XmlElement>> pages, IReadOnlyList<XmlElement> masters)
+        => (_pageContent, _pageMasters) = (pages, masters);
+
+    /// <summary>The page area each counted page was laid out on.</summary>
+    private IReadOnlyList<XmlElement>? _pageMasters;
+
+    /// <summary>A page area's instances once the pages are counted: one for each page it served; null for
+    /// any other box, or before the count.</summary>
+    private List<object?>? PageAreaInstances(XfaNode node)
+    {
+        if (_pageMasters is null || node.Template.LocalName != "pageArea") return null;
+        return _pageMasters.Where(m => ReferenceEquals(m, node.Template)).Select(_ => (object?)node).ToList();
+    }
+
+    /// <summary>The zero-based pages a box was laid out on, in order; null when no page record holds it.</summary>
+    private List<int>? PagesOf(XfaNode node)
+    {
+        if (_pageContent is null) return null;
+        var pages = new List<int>();
+        for (int i = 0; i < _pageContent.Count; i++)
+            if (_pageContent[i].Contains(node.Template)) pages.Add(i);
+        return pages;
+    }
+
+    /// <summary>pageContent(page, kind): the boxes of that kind laid out on the zero-based page, in document order;
+    /// null before the pages are counted or for a page there is none of.</summary>
+    private List<object?>? PageContent(List<object?> args)
+    {
+        if (_pageContent is null || args.Count == 0 || Num(args[0]) is var index && (index < 0 || index >= _pageContent.Count)) return null;
+        var kind = args.Count > 1 ? ToStr(args[1]) : string.Empty;
+        var onPage = _pageContent[(int)Num(args[0])];
+        return _model.All.Where(n => (kind.Length == 0 || n.Kind == kind) && onPage.Contains(n.Template)).Cast<object?>().ToList();
+    }
 
     /// <summary>Declares the functions a block declares before any of its statements run.</summary>
     private static void Hoist(List<IXStmt> body, Dictionary<string, object?> scope, ScriptObject? module)

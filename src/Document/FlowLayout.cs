@@ -164,7 +164,9 @@ public sealed partial class Document : IDisposable
         /// into: it draws on a detached page and renders nothing that outlives it.</summary>
         internal bool IsDryRun { get; init; }
 
-        // Sequential footnote number handed to notes without a custom Text label.
+        // The number of the last note marked without a custom Text label, where the flow
+        // counts by itself: a throwaway flow, which goes on from its parent's count and
+        // leaves the document's alone, and a page that belongs to no document.
         private int _footnoteAutoNumber;
 
         // Separator rules and other raw graphics queued per slot, appended to the
@@ -239,17 +241,7 @@ public sealed partial class Document : IDisposable
         {
             if (p is null) return;
             _paragraphPositions[p] = (_currentSlot, _curY);
-            _paraOrdinalBySlot.TryGetValue(_currentSlot, out var ordinal);
-            _currentParaOrdinal = ordinal + 1;
-            _paraOrdinalBySlot[_currentSlot] = _currentParaOrdinal;
         }
-
-        // A note's default reference mark is the ORDINAL of its paragraph on the
-        // page the paragraph starts on (1-based), not a running note counter:
-        // notes on the 4th and 6th paragraphs of page 1 read "4" and "6", the
-        // note on the 12th paragraph of page 2 reads "12".
-        private readonly Dictionary<int, int> _paraOrdinalBySlot = new();
-        private int _currentParaOrdinal;
 
         /// <summary>Queue a TextFragment.FootNote for page-bottom rendering on
         /// the current slot. Footnote content is laid out by FinaliseFootnotes
@@ -259,11 +251,42 @@ public sealed partial class Document : IDisposable
         {
             if (note is null) return;
             var (slot, top) = _noteMarkLine.TryGetValue(note, out var ml) ? ml : (_currentSlot, _curY);
-            _notes.Add(new NoteEntry
+            var entry = new NoteEntry
             {
                 Note = note, Marker = marker ?? NextFootnoteMarker(note), ParentSize = parentSize,
                 Slot = slot, MarkerTop = top, MarkerPitch = _lastTextLinePitch,
-            });
+            };
+            _notes.Add(entry);
+            if (slot == _currentSlot) ReserveBandRoom(entry);
+        }
+
+        // The height of the notes that joined each page's band while the body was laid.
+        private readonly Dictionary<int, double> _bandRoom = new();
+
+        /// <summary>A note joins the band of the page its mark stands on, and the body ends above
+        /// that band: once the band has outgrown the bottom margin, each note lifts the floor of the
+        /// lines still to come, so the body breaks to the next page where it would run into the notes.
+        /// A note joins only while one more body line still fits above the band with it in; the note
+        /// that does not opens the band of the next page. (Pages with a footer or a planned band keep
+        /// their own geometry.)</summary>
+        private void ReserveBandRoom(NoteEntry entry)
+        {
+            if (IsDryRun || _bandPlan.Count > 0 || BandGeometryFor(0).HasFooter) return;
+            entry.Lines ??= LayoutNoteLines(entry, BandGeometryFor(0));
+            var slot = entry.Slot;
+            var height = (_bandRoom.TryGetValue(slot, out var had) ? had : 0) + BandHeight(entry.Lines);
+            var g = BandGeometryFor(height);
+            var floor = g.AnchorBottom + height + g.MarginTop + 1;
+            if (floor > _marginBottom + 1 && floor + _lastTextLinePitch > _curY - _boxFloor)
+            {
+                slot = ++entry.Slot;
+                height = (_bandRoom.TryGetValue(slot, out had) ? had : 0) + BandHeight(entry.Lines);
+                g = BandGeometryFor(height);
+                floor = g.AnchorBottom + height + g.MarginTop + 1;
+            }
+            _bandRoom[slot] = height;
+            if (floor > _marginBottom + 1)
+                _slotBottomLimit[slot] = Math.Max(_slotBottomLimit.TryGetValue(slot, out var prev) ? prev : double.MinValue, floor);
         }
 
         /// <summary>Queue a dissolved FloatingBox child's FootNote: the note bands on
@@ -298,10 +321,10 @@ public sealed partial class Document : IDisposable
         /// box (<paramref name="lineTop"/> down by the marker size, the marker's
         /// advance wide) on the current slot. Coordinates round to 1/100 pt so the
         /// saved /Rect reads back as the same values.</summary>
-        private void QueueNoteLink(Note note, double x, double lineTop, double markerWidth, double markerSize)
+        private void QueueNoteLink(Note note, double x, double lineTop, double markerWidth, double markerSize, int? onSlot = null)
         {
             static double R(double v) => Math.Round(v, 2);
-            _pendingNoteLinks.Add((_currentSlot,
+            _pendingNoteLinks.Add((onSlot ?? _currentSlot,
                 new Rectangle(R(x), R(lineTop - markerSize), R(x + markerWidth), R(lineTop)), note));
         }
 
@@ -411,13 +434,13 @@ public sealed partial class Document : IDisposable
                     var w = MeasureStyled(tok, r, size);
                     if (tok != " " && cells.Count > 0 && x + w > width - lineLeft + WrapEpsilon)
                     {
-                        if (r.InlineStart && firstWord)
+                        // An inline-joined fragment's first word that does not fit the
+                        // rest of the line it joins goes whole to the next line, as any
+                        // word does ("JOHN DOE" / "Manager", never "Manag" / "er"). Only
+                        // a word wider than a whole line of its own breaks by characters,
+                        // from where it joins.
+                        if (r.InlineStart && firstWord && w > width - r.OwnerLeft + WrapEpsilon)
                         {
-                            // An inline-joined fragment's first word cannot leave
-                            // the line it joins: the line's remainder is the
-                            // fragment's first-line width, and a word wider than
-                            // that breaks by characters, as any over-wide word
-                            // does at a line start ("See H" / "opkins v. Andaya").
                             var fit = 0;
                             while (fit < tok.Length
                                    && x + MeasureStyled(tok.Substring(0, fit + 1), r, size) <= width - lineLeft + WrapEpsilon)
@@ -547,8 +570,7 @@ public sealed partial class Document : IDisposable
         {
             var dry = new FlowLayout(dryPage, new List<(byte[] content, double width, double height)>(),
                 _marginLeft, _marginRight, _marginTop, _marginBottom, _curY) { IsDryRun = true };
-            dry._footnoteAutoNumber = _footnoteAutoNumber;
-            dry._currentParaOrdinal = _currentParaOrdinal;
+            dry._footnoteAutoNumber = IsDryRun || _startPage.OwnerDocument is not { } owner ? _footnoteAutoNumber : owner._noteAutoNumber;
             dry._lastTextLinePitch = _lastTextLinePitch;
             return dry;
         }
@@ -809,6 +831,26 @@ public sealed partial class Document : IDisposable
         private double EffectiveBottom => Math.Max(_marginBottom,
             _slotBottomLimit.TryGetValue(_currentSlot, out var l) ? l : double.MinValue) + _boxFloor;
 
+        /// <summary>The floor the body keeps on the current page: its bottom margin, or the top of
+        /// the note band standing on it.</summary>
+        public double BodyFloor => EffectiveBottom;
+
+        /// <summary>The floor the body would keep with <paramref name="notes"/> in the page's band:
+        /// the band's top once it has outgrown the bottom margin - on the current page, beside the
+        /// notes already in its band, or on a <paramref name="freshPage"/> that holds none yet.
+        /// Nothing is queued. (Pages with a footer or a planned band keep their own geometry.)</summary>
+        public double BodyFloorWith(IEnumerable<(Note note, double size)> notes, bool freshPage = false)
+        {
+            var floor = freshPage ? BottomMargin : EffectiveBottom;
+            if (IsDryRun || _bandPlan.Count > 0 || BandGeometryFor(0).HasFooter) return floor;
+            var height = !freshPage && _bandRoom.TryGetValue(_currentSlot, out var had) ? had : 0;
+            foreach (var (note, size) in notes)
+                height += BandHeight(LayoutNoteLines(
+                    new NoteEntry { Note = note, Marker = note.Text ?? "0", ParentSize = size, Slot = _currentSlot }, BandGeometryFor(0)));
+            var band = BandGeometryFor(height);
+            return Math.Max(floor, band.AnchorBottom + height + band.MarginTop + 1 + _boxFloor);
+        }
+
         /// <summary>Room the paragraph being laid needs under its LAST line - its own
         /// bottom margin, when it asks for that line to leave room for it
         /// (<see cref="Text.TextFormattingOptions.BottomMarginInsideRegion"/>).</summary>
@@ -911,6 +953,10 @@ public sealed partial class Document : IDisposable
         /// the flag that embeds it as 1-bit black and white -- the flag rides the queue,
         /// so a bilevel frame bound overleaf is embedded as its start-page sibling is.</summary>
         private readonly List<(int slot, byte[] data, Rectangle rect, bool blackWhite)> _pendingImages = new();
+
+        /// <summary>Pictures drawn as vector content, queued as <see cref="_pendingImages"/> are: the artwork's
+        /// page and the box it is drawn into, and the raster that stands in if the page cannot take it.</summary>
+        private readonly List<(int slot, Page art, Rectangle box, byte[] data, Rectangle rect, bool blackWhite)> _pendingVectors = new();
 
         /// <summary>Reserved line pitch of a multi-line deferred chunk, keyed by its
         /// index in the deferred render queue.</summary>

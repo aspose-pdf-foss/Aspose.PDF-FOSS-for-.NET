@@ -9,7 +9,7 @@ internal static partial class HtmlToPdfConverter
     /// row of cells: each takes its declared percent of the row (the unsized ones share what is
     /// left), its block children stand one line each from the row's top in their own size, weight,
     /// slant and ink, seated by the cell's text-align (probed on the reward letter's banner: the
-    /// 30 % / 30 % / rest cells put "Alexander Burgess", the centred "April 2020" and the
+    /// 30 % / 30 % / rest cells put "Moira Alderton", the centred "April 2020" and the
     /// right-aligned "New Salary" on ONE line at 76.23, the cells' further lines below).</summary>
     private static Block? BuildTableRowBlock(HtmlNode host, IReadOnlyDictionary<string, Dictionary<string, string>>? css)
     {

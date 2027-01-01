@@ -75,7 +75,9 @@ public sealed partial class TextFragmentAbsorber
             IsBold: tj.xr.currentIsBold, IsItalic: tj.xr.currentIsItalic, FontInfoObj: tj.xr.currentFontInfo,
             HScaling: tj.xr.hScaling, TextRise: tj.xr.textRise, FillColor: tj.xr.currentFillColor, StrokingColor: tj.xr.currentStrokeColor,
             ClipRect: tj.xr.currentClip, CharSpacing: tj.xr.charSpacing, WordSpacing: tj.xr.wordSpacing, TmBaseY: tj.xr.tmBaseTy,
-            InkCharStart: tj.inkStart, InkCharEnd: tj.inkEnd));
+            InkCharStart: tj.inkStart, InkCharEnd: tj.inkEnd,
+            // (a space a last kern opened stands after the last string noted)
+            Drawn: tj.drawn is null ? null : tj.drawn + tj.sb.ToString(tj.drawn.Length, tj.sb.Length - tj.drawn.Length)));
         tj.xr.lastEmittedY = tj.xr.ty;
         (_, tj.xr.lastEmittedPageY) = ApplyCtm(tj.xr.tx, tj.xr.ty, tj.xr.ctm);
         tj.xr.lastEmittedFs = tj.xr.fontSize;
@@ -96,6 +98,59 @@ public sealed partial class TextFragmentAbsorber
         return decoded.Length > 0 && IsCjk(decoded[0]);
     }
 
+    /// <summary>How many characters each code of a string is read as - a ligature spelt out reads as two or three -
+    /// where the codes read one by one say what the string does; null where they do not.</summary>
+    private static int[]? CodeLengths(byte[] bytes, int byteLen, string decoded, ExtractRunsState xr)
+    {
+        var lengths = new int[(bytes.Length + byteLen - 1) / byteLen];
+        var total = 0;
+        for (var code = 0; code < lengths.Length; code++)
+        {
+            var from = code * byteLen;
+            lengths[code] = DecodeBytes(bytes[from..Math.Min(bytes.Length, from + byteLen)], xr.toUnicode, xr.fontDict, xr.reader).Length;
+            total += lengths[code];
+        }
+        return total == decoded.Length ? lengths : null;
+    }
+
+    /// <summary>How many glyphs of a shown string the character spacing follows: its codes, where a string of one-byte
+    /// codes reads as more or fewer characters than it has codes (a ligature read as its letters has the spacing after
+    /// it once, not once a letter - counted a letter, a line spaced out by it ends past its column); its characters
+    /// otherwise.</summary>
+    private static int SpacedGlyphs(byte[] bytes, string text, ExtractRunsState xr)
+        => bytes.Length != text.Length && bytes.Length != 2 * text.Length && CodeLengths(bytes, 1, text, xr) is not null ? bytes.Length : text.Length;
+
+    /// <summary>The spans of the string's last codes, one a code, shared out among the characters each code is read as.</summary>
+    private static void ShareAmongCharacters(ShowTextArrayState tj, int[] lengths)
+    {
+        var first = tj.charCumWidthsList.Count - lengths.Length;
+        var starts = tj.charCumWidthsList.GetRange(first, lengths.Length);
+        var ends = tj.charEndPositionsList.GetRange(first, lengths.Length);
+        tj.charCumWidthsList.RemoveRange(first, lengths.Length);
+        tj.charEndPositionsList.RemoveRange(first, lengths.Length);
+        for (var code = 0; code < lengths.Length; code++)
+        {
+            var share = lengths[code] > 0 ? (ends[code] - starts[code]) / lengths[code] : 0;
+            for (var part = 0; part < lengths[code]; part++)
+            {
+                tj.charCumWidthsList.Add(starts[code] + part * share);
+                tj.charEndPositionsList.Add(starts[code] + (part + 1) * share);
+            }
+        }
+    }
+
+    /// <summary>Notes a piece's drawing order before the piece joins the array's text: the drawing-order text is
+    /// begun at the first piece whose order differs, and level with the array's text from there on.</summary>
+    private static void KeepDrawnOrder(ShowTextArrayState tj, string piece, string? drawn)
+    {
+        if (tj.drawn is null && drawn is null) return;
+        tj.drawn ??= new StringBuilder();
+        // (what joined the text since: the spaces its kerns open)
+        if (tj.drawn.Length < tj.sb.Length)
+            tj.drawn.Append(tj.sb.ToString(tj.drawn.Length, tj.sb.Length - tj.drawn.Length));
+        tj.drawn.Append(drawn ?? piece);
+    }
+
     /// <summary>One TJ array element: a string piece decoded and measured character by character onto the cumulative widths, or a kerning adjustment that may synthesise a word space.</summary>
     private static void ShowTextArrayItem(ShowTextArrayState tj, int tjIdx)
     {
@@ -106,6 +161,8 @@ public sealed partial class TextFragmentAbsorber
             // Build per-character cumulative widths from byte-level metrics
             // so that TJ kerning before/between segments is correctly tracked.
             double segAdvance = 0;
+            // (the character spacing follows each glyph: one a code, however many characters the code is read as)
+            var spaced = decoded.Length;
             if (tj.xr.metrics is not null)
             {
                 // Detect CID font: 2 bytes per character.
@@ -126,6 +183,15 @@ public sealed partial class TextFragmentAbsorber
                     tj.charEndPositionsList.Add(tj.tjWidthUnscaled + segAdvance);
                     ci += bl;
                 }
+                // A code read as several characters - a mathematical letter of a supplementary plane, written as a
+                // surrogate pair; a ligature spelt out - shares its advance among them: each character keeps a span of
+                // its own, and the widths stay level with the text (unlevel, the run's characters are measured by none).
+                var codes = (ps.Value.Length + byteLen - 1) / byteLen;
+                if (decoded.Length != codes && CodeLengths(ps.Value, byteLen, decoded, tj.xr) is { } lengths)
+                {
+                    ShareAmongCharacters(tj, lengths);
+                    spaced = codes;
+                }
             }
             else
             {
@@ -141,10 +207,11 @@ public sealed partial class TextFragmentAbsorber
                 if (tj.inkStart < 0) tj.inkStart = tj.sb.Length;
                 tj.inkEnd = tj.sb.Length + decoded.Length;
             }
+            KeepDrawnOrder(tj, decoded, DrawnBytes(ps.Value, decoded, tj.xr));
             tj.sb.Append(decoded);
             var segW = (double)(float)(tj.xr.metrics?.MeasureStringExact(ps.Value, tj.xr.fontSize) ?? 0);
             var segSpaces = decoded.Count(c => c == ' ');
-            var unscaledAdvance = segW + tj.xr.charSpacing * decoded.Length + tj.xr.wordSpacing * segSpaces;
+            var unscaledAdvance = segW + tj.xr.charSpacing * spaced + tj.xr.wordSpacing * segSpaces;
             tj.tjWidth += unscaledAdvance * tj.xr.hScaling;
             tj.tjWidthUnscaled += unscaledAdvance;
         }
@@ -180,6 +247,7 @@ public sealed partial class TextFragmentAbsorber
                 }
             var forwardBreaks = (tj.tjSynthSpaces && adj <= -130)
                 || (!double.IsNaN(tj.tjLtrackMedian) && TextAbsorber.TrackedKernIsWordGap(adj, tj.tjLtrackMedian));
+            if (TextAbsorber.KernOnlyGivesBackSpacing(adj, tj.xr.charSpacing, tj.xr.fontSize)) forwardBreaks = false;
             if (((forwardBreaks && !KernBordersCjk(tj, tjIdx)) || backJumpBreaks)
                 && tj.sb.Length > 0 && tj.sb[^1] != ' ')
             {

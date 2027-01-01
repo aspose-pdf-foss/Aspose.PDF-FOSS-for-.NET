@@ -16,6 +16,7 @@ public sealed partial class TextFragmentAbsorber
             case "q":
                 xr.ctmStack.Push(xr.ctm);
                 xr.clipStack.Push(xr.currentClip);
+                xr.spotStack.Push((xr.fillSpot, xr.strokeSpot));
                 // Save text state parameters (part of the graphics state per PDF spec).
                 xr.gsStack.Push((xr.leading, xr.charSpacing, xr.wordSpacing, xr.hScaling, xr.textRise, xr.renderMode,
                     xr.currentFillColor, xr.currentStrokeColor, xr.currentFontName, xr.currentFontNameForGuard,
@@ -57,16 +58,25 @@ public sealed partial class TextFragmentAbsorber
             // Tracked unconditionally so each fragment's ForegroundColor
             // reflects the glyph fill colour in effect when it was drawn,
             // not only under SearchForTextRelatedGraphics.
+            case "cs":
+                SelectInkSpace(xr, stroking: false);
+                break;
+            case "CS":
+                SelectInkSpace(xr, stroking: true);
+                break;
             case "g":
+                xr.fillSpot = null;
                 if (xr.operands.Count >= 1)
                     xr.currentFillColor = GrayAsRgb(GetNum(xr.operands[0]));
                 break;
             case "rg":
+                xr.fillSpot = null;
                 if (xr.operands.Count >= 3)
                     xr.currentFillColor = Color.FromRgb(
                         GetNum(xr.operands[0]), GetNum(xr.operands[1]), GetNum(xr.operands[2]));
                 break;
             case "k":
+                xr.fillSpot = null;
                 if (xr.operands.Count >= 4)
                     xr.currentFillColor = Color.FromCmyk(
                         GetNum(xr.operands[0]), GetNum(xr.operands[1]),
@@ -74,9 +84,13 @@ public sealed partial class TextFragmentAbsorber
                 break;
             case "sc":
             case "scn":
-                // Pick by operand count: 1=gray, 3=rgb, 4=cmyk.
+                // The tints of a spot space go through its transform: one tint of a Separation is no
+                // grey level, two of a DeviceN no colour by their count - such text reported white.
+                if (xr.fillSpot is { } fillSpot && SpotColor(xr, fillSpot) is { } spotFill)
+                    xr.currentFillColor = spotFill;
+                // Else pick by operand count: 1=gray, 3=rgb, 4=cmyk.
                 // Pattern color spaces (where scn takes a /Name) fall through unchanged.
-                if (xr.operands.Count == 1 && xr.operands[0] is not PdfName)
+                else if (xr.operands.Count == 1 && xr.operands[0] is not PdfName)
                     xr.currentFillColor = GrayAsRgb(GetNum(xr.operands[0]));
                 else if (xr.operands.Count == 3)
                     xr.currentFillColor = Color.FromRgb(
@@ -91,15 +105,18 @@ public sealed partial class TextFragmentAbsorber
             // Captured unconditionally onto each run's StrokingColor so a
             // round-tripped TextState.StrokingColor (e.g. stroked text) survives.
             case "G":
+                xr.strokeSpot = null;
                 if (xr.operands.Count >= 1)
                     xr.currentStrokeColor = GrayAsRgb(GetNum(xr.operands[0]));
                 break;
             case "RG":
+                xr.strokeSpot = null;
                 if (xr.operands.Count >= 3)
                     xr.currentStrokeColor = Color.FromRgb(
                         GetNum(xr.operands[0]), GetNum(xr.operands[1]), GetNum(xr.operands[2]));
                 break;
             case "K":
+                xr.strokeSpot = null;
                 if (xr.operands.Count >= 4)
                     xr.currentStrokeColor = Color.FromCmyk(
                         GetNum(xr.operands[0]), GetNum(xr.operands[1]),
@@ -107,7 +124,9 @@ public sealed partial class TextFragmentAbsorber
                 break;
             case "SC":
             case "SCN":
-                if (xr.operands.Count == 1 && xr.operands[0] is not PdfName)
+                if (xr.strokeSpot is { } strokeSpot && SpotColor(xr, strokeSpot) is { } spotStroke)
+                    xr.currentStrokeColor = spotStroke;
+                else if (xr.operands.Count == 1 && xr.operands[0] is not PdfName)
                     xr.currentStrokeColor = GrayAsRgb(GetNum(xr.operands[0]));
                 else if (xr.operands.Count == 3)
                     xr.currentStrokeColor = Color.FromRgb(

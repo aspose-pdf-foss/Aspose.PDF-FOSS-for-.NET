@@ -47,6 +47,10 @@ internal static partial class HtmlToPdfConverter
         // (the pt form sheet ends one page margin past its grid's min-content box: 96 + 550.609 + 90)
         else if (cv.profile.ptFormDoc) neededContent = cv.widestTable;
         else neededContent = cv.widestTable + 8;
+        // (a grid the metric flow draws stands in its border spacing too, which its probed natural width may leave
+        // out: the sheet that grows for the grid ends one page margin past its ink, where the last column ran
+        // into the margin; the two measures of one grid agree to half a point)
+        if (cv.widestGridMinInkPt > neededContent + SheetMeasuresAgreePt) neededContent = cv.widestGridMinInkPt;
         // The same measured quantity as the ink pass's own right band, reached by a different
         // route: this one was derived from table geometry on documents that grow for a table,
         // the other from page-minus-ink on documents that grow for a declared width. Named
@@ -484,6 +488,7 @@ internal static partial class HtmlToPdfConverter
     {
         cv.availContentW = cv.pageWidth - cv.marginLeft - cv.marginRight;
         cv.widestTable = 0;
+        cv.widestGridMinInkPt = 0;
         // Set when any probed segment holds an over-declared fixed-layout attribute
         // grid: those documents draw their nested grids as REAL grids (the metric
         // layouter flattens nested tables into stacked lines).
@@ -520,24 +525,17 @@ internal static partial class HtmlToPdfConverter
             cv.widestTable = cv.declaredTableW;
     }
 
-    /// <summary>The dash-wrap face and quirks wrap width, the print grid's block seats, and the all-table explicit-margin case.</summary>
+    /// <summary>How far two measures of one grid's width may differ and still be the same width.</summary>
+    private const double SheetMeasuresAgreePt = 0.5;
+
+    /// <summary>Whether the page's text lines are measured in the page's own face (the quirks CSS-run model).</summary>
+    private static bool WrapsOnThePageFace(ConvertState cv)
+        => (cv.profile.quirksCssRun || cv.inlineBlockColRules) && WinMetricsFor(cv.dashWrapFace) is not null;
+
+    /// <summary>The page face, the print grid's block seats, and the all-table explicit-margin case.</summary>
     private static void SeatBlockFaces(ConvertState cv, HtmlLoadOptions? options)
     {
         cv.dashWrapFace = cv.bodyCssFace ?? "Times New Roman";
-        cv.quirksWrapW = 0.0;
-        if ((cv.profile.quirksCssRun || cv.inlineBlockColRules) && WinMetricsFor(cv.dashWrapFace) is not null)
-        {
-            foreach (var b in cv.blocks)
-            {
-                if (b.IsTable || b.IsHardBreak || b.IsImage || string.IsNullOrEmpty(b.Text)) continue;
-                var bfs = b.FontSize > 0 ? b.FontSize : 11.0;
-                foreach (var seg in DashSegments(b.Text, ideographBreaks: true))
-                    if (seg.Length > 2)
-                        cv.quirksWrapW = Math.Max(cv.quirksWrapW,
-                            MeasureFaceText(cv.dashWrapFace, seg, bfs));
-            }
-        }
-
         // Print media reset (* { color:#000 !important; background: transparent }):
         // every block draws black on transparent; borders and the heading bands keep
         // their colours (the reset touches text and backgrounds only).
@@ -566,10 +564,24 @@ internal static partial class HtmlToPdfConverter
         // table on the left and the top. The default-margin path already bakes
         // this into its calibrated 96/89 defaults; flow documents keep their
         // calibrated explicit-margin geometry untouched.
+        // (the UA flow already carries the body margin on its left and its top; with no paragraph to collapse a
+        //  margin into it, an edge-to-edge sheet's top is the bare body margin too - probed: its grid's first line
+        //  box opens at 72 + 6 + the cell's own chrome, and under page margins of 10 a grid's cell text starts at
+        //  10 + 6 + the grid's own margin and chrome)
         if (cv.marginsExplicit && cv.blocks.TrueForAll(b => b.IsTable))
         {
-            cv.marginLeft += 6.0;
-            cv.marginTop += 6.0;
+            // (...that flow's box ends at the body margin on its right as well: an overfull grid shrinks to the
+            //  whole of it - probed: under side margins of 10 its last column ends at 596 of the 612)
+            if (cv.uaFlow)
+            {
+                cv.profile.bodyBoxBothSides = true;
+                if (cv.edgeToEdgeDoc) cv.bodyMarT = UaBodyMarginPt;
+            }
+            else
+            {
+                cv.marginLeft += 6.0;
+                cv.marginTop += 6.0;
+            }
         }
     }
 
@@ -692,6 +704,7 @@ internal static partial class HtmlToPdfConverter
             && SafeRegex.IsMatch(tdNwWs, @"^\s*(nowrap|pre(?![-\w]))", RegexOptions.IgnoreCase);
         cv.html5Doctype = SafeRegex.IsMatch(cv.html, @"<!DOCTYPE\s+html\s*>", RegexOptions.IgnoreCase);
         _quirksRowStrut = ReadsInQuirksMode(cv.html);
+        _quirksPercentHeights = !SafeRegex.IsMatch(cv.html, @"<!DOCTYPE\b", RegexOptions.IgnoreCase);
         _limitedQuirks = ReadsInLimitedQuirks(cv.html);
         _remoteBaseHost = RemoteBaseHost(cv.html);
         _fieldListDoc = cv.profile.fieldListDoc;

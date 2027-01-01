@@ -10,9 +10,12 @@ public partial class Annotation
     /// Flatten this annotation — render its visual appearance into the page content
     /// and remove it from the page's annotations array.
     /// Requires the annotation's /P (page) entry to be set, which is standard for most PDFs.
+    /// A signed signature field's widget is left as it is.
     /// </summary>
     public void Flatten()
     {
+        // A signature that has been signed stays the field it is: flattened it would be a picture of a signature.
+        if (IsSignedSignatureWidget()) return;
         var af = new AnnotationFlattenState();
         af.pageDict = _reader.ResolveDict(_dict.Get("P")) ?? _pageDict;
         if (af.pageDict is null) return;
@@ -30,6 +33,14 @@ public partial class Annotation
 
         // Always remove the annotation from the page's /Annots array
         RemoveFromAnnotsArray(af.pageDict);
+    }
+
+    private bool IsSignedSignatureWidget()
+    {
+        if (_dict.GetName("Subtype") != "Widget") return false;
+        var parent = _reader.ResolveDict(_dict.Get("Parent"));
+        return (_dict.GetName("FT") ?? parent?.GetName("FT")) == "Sig"
+            && (_dict.ContainsKey("V") || parent?.ContainsKey("V") == true);
     }
 
     /// <summary>Register a fill+stroke alpha ExtGState on the page's resources and

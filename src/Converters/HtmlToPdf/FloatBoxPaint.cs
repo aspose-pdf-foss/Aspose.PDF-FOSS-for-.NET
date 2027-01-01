@@ -118,23 +118,25 @@ internal static partial class HtmlToPdfConverter
     {
         var y = baseline - st.RaisePt;
         var res = st.Own is { } own ? FbOwnFaceRes(fb, own, FbPageOf(fb, y).page) : st.Res;
-        FbTextRes(fb, res, st.Pt, st.Rgb, x, y, text);
+        FbTextRes(fb, res, st.Pt, st.Rgb, x, y, text, st.Invisible);
     }
 
-    private static void FbTextRes(FbState fb, string res, double fs, string rgb, double x, double baseline, string text)
+    private static void FbTextRes(FbState fb, string res, double fs, string rgb, double x, double baseline, string text, bool invisible = false)
     {
         if (text.Length == 0) return;
         var (page, py) = FbPageOf(fb, baseline);
         var shown = text.Replace(' ', ' ');
         var ops = FbOps(fb, page);
+        // (an invisible run - render mode 3 - is saved and restored round its text object: the mode is graphics state)
+        var (open, close) = invisible ? ("q BT 3 Tr ", "ET Q\n") : ("BT ", "ET\n");
         if (!NeedsUnicode(shown))
         {
-            ops.Append(Compat.Format(fb.invc, $"BT {rgb} rg /{res} {fs:0.###} Tf 1 0 0 1 {x:0.###} {fb.pageH - py:0.###} Tm ({EscapePdfString(shown)}) Tj ET\n"));
+            ops.Append(Compat.Format(fb.invc, $"{open}{rgb} rg /{res} {fs:0.###} Tf 1 0 0 1 {x:0.###} {fb.pageH - py:0.###} Tm ({EscapePdfString(shown)}) Tj {close}"));
             return;
         }
         // A character the WinAnsi face cannot encode (a ballot box) draws as its own run in the first
         // fallback face that has it; consecutive runs advance the pen, so nothing is measured.
-        ops.Append(Compat.Format(fb.invc, $"BT {rgb} rg 1 0 0 1 {x:0.###} {fb.pageH - py:0.###} Tm "));
+        ops.Append(Compat.Format(fb.invc, $"{open}{rgb} rg 1 0 0 1 {x:0.###} {fb.pageH - py:0.###} Tm "));
         foreach (var (segText, segFont) in SegmentByFont(shown))
         {
             if (segFont?.SourceFontData?.TtfData is { } ttf && page < fb.pageObjs.Count
@@ -149,7 +151,7 @@ internal static partial class HtmlToPdfConverter
                 ops.Append(Compat.Format(fb.invc, $"/{res} {fs:0.###} Tf ({EscapePdfString(drawn)}) Tj "));
             }
         }
-        ops.Append("ET\n");
+        ops.Append(close);
     }
 
     /// <summary>Paint a box: its background, its four border lines (each centred inside its band),

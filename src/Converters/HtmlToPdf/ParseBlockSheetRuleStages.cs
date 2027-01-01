@@ -5,6 +5,16 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>The rule with the declarations of the styled flow's longer selector chains the element ends laid over
+    /// it; the rule itself where no chain reaches the element.</summary>
+    private static Dictionary<string, string>? WithLongerChains(ParseBlocksState pb, Token tok, string lower, Dictionary<string, string>? rule)
+    {
+        if (pb.cv is not { uaNoFontDoc: true } || pb.chainRules is null || MatchChainDecls(pb.chainRules, OpenElementChain(pb, tok, lower)) is not { } longer) return rule;
+        var withChains = rule is null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(rule, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in longer) withChains[kv.Key] = kv.Value;
+        return withChains;
+    }
+
     /// <summary>The sheet rule that addresses the block. The UA flow keeps its one-rule reading
     /// (its tag qualified by a class, the class alone, or the bare tag - the first that exists).
     /// The calibrated flow's typography reads the CASCADE instead: the bare tag rule, overlaid by
@@ -93,6 +103,9 @@ internal static partial class HtmlToPdfConverter
             foreach (var kv in scoped) under[kv.Key] = kv.Value;
             bmRule = under;
         }
+        // ...then the longer chains it ends, the more specific (`.form .field .description { margin-bottom: 3px }` over
+        // `.page .description { margin-top: 6px }`: the block keeps both sides)
+        bmRule = WithLongerChains(pb, tok, lower, bmRule);
         // …and the element's own id rule outranks them (its margins and typography; its box size is
         // the host law's - see Block.HostWidthPt)
         if (OwnIdRule(pb, tok, lower) is { } idRule)
@@ -344,6 +357,10 @@ internal static partial class HtmlToPdfConverter
                 || (int.TryParse(bmFwV.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var bmFwLight) && bmFwLight < 600))
             && pb.style.FontRes == "F2")
         { pb.style.FontRes = "F1"; pb.style.EmBold = false; }
+        // …and an italic style slants the block as a class rule's does (`blockquote { font-style: italic }`
+        // draws the quotation in the italic face; Chrome)
+        if (bmRule.TryGetValue("font-style", out var bmFstV) && StripImportant(bmFstV).Trim().ToLowerInvariant() is "italic" or "oblique")
+            ApplyDeclaration("font-style", "italic", pb.style);
         if (bmRule.TryGetValue("text-align", out var bmTaV))
         {
             var bmTa = bmTaV.Trim().ToLowerInvariant();
@@ -353,16 +370,35 @@ internal static partial class HtmlToPdfConverter
         if (_quirksChainSheet || (pb.uaGridBlocks && pb.sheetElementTypography)) ApplySheetRuleBox(pb, bmRule);
     }
 
-    /// <summary>The face the styled flow draws a generic family in (Chrome's defaults on this platform: `sans-serif`
-    /// Arial, `monospace` Courier New, `serif` the flow's own Times New Roman); null for a named family.</summary>
+    /// <summary>The face the styled flow draws a generic family in; null for a named family and on any other flow.</summary>
     private static string? UaGenericFace(ParseBlocksState pb, string family)
-        => pb.cv is not { uaNoFontDoc: true } ? null : family.Trim().ToLowerInvariant() switch
+        => pb.cv is not { uaNoFontDoc: true } ? null : GenericFace(family);
+
+    /// <summary>The face a generic family stands for (Chrome's defaults on this platform: `sans-serif` Arial,
+    /// `monospace` Courier New, `serif` the flow's own Times New Roman); null for a named family.</summary>
+    private static string? GenericFace(string family) => family.Trim().ToLowerInvariant() switch
+    {
+        "sans-serif" => "Arial",
+        "monospace" => "Courier New",
+        "serif" => "Times New Roman",
+        _ => null,
+    };
+
+    /// <summary>The face a block draws in when the first family of its declared stack cannot draw (a web font out of
+    /// reach) and the first entry of the stack that can is a generic family: the face it stands for -
+    /// `'Open Sans', sans-serif` draws in Arial. Null when a named face of the stack can draw first (the flow already
+    /// draws that one), when none can, and for a fully-quoted value, which is one literal name, commas included.</summary>
+    private static string? StackFallbackFace(string? stack)
+    {
+        if (string.IsNullOrEmpty(stack) || FirstFontFamily(stack) is not { } first || first.Contains(',')) return null;
+        foreach (var part in stack.Split(','))
         {
-            "sans-serif" => "Arial",
-            "monospace" => "Courier New",
-            "serif" => "Times New Roman",
-            _ => null,
-        };
+            var name = part.Trim().Trim('"', '\'').Trim();
+            if (GenericFace(name) is { } generic) return IsDrawableFace(generic) ? generic : null;
+            if (IsDrawableFace(name)) return null;
+        }
+        return null;
+    }
 
     /// <summary>A rule's `font` shorthand on a UA-flow block: the size (an em or percent of the inherited one), the
     /// first family that can draw, a bold weight before the size and the line-height after its

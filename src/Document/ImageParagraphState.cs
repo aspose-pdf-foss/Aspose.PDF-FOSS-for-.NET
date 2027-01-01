@@ -27,6 +27,12 @@ private sealed class ImageParagraphState
     // read raster pixels as points.
     public double svgNatW;
     public double svgNatH;
+    // The SVG's own page, converted, and its size in points: its vector content is what the page
+    // shows - lines and text that stay sharp at any zoom - and the raster measures it, and stands in
+    // where the vector cannot be drawn.
+    public Page? svgArt;
+    public double svgArtW;
+    public double svgArtH;
     // Page.AddImage embeds JPEG / PNG / raw RGB directly. Other raster
     // formats (TIFF / BMP / GIF, possibly multi-frame) are decoded with the
     // platform image codec to one PNG per frame; each frame is placed on its

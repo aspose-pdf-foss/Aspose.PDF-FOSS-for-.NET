@@ -75,6 +75,8 @@ internal static partial class XfaRenderer
                 ctx.Items.Add(new Item { Kind = "box", X = x, Y = ctx.PageH - (y + h), W = w, H = h });
             return;
         }
+        // Vector-shape draw (<value><arc>): an ellipse in the draw's box, filled and/or stroked.
+        if (PaintArc(ctx, e, x, y, w, h)) return;
         // Vector-shape draw (<value><line>): a horizontal/vertical rule spanning the
         // draw box (Designer's section separators — e.g. the thick bar under a form
         // title). Orientation follows the box's longer axis; the <edge thickness>
@@ -185,6 +187,9 @@ internal static partial class XfaRenderer
         // A floating field carries an empty calculate script before its layout-ready
         // script, so the page function is looked for in every script it has.
         var script = string.Join("\n", Descendants(el, "script").Select(s => s.InnerText));
+        // (a value the page's own script run gave the field is what the page shows: a page number counted
+        // within its section, a name read off the section the page holds)
+        if (ctx.PageScripts?.ResolvedValue(el) is { } resolved) return resolved.Length == 0 ? " " : resolved;
         if (LayoutPageText(ctx, script) is { } pageText) return pageText;
         // "this.rawValue = a.b.c.rawValue;" — resolve the referenced field's data value
         // by its last path segment against the datasets tree.
@@ -217,11 +222,18 @@ internal static partial class XfaRenderer
         return number.ToString(CultureInfo.InvariantCulture);
     }
 
+    /// <summary>What opens the alternative of a picture that applies to a value of zero.</summary>
+    private const string ZeroPicturePrefix = "zero{";
+
+    /// <summary>What the form shows for a field's value: the value through the field's display picture.</summary>
+    internal static string DisplayValue(XmlElement field, string value) => ApplyPicture(field, value);
+
     /// <summary>Apply the field's picture clause to a default value. Handles the
     /// Designer currency pattern <c>num{($z,zzz,zz9.99)}</c> (3000 → $3,000.00) and
     /// the COMPOUND form with quoted literal affixes —
     /// <c>null{'Federal Tax @ 0.00%'}|'Federal Tax @ 'z9.99'%'</c> renders a null
     /// value as the first alternative's literal and 5 as "Federal Tax @ 5.00%".
+    /// A date picture (<c>date{DD/MM/YYYY}</c>) writes a canonical date value by its symbols.
     /// Unknown pictures leave the value unchanged.</summary>
     private static string ApplyPicture(XmlElement e, string val)
     {
@@ -239,6 +251,17 @@ internal static partial class XfaRenderer
                 if (isNull) return StripPictureQuotes(alt[5..].TrimEnd('}'));
                 continue;
             }
+            // The picture of a value that is zero: it stands for such a value alone - any other value goes on to
+            // the alternatives after it, where it used to be taken for the numeric mask and left the value bare.
+            if (alt.StartsWith(ZeroPicturePrefix, StringComparison.Ordinal))
+            {
+                if (!isNull && double.TryParse(val, NumberStyles.Any, CultureInfo.InvariantCulture, out var zero) && zero == 0)
+                    return StripPictureQuotes(alt[ZeroPicturePrefix.Length..].TrimEnd('}'));
+                continue;
+            }
+            // A date picture writes a date value its own way; any other value under it stays as it is.
+            if (alt.StartsWith(DatePicturePrefix, StringComparison.Ordinal))
+                return isNull ? val : FormatDatePicture(alt[DatePicturePrefix.Length..].TrimEnd('}'), val) ?? val;
             numericMask ??= alt.StartsWith("num{", StringComparison.Ordinal)
                 ? alt[4..].TrimEnd('}')
                 : alt;

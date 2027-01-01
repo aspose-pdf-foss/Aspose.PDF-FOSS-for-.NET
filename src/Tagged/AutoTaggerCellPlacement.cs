@@ -29,11 +29,14 @@ internal static partial class AutoTagger
     /// from the bottom from the bottom, neither but each midway is centred. A row that shows nothing is set as
     /// most of the table's rows are, from the top when none shows. A cell of one column is centred across when
     /// its text stands as far from both sides, further in than the column's cells set from the left - or in a
-    /// column whose cells all stand so, not all starting alike (its widest cell is centred as the others are).</summary>
+    /// column whose cells all stand so, not all starting alike (its widest cell is centred as the others are), or its own
+    /// lines do.</summary>
     private static Dictionary<(int Row, int Col), CellPlacement> CellPlacements(List<Line> lines, (int Row, int Col)[,]? cells,
         List<double> colX, List<double> rowY, int rows, int cols)
     {
         var boxes = new Dictionary<(int Row, int Col), (int RowSpan, int ColSpan, double Before, double After, double Start, double End)>();
+        var wrapped = new HashSet<(int Row, int Col)>();
+        var uneven = new HashSet<int>();
         for (var r = 0; r < rows; r++)
             for (var c = 0; c < cols; c++)
             {
@@ -46,6 +49,12 @@ internal static partial class AutoTagger
                 if (frags.Count == 0) continue;
                 boxes[(r, c)] = (rowSpan, colSpan, top - frags.Max(f => f.Base + TextBoxAscent * f.Size),
                     frags.Min(f => f.Base - TextBoxDescent * f.Size) - bottom, frags.Min(f => f.X) - left, right - frags.Max(f => f.R));
+                // (lines of different widths standing about one middle: the cell's text is centred, its widest line too -
+                // lines ending alike, or starting alike, stand about different ones)
+                var ends = frags.GroupBy(f => Math.Round(f.Base)).Select(l => (Start: l.Min(f => f.X), Middle: (l.Min(f => f.X) + l.Max(f => f.R)) / 2)).ToList();
+                if (ends.Max(l => l.Middle) - ends.Min(l => l.Middle) <= SameEdgeTolerance && ends.Max(l => l.Start) - ends.Min(l => l.Start) > AlignTolerance) wrapped.Add((r, c));
+                // (a column holding a cell whose lines stand about different middles is not set so: one of its cells may by chance)
+                else if (ends.Max(l => l.Middle) - ends.Min(l => l.Middle) > SameEdgeTolerance && colSpan == 1) uneven.Add(c);
             }
 
         var shown = new Dictionary<int, LS.AttributeName>();
@@ -72,7 +81,7 @@ internal static partial class AutoTagger
         {
             var (at, box) = (pair.Key, pair.Value);
             var centred = box.ColSpan == 1 && Math.Abs(box.Start - box.End) <= AlignTolerance
-                          && pads.TryGetValue(at.Col, out var pad) && (box.Start > pad + AlignTolerance || midway.Contains(at.Col));
+                          && pads.TryGetValue(at.Col, out var pad) && (box.Start > pad + AlignTolerance || midway.Contains(at.Col) || wrapped.Contains(at) && !uneven.Contains(at.Col));
             result[at] = new CellPlacement(shown.TryGetValue(at.Row, out var block) ? block : usual,
                 Math.Max(0, box.Before), Math.Max(0, box.After), Math.Max(0, box.Start), Math.Max(0, box.End), centred);
         }

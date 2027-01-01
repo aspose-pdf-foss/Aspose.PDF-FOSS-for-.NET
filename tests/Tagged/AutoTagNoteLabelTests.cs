@@ -67,11 +67,11 @@ public class AutoTagNoteLabelTests
         string Content(double size, double x, double y, string text) => Show($"/P <</MCID {mcid++}>>", size, x, y, text);
         var body = new[]
         {
-            "Die Bundesversammlung der Eidgenossenschaft, gestützt auf Artikel 123 Absatz 1 der Verfassung,",
-            "nach Einsicht in die Botschaft des Bundesrates vom 21. Dezember 2005, beschliesst:",
-            "Dieses Gesetz regelt die Verfolgung und Beurteilung der Straftaten nach Bundesrecht durch die",
-            "Strafbehörden des Bundes und der Kantone. Die Verfahrensvorschriften anderer Bundesgesetze",
-            "bleiben vorbehalten, und die Strafrechtspflege steht einzig den Behörden zu, die das Gesetz bestimmt.",
+            "Die Versammlung der Müller im oberen Tal, gemäss dem Beschluss 45 Absatz 2 der Ordnung,",
+            "nach Durchsicht der Berichte aller Mühlen vom 14. September 1831, vereinbart:",
+            "Diese Ordnung nennt die Reihenfolge und Verteilung der Mahltage nach Wasserstand durch die",
+            "Vorsteher des Tals und der Dörfer. Die Vereinbarungen über Wege und Brücken anderer Täler",
+            "bleiben bestehen, und die Pflege der Kanäle steht einzig den Dörfern zu, die die Ordnung bestimmt.",
         };
         var content = string.Concat(body.Select((line, k) => Content(420, 85.05, 700 - 14.4 * k, line)))
                       + Content(366.67, 85.05, 84.6, "AS ") + Content(366.67, 101.85, 84.6, "2010") + Content(366.67, 123.84, 84.6, " 1881")

@@ -119,7 +119,31 @@ public sealed partial class PdfToHtmlConverter
             ? (VisiblePageBox(doc.Pages[pageList[0]]).Width, VisiblePageBox(doc.Pages[pageList[0]]).Height)
             : (PageSize.A4.Width, PageSize.A4.Height);
         return BuildStructuralCss(namer, System.Math.Floor(width) / 12.0,
-            System.Math.Floor(height) / 12.0, styleReg.BackdropLayout, styleReg.Band, PageBoxCss(options)) + styleReg.Css(namer);
+            System.Math.Floor(height) / 12.0, styleReg.BackdropLayout, styleReg.Band, PageBoxCss(options)) + styleReg.Css(namer)
+            + (SeveralPagesInOneFile(pageList, options) ? PrintCss(namer, width, height) : "");
+    }
+
+    /// <summary>True when one HTML file holds two pages or more - the only file whose printing has
+    /// page boundaries to keep. A page saved alone, or each page to a file of its own, prints as the
+    /// one box it is and takes no print rules.</summary>
+    private static bool SeveralPagesInOneFile(int[] pageList, HtmlSaveOptions? options) =>
+        pageList.Length > 1 && options?.SplitIntoPages != true;
+
+    /// <summary>The rules a printer follows: a sheet of the page's own size with no margin of its
+    /// own and a new sheet after every page box - so each printed sheet holds exactly one page.
+    /// Without them a browser cut the row of page boxes wherever its own paper ended, the foot of
+    /// one sheet showing the head of the next page. The sheet is the page's exact size, the page
+    /// box its whole points: a sheet no taller than the box spills a hair of it onto one more,
+    /// empty, sheet. The body keeps its margin: a reader of the file that lays it out for paper
+    /// takes the print rules too, and the document it reads back keeps its measure.</summary>
+    private static string PrintCss(ClassNamer namer, double widthPt, double heightPt)
+    {
+        string Pt(double v) => v.ToString("0.##", CultureInfo.InvariantCulture) + "pt";
+        return "@media print {\n" +
+            $"\t@page {{ size: {Pt(widthPt)} {Pt(heightPt)}; margin: 0; }}\n" +
+            $"\tdiv.{namer.Stem} {{ margin: 0; page-break-after: always; break-after: page; }}\n" +
+            $"\tdiv.{namer.Stem}:last-child {{ page-break-after: auto; break-after: auto; }}\n" +
+            "}\n";
     }
 
     /// <summary>The fixed structural stylesheet prologue (positioned text, page box, view

@@ -17,12 +17,16 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>The print fit of the laid-out page on a sheet of <paramref name="sheetW"/>: 1 when its ink stays on
     /// the content box, else the content box's width over the ink's, never under 2/3.</summary>
-    private static double FbPrintFitScale(FbState fb, double sheetW)
+    /// <remarks>A caller who asks for the page scaled to the sheet's width (<paramref name="wholeWidth"/>) gets
+    /// the whole of it: the content box's width over the ink's, however small - probed with a box of 1190 px
+    /// on an A4 sheet of 0, 36 and 90 pt margins, drawn at 595 / 892.5, 523 / 892.5 and 415 / 892.5, each sheet
+    /// holding its content height over that scale of the page.</remarks>
+    private static double FbPrintFitScale(FbState fb, double sheetW, bool wholeWidth = false)
     {
         var avail = sheetW - fb.marginLeft - fb.marginRight;
         var widest = FbInkRight(fb, fb.root) - fb.marginLeft;
         if (avail <= 0 || widest <= avail + FbPrintFitSlackPt) return 1;
-        return Math.Max(avail / widest, FbPrintLeastShrink);
+        return wholeWidth ? avail / widest : Math.Max(avail / widest, FbPrintLeastShrink);
     }
 
     /// <summary>A page of whole page boxes - a box kept whole on a sheet that is taller than the band a sheet holds,

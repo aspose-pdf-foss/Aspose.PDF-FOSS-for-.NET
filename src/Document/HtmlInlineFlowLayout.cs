@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 
 namespace Aspose.Pdf;
 
@@ -62,6 +62,39 @@ public sealed partial class Document
             flow = new FlowLayout(page, overflow, left, right, page.LayoutFrameHeight - top, BandFlowFloorPt, top),
         };
         return TryLayoutUaFlowFragment(hl) ? top - hl.flow.CurrentY : null;
+    }
+
+    /// <summary>The body margin a converted page keeps round its content, which a box's fragment does not have.</summary>
+    private const double BoxFragmentBodyMarginPt = 6.0;
+
+    /// <summary>Lay a fragment a box holds out as a page of its own lays it out - its tables, its centred lines,
+    /// its sheet - and draw that page's content in the box's content area: from <paramref name="top"/> down,
+    /// between the left and right insets, its first line box at the top edge (probed: a 12 pt line's baseline
+    /// stands 10.8 under the box's content top and at its left edge, a table's first cell one spacing and one
+    /// padding in). It never breaks the page: what runs past the sheet is not drawn. Returns the height it took.</summary>
+    internal double LayoutBoxFragment(HtmlFragment html, Page page, double left, double right, double top)
+    {
+        var width = page.LayoutFrameWidth - left - right;
+        if (width <= 0 || string.IsNullOrWhiteSpace(html.HtmlContent)) return 0;
+        var options = new HtmlLoadOptions { BasePath = html.HtmlLoadOptions is { BasePathAutoDerived: false } own ? own.BasePath : null };
+        options.PageInfo.Width = width + 2 * BoxFragmentBodyMarginPt;
+        options.PageInfo.Height = page.LayoutFrameHeight;
+        options.PageInfo.Margin = new MarginInfo(0, 0, 0, 0);
+        using var laid = Converters.HtmlToPdfConverter.Convert(System.Text.Encoding.UTF8.GetBytes(html.HtmlContent), options);
+        if (laid.Pages.Count == 0) return 0;
+        var sheet = laid.Pages[1];
+        var sheetHeight = sheet.LayoutFrameHeight;
+        new PdfPageStamp(sheet)
+        {
+            XIndent = left - BoxFragmentBodyMarginPt, YIndent = top + BoxFragmentBodyMarginPt - sheetHeight,
+            Width = sheet.LayoutFrameWidth, Height = sheetHeight, CarryAnnotations = false, PromoteFontsToPage = false,
+        }.ApplyTo(page);
+        var absorber = new Text.TextFragmentAbsorber();
+        sheet.Accept(absorber);
+        var lowest = sheetHeight - BoxFragmentBodyMarginPt;
+        foreach (var fragment in absorber.TextFragments)
+            if (fragment.Rectangle is { } drawn) lowest = Math.Min(lowest, drawn.LLY);
+        return sheetHeight - BoxFragmentBodyMarginPt - lowest;
     }
 
     /// <summary>Lay a fragment that stands inside another paragraph (a box laid out in the page flow)

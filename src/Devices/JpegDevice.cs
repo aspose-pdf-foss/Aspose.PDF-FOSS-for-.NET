@@ -79,9 +79,7 @@ public sealed class JpegDevice : ImageDevice
     public override void Process(Page page, Stream output)
     {
         var rgba = RenderPage(page);
-        // The density written is the resolution the page was drawn at, which the
-        // large-page guard may have reduced from the requested one.
-        var dpi = RenderResolution(page);
+        var dpi = (Resolution.X, Resolution.Y);
 
         if (_encoder is not null)
         {

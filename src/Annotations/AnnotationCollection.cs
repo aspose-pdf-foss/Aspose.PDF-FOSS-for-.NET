@@ -278,6 +278,8 @@ public sealed partial class AnnotationCollection : IReadOnlyList<Annotation>
         if (annotation is HighlightAnnotation hl && _reader.ResolveDict(hl.Dict.Get("AP")) is null)
             hl.UpdateAppearances();
         if (TryAddFromAnotherDocument(annotation)) return;
+        // The annotation the caller holds is on this page from here on: flattened or removed, it acts on it.
+        annotation.SetPageDict(_pageDict);
         AddDict(annotation.Dict);
     }
 
@@ -318,17 +320,57 @@ public sealed partial class AnnotationCollection : IReadOnlyList<Annotation>
     /// space and mapped back to the page's default coordinate space before insertion — so a
     /// caller that takes a rect from a TextFragment.Rectangle on a rotated page (e.g. a link
     /// over found text) gets an annotation at the visually-correct spot.
-    /// Equivalent to pre-applying <c>page.RotationMatrix.Reverse().Transform(rect)</c>.</summary>
+    /// Equivalent to pre-applying <c>page.RotationMatrix.Reverse().Transform(rect)</c>. The points
+    /// the annotation is drawn by - quads, line ends, vertices, ink - are mapped with it.</summary>
     public void Add(Annotation annotation, bool considerRotation)
     {
         if (considerRotation && annotation?.Rect is { } rect)
         {
             var m = PageRotationMatrix();
             if (!m.Equals(Matrix.Identity))
-                annotation.Rect = m.Reverse().Transform(rect);
+            {
+                var toPage = m.Reverse();
+                foreach (var key in PointListKeys) MapPoints(annotation.Dict, key, toPage);
+                annotation.Rect = toPage.Transform(rect);
+            }
         }
-        AddDict(annotation!.Dict);
+        Add(annotation!);
     }
+
+    /// <summary>The entries of an annotation that list points of the page: x and y in turn (/InkList: a list of such lists).</summary>
+    private static readonly string[] PointListKeys = { "QuadPoints", "L", "Vertices", "CL", "InkList" };
+
+    /// <summary>Writes the points an entry lists as the matrix maps them.</summary>
+    private void MapPoints(PdfDictionary dict, string key, Matrix matrix)
+    {
+        if (_reader.Resolve(dict.Get(key)) is PdfArray points) dict.Set(key, MapPoints(points, matrix));
+    }
+
+    private PdfArray MapPoints(PdfArray points, Matrix matrix)
+    {
+        var mapped = new PdfArray();
+        for (var i = 0; i < points.Count; i++)
+        {
+            if (_reader.Resolve(points[i]) is PdfArray path)
+            {
+                mapped.Add(MapPoints(path, matrix));
+                continue;
+            }
+            if (i + 1 >= points.Count) break;
+            var p = matrix.Transform(new Point(PointNumber(points[i]), PointNumber(points[i + 1])));
+            mapped.Add(new PdfReal(p.X));
+            mapped.Add(new PdfReal(p.Y));
+            i++;
+        }
+        return mapped;
+    }
+
+    private double PointNumber(PdfObject value) => _reader.Resolve(value) switch
+    {
+        PdfInteger i => i.Value,
+        PdfReal r => r.Value,
+        _ => 0,
+    };
 
     /// <summary>Rotation matrix for the owning page (mirrors Page.RotationMatrix),
     /// computed from the inherited /Rotate and /MediaBox on the page dict.</summary>

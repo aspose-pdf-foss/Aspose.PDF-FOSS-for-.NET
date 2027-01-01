@@ -145,8 +145,8 @@ public sealed class Stamp
 
     /// <summary>Bind a <see cref="TextState"/> that overrides defaults when
     /// the stamp is text-typed. The text-stamp emitter honours its
-    /// RenderingMode (Tr), StrokingColor (RG) and ForegroundColor (rg);
-    /// font / size still come from the bound FormattedText.</summary>
+    /// RenderingMode (Tr), StrokingColor (RG) and ForegroundColor (rg), and the
+    /// font and size it names; one it does not name stays the bound FormattedText's.</summary>
     public void BindTextState(TextState textState) => _textState = textState;
 
     /// <summary>Set the size, in points, an image stamp is drawn at (and the pixel size a raw

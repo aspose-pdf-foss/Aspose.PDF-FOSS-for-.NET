@@ -24,6 +24,7 @@ public sealed partial class TextBuilder
             EmitFragmentBackground(fw.builder, fragment, seats);
             AppendSegmentRuns(fw.builder, fragment, seats, fw.fontResName, fw.fontSize,
                 fw.descentComp, fw.x, fw.y, addTrailingSpace);
+            if (rewrite is null) LinkSegments(seats, fragment);
         }
         else if (fragment.Segments.Count > 1 && SegmentStylesDiffer(fragment, fw.fontSize))
         {
@@ -74,23 +75,62 @@ public sealed partial class TextBuilder
 
     /// <summary>Seat every segment of <paramref name="fragment"/>. The first segment
     /// falls back to the fragment's own position; a later segment that was never
-    /// positioned sits at the origin.</summary>
+    /// positioned follows the segment before it on that segment's baseline, so the
+    /// fragment reads as the one line its segments spell (it sat at the page's origin).</summary>
     private static List<SegmentSeat> BuildSegmentSeats(TextFragment fragment, double fragX, double fragY)
     {
         var seats = new List<SegmentSeat>(fragment.Segments.Count);
-        var index = 0;
+        double nextX = fragX, baseline = fragY;
         foreach (var seg in fragment.Segments)
         {
             var (fs, fontData) = ResolveSegmentFace(fragment, seg);
             var lift = seg.SeatLift ??= SeatLift(fontData, fs);
-            var px = seg.Position?.XIndent ?? (index == 0 ? fragX : 0);
-            var py = seg.Position?.YIndent ?? (index == 0 ? fragY : 0);
+            var px = seg.Position?.XIndent ?? nextX;
+            var py = seg.Position?.YIndent ?? baseline;
             var fill = seg.TextState?.ForegroundColor ?? fragment.TextState.ForegroundColor;
-            seats.Add(new SegmentSeat(seg, seg.Text ?? string.Empty, px, py + lift, fs,
-                SeatLift(fontData, fs), fontData, fill));
-            index++;
+            var seat = new SegmentSeat(seg, seg.Text ?? string.Empty, px, py + lift, fs,
+                SeatLift(fontData, fs), fontData, fill);
+            seats.Add(seat);
+            nextX = px + SeatWidth(seat, fragment, seat.Text);
+            baseline = py;
         }
         return seats;
+    }
+
+    /// <summary>A segment that carries a hyperlink is a link over the box it is written in: a web address, or a
+    /// page of this document. Written once, when the fragment is appended to an upright page of its own (a rewrite
+    /// at save keeps the links the append made, and a fragment written into another writer's stream is that
+    /// writer's to link).</summary>
+    private void LinkSegments(List<SegmentSeat> seats, TextFragment fragment)
+    {
+        if (ContentSink is not null || _page.RotationQuarter != 0) return;
+        foreach (var seat in seats)
+        {
+            if (seat.Segment.Hyperlink is not { } link || seat.Text.Length == 0) continue;
+            var (x, baseline, w, _) = SeatBox(seat, fragment);
+            if (w <= 0) continue;
+            var (above, below) = LinkExtent(seat, fragment);
+            var box = new Rectangle(x, baseline - below, x + w, baseline + above);
+            if (link is WebHyperlink { Url: { Length: > 0 } url })
+                _page.Annotations.AddLinkAnnotation(box, url);
+            else if (link is LocalHyperlink { TargetPageNumber: > 0 } local)
+                _page.Annotations.AddLinkAnnotation(box, new Annotations.GoToAction(
+                    new Annotations.XYZExplicitDestination(local.TargetPageNumber, 0, 0, 0)));
+        }
+    }
+
+    /// <summary>How far a seat's link reaches above and below its baseline: its face's ascent and descent, as the
+    /// text it covers reads back.</summary>
+    private static (double above, double below) LinkExtent(in SegmentSeat seat, TextFragment fragment)
+    {
+        if (seat.FontData?.TtfData is { Length: > 12 } ttf && FontRepository.ReadTtfHheaExtent(ttf) is { ascent: > 0 } hhea)
+            return (hhea.ascent / 1000.0 * seat.FontSize, Math.Abs(hhea.descent) / 1000.0 * seat.FontSize);
+        var core = MapToStandard14(seat.Segment.TextState ?? fragment.TextState);
+        var ascent = Standard14Fonts.GetWrittenFaceAscent(core);
+        var descent = Standard14Fonts.GetWrittenFaceDescent(core);
+        return ascent > 0
+            ? (ascent / 1000.0 * seat.FontSize, Math.Abs(descent) / 1000.0 * seat.FontSize)
+            : (seat.FontSize * BackgroundEmHeight, 0);
     }
 
     /// <summary>Advance width of a seat's text in its own face.</summary>
@@ -101,6 +141,9 @@ public sealed partial class TextBuilder
         {
             if (seat.FontData is { TtfData: not null } fd) return fd.MeasureString(text, seat.FontSize);
             var name = seat.Segment.TextState?.FontName ?? fragment.TextState.FontName;
+            // (a face with no program of its own is written in the core face it maps to: that face's widths)
+            if (string.IsNullOrEmpty(name) || !Standard14Fonts.IsStandard14(name))
+                name = MapToStandard14(seat.Segment.TextState ?? fragment.TextState);
             if (!string.IsNullOrEmpty(name) && Standard14Fonts.IsStandard14(name))
             {
                 double w = 0;
@@ -183,7 +226,7 @@ public sealed partial class TextBuilder
             // order before the glyph lookup (a no-op for every other script). The
             // paragraph reads left to right, so each Arabic run flips in place and the
             // runs keep their logical order.
-            var segText = ArabicShaper.ShapeForLtrParagraph(seat.Text);
+            var segText = BidiReorderer.HebrewToVisual(ArabicShaper.ShapeForLtrParagraph(seat.Text));
             if (seat.FontData is { TtfData: not null })
             {
                 (resName, hexIds) = EnsureEmbeddedCIDFont(seat.FontData, segText);

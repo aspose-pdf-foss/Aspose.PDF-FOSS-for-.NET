@@ -36,7 +36,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
     /// <c>Resolution(75, 100)</c> get a non-square pixel grid. Width and height are
     /// computed independently — height ignored Y resolution before this overload existed.
     /// </summary>
-    internal RgbaBuffer RenderPage(Page page, int xDpi, int yDpi)
+    internal RgbaBuffer RenderPage(Page page, int xDpi, int yDpi, ICanvasContext? canvas = null)
     {
         // Ceiling overshoots integer-point pages by 1px because of FP rounding
         // (e.g. 792 * 150/72 evaluates to 1650.0000000002 in IEEE 754). Snap to
@@ -63,7 +63,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         // landscape page at 150 dpi: a uniform one-pixel horizontal disagreement between the
         // two rasterisers, over the whole page. GDI+ has passed the true scale here for a
         // while; this is the software half of that.
-        return RenderPageAtPixelSize(page, pixelW, pixelH, xDpi / 72.0, yDpi / 72.0);
+        return RenderPageAtPixelSize(page, pixelW, pixelH, xDpi / 72.0, yDpi / 72.0, canvas);
     }
 
     /// <summary>How far the requested canvas's vertical fit may drift from its horizontal one
@@ -86,9 +86,11 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
     /// from the canvas, which is what a caller that PINNED a pixel size wants; a caller that
     /// asked for a DPI passes the true scale so the truncated canvas does not shrink the page.</param>
     /// <param name="yScale">The vertical counterpart; see <paramref name="xScale"/>.</param>
-    internal RgbaBuffer RenderPageAtPixelSize(Page page, int pixelW, int pixelH, double? xScale = null, double? yScale = null)
+    internal RgbaBuffer RenderPageAtPixelSize(Page page, int pixelW, int pixelH, double? xScale = null, double? yScale = null,
+        ICanvasContext? canvas = null)
     {
         var px = new PixelPageRenderState();
+        px.canvas = canvas;
         px.page = page;
         px.pixelW = pixelW;
         px.pixelH = pixelH;
@@ -117,14 +119,16 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         // transparent, when the buffer starts (0, 0, 0, 0) as the GDI+ canvas does: the
         // compositor weights a backdrop by its own alpha, so content lands with its true
         // coverage and nothing is flattened onto white afterwards.
-        for (int i = 0; i < px.pixels.Length && !TransparentBackground; i += 4)
+        // Played onto a drawing surface, the paper is the surface's and the buffer stays clear:
+        // it is the layer of what this renderer still draws itself (see CanvasTarget).
+        if (canvas is not null && !TransparentBackground) PaintCanvasPaper(canvas, px.pixelW, px.pixelH);
+        if (canvas is null && (long)px.pixelW * px.pixelH > StripPixels)
         {
-            px.pixels[i] = 255;     // R
-            px.pixels[i + 1] = 255; // G
-            px.pixels[i + 2] = 255; // B
-            px.pixels[i + 3] = 255; // A
+            RenderPixelPageInStrips(px);
+            return new RgbaBuffer(px.pixels, px.pixelW, px.pixelH);
         }
 
+        if (canvas is null) LayPaper(px.pixels);
         RenderPixelPageContent(px);
         return new RgbaBuffer(px.pixels, px.pixelW, px.pixelH);
     }
@@ -322,7 +326,9 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         {
             if (ctx.IsContentHidden) return;
             ctx.ClipMask = state.ClipMask;
+            BeginLayerDraw(ctx, state.BlendMode);
             DrawXObject(ctx, name, state);
+            EndLayerDraw(ctx, state.BlendMode);
         };
 
         parser.OnPathPainted += (op, state, segments) =>
@@ -331,13 +337,18 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
             // Sync the rendering-time clip cache from the graphics-state stack before
             // every paint so any `Q` that restored an outer clip takes effect here.
             ctx.ClipMask = state.ClipMask;
-            DrawPath(ctx, segments, op, state);
+            PaintPath(ctx, segments, op, state);
         };
 
         parser.OnPathClipped += (evenOdd, state, segments) =>
         {
             // Always install clips, even inside hidden OCGs — clip state needs
             // to round-trip through Q/W/W*/Q regardless of drawing.
+            if (ctx.Target is not null)
+            {
+                ClipOnCanvas(ctx, segments, state, evenOdd);
+                return;
+            }
             InstallClipFromPath(ctx, segments, state, evenOdd);
         };
 
@@ -345,7 +356,9 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         {
             if (ctx.IsContentHidden) return;
             ctx.ClipMask = state.ClipMask;
+            BeginLayerDraw(ctx, state.BlendMode);
             DrawShading(ctx, name, state);
+            EndLayerDraw(ctx, state.BlendMode);
         };
 
         parser.OnInlineImage += (dict, data) =>
@@ -357,17 +370,31 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
             // here is the CTM at the BI operator — which for Type 3 glyphs is the
             // glyph's effective transform (FontMatrix × text rendering matrix).
             ctx.ClipMask = parser.State.ClipMask;
+            BeginLayerDraw(ctx, parser.State.BlendMode);
             DrawInlineImage(ctx, dict, data, parser.State);
+            EndLayerDraw(ctx, parser.State.BlendMode);
         };
 
         // A text clip becomes effective at ET and lasts until the enclosing Q, exactly like
         // a W-installed path clip - so it is written onto the graphics state, which q/Q
         // already save and restore. BT clears any half-collected shape from a text object
         // that never reached its ET.
+        // A drawing surface keeps its clip itself, so `q` and `Q` are passed on to it; what the
+        // pixel layer holds was drawn under the clip that is about to go and is handed over first.
+        // A `Q` with no `q` before it in this content is left alone, and a `q` left open is closed
+        // at the content's end, as the graphics state itself is.
+        var canvasSaves = 0;
         parser.OnOperator += (op, _, state) =>
         {
             if (op == "BT") { ctx.TextClipAccum = null; ctx.TextClipPaints = false; }
             else if (op == "ET") EndTextClip(ctx, state);
+            else if (ctx.Target is not null && op == "q") { ctx.Target.Canvas.Save(); canvasSaves++; }
+            else if (ctx.Target is not null && op == "Q" && canvasSaves > 0)
+            {
+                FlushPending(ctx);
+                ctx.Target.Canvas.Restore();
+                canvasSaves--;
+            }
         };
 
         parser.OnMarkedContentBegin += (tag, props) =>
@@ -399,6 +426,11 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         if (initialClipMask is not null) parser.State.ClipMask = initialClipMask;
 
         parser.Parse(contentBytes, ctx.FontDicts, null, extGStates, colorSpaces ?? ctx.ColorSpaces, ctx.Properties, ctx.Patterns);
+        for (; canvasSaves > 0; canvasSaves--)
+        {
+            FlushPending(ctx);
+            ctx.Target!.Canvas.Restore();
+        }
     }
 
     // ── Text rendering ──────────────────────────────────────────────

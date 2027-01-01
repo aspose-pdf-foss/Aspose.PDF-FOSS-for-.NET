@@ -115,6 +115,25 @@ public sealed partial class SoftwarePageRenderer
         /// composited (PDF 32000 §8.6.7). Resolved once per render - the marker is a
         /// document-level key, and probing it per image draw would reparse the info dict.</summary>
         public bool PdfXOverprintSim { get; set; }
+
+        /// <summary>The images whose ground the render notes (see <see cref="SoftwarePageRenderer.ImageGrounds"/>).</summary>
+        public Dictionary<PdfDictionary, ImageGround?>? ImageGrounds { get; set; }
+
+        /// <summary>The cleared layers the render's transparency groups draw on and hand back (see
+        /// <see cref="SoftwarePageRenderer.RentGroupLayer"/>); null where each group takes a new one.</summary>
+        public List<byte[]>? GroupLayers { get; set; }
+
+        /// <summary>The cleared clip masks the render's finished forms hand back (see
+        /// <see cref="SoftwarePageRenderer.RentClipMask"/>); null where each clip takes a new one.</summary>
+        public List<byte[]>? ClipMasks { get; set; }
+
+        /// <summary>The clip masks the paths of this context's content took from <see cref="ClipMasks"/>,
+        /// handed back when that content is drawn.</summary>
+        public List<byte[]> PathClips { get; } = new();
+
+        /// <summary>The context a transparency group is drawn on, its own pixels starting clear; null outside one.</summary>
+        public RenderContext? GroupGround { get; set; }
+
         public Dictionary<string, CidFontInfo?> CidFontInfos { get; } = new(StringComparer.Ordinal);
         // Per-font byte→GID map built from the PDF /Encoding /Differences glyph names
         // (resolved through the embedded font's name table). null = no usable map.
@@ -186,6 +205,10 @@ public sealed partial class SoftwarePageRenderer
         /// current path. Null means no clipping (the normal unmasked case).
         /// </summary>
         public byte[]? ClipMask { get; set; }
+
+        /// <summary>The drawing surface the page is played onto, where it is not rendered into
+        /// pixels alone (see <see cref="CanvasTarget"/>).</summary>
+        public CanvasTarget? Target { get; set; }
 
         /// <summary>
         /// Coverage being accumulated for a TEXT clip (Tr 4-7, PDF 32000 §9.3.6): the glyphs

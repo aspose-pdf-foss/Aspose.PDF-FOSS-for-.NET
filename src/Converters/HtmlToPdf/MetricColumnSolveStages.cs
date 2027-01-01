@@ -236,7 +236,7 @@ internal static partial class HtmlToPdfConverter
     /// what is left between their min-content and their pushed max-content - the surplus in
     /// proportion to the max, a shortfall in proportion to (max - min) - and when even their
     /// min-contents do not fit, they keep those and the percent columns shrink to the rest
-    /// (measured: a 72 % pair beside `Phone:` and `(866) 331-3925` under an 867 pt reasons grid
+    /// (measured: a 72 % pair beside `Phone:` and `(555) 010-0123` under an 867 pt reasons grid
     /// draws 290.16 / 47.70 / 65.14).</summary>
     private static void SolveUaPercentGridColumns(MetricTableState mt)
     {
@@ -497,6 +497,20 @@ internal static partial class HtmlToPdfConverter
     private static readonly Regex MetricColTagRx =
         new Regex(@"<col\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout);
 
+    /// <summary>Every column of the grid takes a class percent width from some plain cell, the shares adding up to
+    /// no more than the whole: the sheet lays the grid out by its shares.</summary>
+    private static bool ClassSharesCoverGrid(MetricTableState mt)
+    {
+        var shares = new double[mt.nCols];
+        foreach (var r in mt.rows)
+            for (var c = 0; c < Math.Min(r.Count, mt.nCols); c++)
+                if (r[c].ColSpan <= 1 && r[c].ClassWidthPct > 0) shares[c] = Math.Max(shares[c], r[c].ClassWidthPct);
+        return mt.nCols > 1 && shares.All(sh => sh > 0) && shares.Sum() <= WholeSharePct;
+    }
+
+    // the whole of a grid's width in percent shares (a hair over a hundred: `33.34%` thirds)
+    private const double WholeSharePct = 100.5;
+
     /// <summary>Scan every cell for its declared width and its natural minimum, column by column.</summary>
     private static void MeasureMetricColumnMinima(MetricTableState mt)
     {
@@ -510,6 +524,8 @@ internal static partial class HtmlToPdfConverter
         mt.colGroupPt = new double[mt.nCols];
         mt.colMinWidthPt = new double[mt.nCols];
         SeedMetricColumnsFromColGroup(mt);
+        // (a declared width only: an auto table's class shares stay calibrated - a form's 10 % label and input columns)
+        var classShares = mt.stdSerif && (mt.tablePct > 0 || mt.tableWpt > 0) && ClassSharesCoverGrid(mt);
         foreach (var r in mt.rows)
             for (var c = 0; c < r.Count; c++)
             {
@@ -535,7 +551,9 @@ internal static partial class HtmlToPdfConverter
                 // a UA form grid's class share is a share like the attribute's (measured on the
                 // test request: a `width: 50%` label class beside a 216 pt input column takes
                 // what the input leaves, 157.5 of the 375 span)
-                if (mt.mps.uaFormCells && r[c].ClassWidthPct > 0 && cSpan == 1)
+                // (...and so is the class share of a grid whose every column states one, the shares within the
+                //  whole: a dashboard's four `td.tile { width: 25% }` tiles stand equal, as a browser seats them)
+                if ((mt.mps.uaFormCells || classShares) && r[c].ClassWidthPct > 0 && cSpan == 1)
                     mt.colPct[c] = Math.Max(mt.colPct[c], r[c].ClassWidthPct);
                 if (r[c].WidthZero && cSpan == 1) mt.colZero[c] = true;
                 for (var k = 0; k < cSpan && c + k < mt.nCols; k++)

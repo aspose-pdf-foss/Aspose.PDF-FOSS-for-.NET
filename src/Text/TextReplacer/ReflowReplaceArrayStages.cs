@@ -26,6 +26,8 @@ public sealed partial class TextReplacer
             // re-extractable as "" (see the Tj branch above).
             if (KeepEmptyShowOperator)
                 rr.result.Write("() Tj"u8);
+            else
+                WriteDeletedAdvance(rr, arr, streamBytes, endPos, reader);
             _replacementCount++;
         }
         else if (AnchorTrailingOnReplace && replacement.Length == 0
@@ -39,7 +41,7 @@ public sealed partial class TextReplacer
             && WriteAnchoredTJSplit(rr.result, arr, search, replacement,
                 rr.currentToUnicode, rr.currentFontDict, rr.currentFontSize,
                 rr.tmA, rr.tmB, rr.tmC, rr.tmD, rr.tmTx, rr.tmTy, rr.tcSpacing, rr.twSpacing, reader,
-                NeedsTlmRestore(streamBytes, endPos)))
+                NeedsTlmRestore(streamBytes, endPos), rr.penMoved))
         {
             _replacementCount++;
         }
@@ -59,9 +61,11 @@ public sealed partial class TextReplacer
                     rr.currentToUnicode, rr.currentFontDict, rr.currentFontName, rr.currentFontSize,
                     rr.tmA, rr.tmB, rr.tmC, rr.tmD, rr.tmTx, rr.tmTy, rr.tcSpacing, rr.twSpacing, reader, pageDict,
                     NeedsTlmRestore(streamBytes, endPos),
-                    anchored: AnchorTrailingOnReplace, keepLead: _cutLead)))
+                    anchored: AnchorTrailingOnReplace, keepLead: _cutLead,
+                    keepRest: SwitchLosesText(tjReplacedText, replacement, rr.currentFontDict, reader),
+                    forcedFamily: ForcedCidFallbackFamily, preferredFamily: PreferredSubstituteFamily)))
                 WriteFontSwitchedReplacement(rr.result, tjReplacedText, rr.currentFontDict,
-                    rr.currentFontName, rr.currentFontSize, pageDict, reader, "Tj", AllowSubsetGlyphFallback, ForcedCidFallbackFamily);
+                    rr.currentFontName, rr.currentFontSize, pageDict, reader, "Tj", AllowSubsetGlyphFallback, ForcedCidFallbackFamily, PreferredSubstituteFamily);
             _replacementCount++;
         }
         else if (AnchorTrailingOnReplace
@@ -78,7 +82,7 @@ public sealed partial class TextReplacer
             && WriteAnchoredTJSplit(rr.result, arr, search, replacement,
                 rr.currentToUnicode, rr.currentFontDict, rr.currentFontSize,
                 rr.tmA, rr.tmB, rr.tmC, rr.tmD, rr.tmTx, rr.tmTy, rr.tcSpacing, rr.twSpacing, reader,
-                NeedsTlmRestore(streamBytes, endPos)))
+                NeedsTlmRestore(streamBytes, endPos), rr.penMoved))
         {
             // ReplaceAdjustment.None with trailing text: split the TJ and
             // re-anchor the tail at its ORIGINAL absolute Tm instead of a

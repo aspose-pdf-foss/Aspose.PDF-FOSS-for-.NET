@@ -262,8 +262,9 @@ public sealed partial class PdfToHtmlConverter
 
         // A show that STARTS past the page's right edge is invisible (an
         // off-page TouchUp leftover, clipped by the page rect) — it must not
-        // join a line and stretch the flow toward its phantom position.
-        if (styleReg is not null && sr.cssAngle == 0 && sr.posX > ct.frameWidth - 0.5)
+        // join a line and stretch the flow toward its phantom position. The edge
+        // is the shown box's: a cropped page's starts at its crop's left edge.
+        if (styleReg is not null && sr.cssAngle == 0 && sr.posX - pageLLX > ct.frameWidth - 0.5)
         {
             ct.pendingTjNum = 0;
             return false;

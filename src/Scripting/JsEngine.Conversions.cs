@@ -31,6 +31,7 @@ internal sealed partial class JsEngine
         bool => "boolean",
         double => "number",
         string => "string",
+        JsSymbol => "symbol",
         JsFunction => "function",
         _ => "object",
     };
@@ -49,6 +50,12 @@ internal sealed partial class JsEngine
     {
         if (value is not JsObject o) return value;
         if (o is JsPrimitiveObject boxed) return boxed.Primitive;
+        if (o.Get(ToPrimitiveSymbol.Key) is JsFunction own)
+        {
+            return own.Call(o, new object?[] { hint }) is var primitive and not JsObject
+                ? primitive
+                : throw TypeError("Cannot convert object to primitive value");
+        }
         bool stringFirst = hint == "string" || (hint == "default" && o is JsDateObject);
         foreach (var name in stringFirst ? new[] { "toString", "valueOf" } : new[] { "valueOf", "toString" })
         {
@@ -66,6 +73,7 @@ internal sealed partial class JsEngine
         null => 0,
         bool b => b ? 1 : 0,
         string s => StringToNumber(s),
+        JsSymbol => throw TypeError("Cannot convert a Symbol value to a number"),
         JsObject => ToNumber(ToPrimitive(value, "number")),
         _ => ToNumber(FromClr(value)),
     };
@@ -77,6 +85,7 @@ internal sealed partial class JsEngine
         bool b => b ? "true" : "false",
         null => "null",
         JsUndefined => "undefined",
+        JsSymbol => throw TypeError("Cannot convert a Symbol value to a string"),
         JsObject => ToString(ToPrimitive(value, "string")),
         _ => ToString(FromClr(value)),
     };
@@ -89,6 +98,8 @@ internal sealed partial class JsEngine
 
     public static uint ToUint32(double d)
     {
+        // (a whole number an int holds - a byte, an index, a flag word - needs no division)
+        if (d >= int.MinValue && d <= int.MaxValue && (int)d == d) return unchecked((uint)(int)d);
         if (double.IsNaN(d) || double.IsInfinity(d)) return 0;
         double m = Math.Truncate(d) % TwoTo32;
         if (m < 0) m += TwoTo32;
@@ -109,6 +120,7 @@ internal sealed partial class JsEngine
         (bool x, bool y) => x == y,
         (JsUndefined, JsUndefined) or (null, null) => true,
         (JsObject x, JsObject y) => ReferenceEquals(x, y),
+        (JsSymbol x, JsSymbol y) => ReferenceEquals(x, y),
         _ => false,
     };
 
@@ -127,8 +139,8 @@ internal sealed partial class JsEngine
             {
                 case (string, double) or (bool, _): a = ToNumber(a); continue;
                 case (double, string) or (_, bool): b = ToNumber(b); continue;
-                case (JsObject, double or string): a = ToPrimitive(a); continue;
-                case (double or string, JsObject): b = ToPrimitive(b); continue;
+                case (JsObject, double or string or JsSymbol): a = ToPrimitive(a); continue;
+                case (double or string or JsSymbol, JsObject): b = ToPrimitive(b); continue;
                 default: return false;
             }
         }
@@ -140,18 +152,18 @@ internal sealed partial class JsEngine
         switch (op)
         {
             case JsBinaryOp.Add: return Add(l, r);
-            case JsBinaryOp.Equal: return LooseEquals(l, r);
-            case JsBinaryOp.NotEqual: return !LooseEquals(l, r);
-            case JsBinaryOp.StrictEqual: return StrictEquals(l, r);
-            case JsBinaryOp.StrictNotEqual: return !StrictEquals(l, r);
-            case JsBinaryOp.Less: return LessThan(l, r) == true;
-            case JsBinaryOp.Greater: return LessThan(r, l) == true;
-            case JsBinaryOp.LessEqual: return LessThan(r, l) == false;
-            case JsBinaryOp.GreaterEqual: return LessThan(l, r) == false;
+            case JsBinaryOp.Equal: return JsBoolean.Of(LooseEquals(l, r));
+            case JsBinaryOp.NotEqual: return JsBoolean.Of(!LooseEquals(l, r));
+            case JsBinaryOp.StrictEqual: return JsBoolean.Of(StrictEquals(l, r));
+            case JsBinaryOp.StrictNotEqual: return JsBoolean.Of(!StrictEquals(l, r));
+            case JsBinaryOp.Less: return JsBoolean.Of(LessThan(l, r) == true);
+            case JsBinaryOp.Greater: return JsBoolean.Of(LessThan(r, l) == true);
+            case JsBinaryOp.LessEqual: return JsBoolean.Of(LessThan(r, l) == false);
+            case JsBinaryOp.GreaterEqual: return JsBoolean.Of(LessThan(l, r) == false);
             case JsBinaryOp.In:
                 if (r is not JsObject o) throw TypeError("Cannot use 'in' operator to search for '" + ToString(l) + "' in " + ToString(r));
-                return o.HasProperty(ToPropertyKey(l));
-            case JsBinaryOp.InstanceOf: return InstanceOf(l, r);
+                return JsBoolean.Of(o.HasProperty(ToPropertyKey(l)));
+            case JsBinaryOp.InstanceOf: return JsBoolean.Of(InstanceOf(l, r));
             default: return NumericBinary(op, ToNumber(l), ToNumber(r));
         }
     }
@@ -171,12 +183,12 @@ internal sealed partial class JsEngine
         JsBinaryOp.BitAnd => (double)(ToInt32(x) & ToInt32(y)),
         JsBinaryOp.BitOr => (double)(ToInt32(x) | ToInt32(y)),
         JsBinaryOp.BitXor => (double)(ToInt32(x) ^ ToInt32(y)),
-        JsBinaryOp.Less => x < y,
-        JsBinaryOp.Greater => x > y,
-        JsBinaryOp.LessEqual => x <= y,
-        JsBinaryOp.GreaterEqual => x >= y,
-        JsBinaryOp.Equal or JsBinaryOp.StrictEqual => x == y,
-        JsBinaryOp.NotEqual or JsBinaryOp.StrictNotEqual => x != y,
+        JsBinaryOp.Less => JsBoolean.Of(x < y),
+        JsBinaryOp.Greater => JsBoolean.Of(x > y),
+        JsBinaryOp.LessEqual => JsBoolean.Of(x <= y),
+        JsBinaryOp.GreaterEqual => JsBoolean.Of(x >= y),
+        JsBinaryOp.Equal or JsBinaryOp.StrictEqual => JsBoolean.Of(x == y),
+        JsBinaryOp.NotEqual or JsBinaryOp.StrictNotEqual => JsBoolean.Of(x != y),
         _ => null,
     };
 
@@ -215,7 +227,18 @@ internal sealed partial class JsEngine
 
     internal bool InstanceOf(object? value, object? type)
     {
-        if (type is not JsFunction f) throw TypeError("Right-hand side of 'instanceof' is not callable");
+        if (HasInstanceKeyed && type is JsObject asked && asked.Get(HasInstanceSymbol.Key) is JsFunction answer
+            && !ReferenceEquals(answer, OrdinaryHasInstance))
+            return ToBoolean(answer.Call(type, new[] { value }));
+        if (type is not JsFunction) throw TypeError("Right-hand side of 'instanceof' is not callable");
+        return IsInstanceOf(value, type);
+    }
+
+    /// <summary>What instanceof answers for a function with no answer of its own: whether the function's
+    /// prototype stands among the value's prototypes. Nothing is an instance of what is no function.</summary>
+    private bool IsInstanceOf(object? value, object? type)
+    {
+        if (type is not JsFunction f) return false;
         while (f is JsBoundFunction bound) f = bound.Target;
         if (value is not JsObject o) return false;
         if (f.Get("prototype") is not JsObject prototype) throw TypeError("Function has non-object prototype in instanceof check");

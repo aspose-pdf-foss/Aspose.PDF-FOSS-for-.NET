@@ -83,6 +83,25 @@ public sealed partial class TextFragmentAbsorber
         // strip-clipped multi-pass pages): search matches report Invisible when
         // every spanned run is hidden, same as full extraction.
         (sf.laterInk, sf.clippedAway, sf.runBoxArea) = ComputeLaterInkOcclusion(sf.rawFragments);
+        // (a page set in clipped column pieces reads its lines across the pieces; which ink is later is read in the
+        // order the page draws it, so the verdicts travel with their runs)
+        var (inPieces, source) = InPieceOrder(sf.rawFragments);
+        if (source is not null)
+        {
+            sf.rawFragments = inPieces;
+            sf.laterInk = source.Select(i => sf.laterInk[i]).ToArray();
+            sf.clippedAway = source.Select(i => sf.clippedAway[i]).ToArray();
+            sf.runBoxArea = source.Select(i => sf.runBoxArea[i]).ToArray();
+        }
+        // (a page that draws its foot first reads it last)
+        var (footLast, footSource) = FootReadLast(sf.rawFragments);
+        if (footSource is not null)
+        {
+            sf.rawFragments = footLast;
+            sf.laterInk = footSource.Select(i => sf.laterInk[i]).ToArray();
+            sf.clippedAway = footSource.Select(i => sf.clippedAway[i]).ToArray();
+            sf.runBoxArea = footSource.Select(i => sf.runBoxArea[i]).ToArray();
+        }
         // Phase 1: Build the concatenated text and character-to-run mapping
         (sf.concatenated, sf.charToRun, sf.runStartChar, sf.bidiPerm, sf.foldMap) = BuildConcatenatedText(sf.rawFragments);
         if (SearchDebug)
@@ -102,13 +121,13 @@ public sealed partial class TextFragmentAbsorber
                 if (!RegexResults.TryGetValue(rx, out var bucket))
                     RegexResults[rx] = bucket = new TextFragmentCollection();
                 var rxPre = _fragments.Count;
-                EmitMatches(sf, BuildMatchesFor(rx, sf.concatenated), rxPre);
+                EmitMatchesOrRowMatches(sf, text => BuildMatchesFor(rx, text));
                 for (var fi = rxPre; fi < _fragments.Count; fi++)
                     bucket.Add(_fragments.GetInternal(fi));
             }
             return;
         }
-        EmitMatches(sf, BuildMatches(sf.concatenated), sf.preCountAll);
+        EmitMatchesOrRowMatches(sf, BuildMatches);
     }
 
     /// <summary>
@@ -300,7 +319,7 @@ public sealed partial class TextFragmentAbsorber
     private static MatchCollection BuildMatchesCore(string text, string searchPhrase,
         bool isRegex, bool caseSensitive, bool wholeWord)
     {
-        var phrase = FoldForSearch(searchPhrase);
+        var phrase = FoldForSearch(WithUnknownGlyphsAsRead(searchPhrase));
         // For non-regex search, strip trailing \r that may come from splitting \r\n text by \n.
         // Newline sentinels are excluded from concatenated text in phrase mode, so trailing
         // \r would cause a false mismatch.

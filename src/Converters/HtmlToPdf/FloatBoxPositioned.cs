@@ -114,6 +114,24 @@ internal static partial class HtmlToPdfConverter
         return legacy is "always" or "left" or "right" or "page" || modern is "page" or "left" or "right";
     }
 
+    /// <summary>Is the block the document's first content: nothing but white space, and elements that draw
+    /// nothing, stands before it or before any element it is in? A break asked for before such a block opens no
+    /// sheet - the margins above it may have moved the cursor, but a browser prints no empty sheet ahead of it.</summary>
+    private static bool FbLeadsTheDocument(HtmlNode el)
+    {
+        for (var node = el; node.Parent is { } parent; node = parent)
+            foreach (var sibling in parent.Children)
+            {
+                if (ReferenceEquals(sibling, node)) break;
+                if (sibling.Tag.Length == 0 ? !string.IsNullOrWhiteSpace(sibling.Text) : !FbDrawsNothing(sibling.Tag)) return false;
+            }
+        return true;
+    }
+
+    /// <summary>An element of the document's head, or a script: it puts nothing on a sheet.</summary>
+    private static bool FbDrawsNothing(string tag) =>
+        tag is "head" or "title" or "meta" or "link" or "style" or "script" or "base" or "noscript";
+
     /// <summary>Does the column claim keep this block on one sheet: `page-break-inside: avoid`,
     /// `break-inside: avoid` (or avoid-page)? A block no taller than a sheet then moves whole.</summary>
     private static bool FbAvoidsBreakInside(FbState fb, HtmlNode el)

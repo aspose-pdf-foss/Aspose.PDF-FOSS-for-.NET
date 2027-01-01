@@ -66,7 +66,14 @@ public partial class Table
             : null;
 
         // (a row painted as a band was filled once for the whole row already)
-        rc.bgColor = rc.cell.BackgroundColor ?? (rc.row.BackgroundIsBand ? null : rc.row.BackgroundColor);
+        // (a translucent cell colour lets its row's colour show through, so the row's is laid under it)
+        var rowColor = rc.row.BackgroundIsBand ? null : rc.row.BackgroundColor;
+        if (rowColor is not null && rc.cell.BackgroundColor is { AByte: < byte.MaxValue })
+        {
+            rc.bgColor = rowColor;
+            FillCellBackground(rc, rc.cellX);
+        }
+        rc.bgColor = rc.cell.BackgroundColor ?? rowColor;
         if (rc.bgColor is not null)
         {
             FillCellBackground(rc, rc.cellX);

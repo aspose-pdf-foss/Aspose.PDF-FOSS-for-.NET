@@ -44,6 +44,32 @@ public sealed partial class Document
         return true;
     }
 
+    /// <summary>
+    /// The document's logical structure as XML. Of a form that asks its reader to build the pages, the structure
+    /// the file carries is that of the notice to wait which stands in for them, and the XML said "Please wait..."
+    /// and nothing of the form. Such a form is exported as a reader shows it: laid out, its structure read off
+    /// the pages it makes. That is done on a copy - the document stays the form it is, pages, packets and tree.
+    /// </summary>
+    private byte[] StructureXml()
+    {
+        if (!AwaitsXfaLayout || IsEncrypted) return Tagged.TaggedXmlExporter.Export(this);
+        // Each step is read back from a save: the pages a layout made, and the marks a tagging put into them, are
+        // in the content streams only once written.
+        byte[] laidOut, tagged;
+        using (var form = new Document(new MemoryStream(ToArray(), writable: false)))
+        {
+            form.Flatten();
+            laidOut = form.ToArray();
+        }
+        using (var shown = new Document(new MemoryStream(laidOut, writable: false)))
+        {
+            Tagged.AutoTagger.Apply(shown, AutoTaggingSettings.Default);
+            tagged = shown.ToArray();
+        }
+        using var read = new Document(new MemoryStream(tagged, writable: false));
+        return Tagged.TaggedXmlExporter.Export(read);
+    }
+
     /// <summary>The page a reader of page content works on: the page itself, or - for a page a
     /// form's layout has replaced - the form's page of the same number.</summary>
     internal static Page PageToRead(Page page)

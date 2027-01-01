@@ -22,6 +22,9 @@ internal sealed class ShowCodespace
 
     internal static readonly ShowCodespace TwoByte = new(new[] { (0, 0xFFFF, DefaultCodeBytes) });
 
+    /// <summary>One byte per code, as a simple font's show strings are cut (9.6.2).</summary>
+    internal static readonly ShowCodespace OneByte = new(new[] { (0, (int)byte.MaxValue, 1) });
+
     /// <summary>Per font dictionary: a page's runs ask once per run, the CMap is read once.</summary>
     private static readonly ConditionalWeakTable<PdfDictionary, ShowCodespace> Known = new();
 
@@ -62,6 +65,54 @@ internal sealed class ShowCodespace
         }
         return read;
     }
+
+    /// <summary>The national CMaps by their code pages: a byte up to 0x80 is a code of its own, any other leads one of two
+    /// bytes - but for the half-width katakana Shift-JIS has between its lead bytes.</summary>
+    private static readonly ShowCodespace National = new(new[] { (0, 0x80, 1), (0x8100, 0xFEFF, DefaultCodeBytes) });
+    private static readonly ShowCodespace ShiftJis = new(new[] { (0, 0x80, 1), (0xA0, 0xDF, 1), (0x8100, 0x9FFF, DefaultCodeBytes), (0xE000, 0xFCFF, DefaultCodeBytes) });
+    private const int ShiftJisCodepage = 932;
+
+    /// <summary>As <see cref="Of"/>, with the national CMaps a font may name - KSC-EUC, GBK-EUC, RKSJ, B5 - cut as text
+    /// extraction cuts them, ASCII in one byte and the rest in two.</summary>
+    internal static ShowCodespace? OfShown(PdfDictionary? fontDict, PdfReader? reader)
+    {
+        if (fontDict?.GetName("Subtype") != "Type0") return null;
+        return CidFontInfo.CodepageForCMapName(fontDict.GetName("Encoding")) switch
+        {
+            0 => Of(fontDict, reader),
+            ShiftJisCodepage => ShiftJis,
+            _ => National,
+        };
+    }
+
+    /// <summary>The byte at which the first <paramref name="chars"/> characters of a show string end. The codes are
+    /// decoded one by one: a code may read as several characters, or as none.</summary>
+    internal static int ByteOffset(byte[] bytes, int chars, ShowCodespace? codes, Func<byte[], string> decode)
+    {
+        codes ??= OneByte;
+        int at = 0, read = 0;
+        while (at < bytes.Length && read < chars)
+        {
+            var length = Math.Max(1, codes.CodeLength(bytes, at));
+            read += decode(bytes[at..(at + length)]).Length;
+            at += length;
+        }
+        return at;
+    }
+
+    /// <summary>How many codes the bytes hold.</summary>
+    internal int CountCodes(byte[] bytes)
+    {
+        if (IsTwoByte) return bytes.Length / DefaultCodeBytes;
+        var count = 0;
+        for (var at = 0; at < bytes.Length; at += Math.Max(1, CodeLength(bytes, at))) count++;
+        return count;
+    }
+
+    /// <summary>How any font's show strings are cut: one byte per code for a simple font, a composite font's
+    /// CMap codespace; null when no font is given.</summary>
+    internal static ShowCodespace? OfFont(PdfDictionary? fontDict, PdfReader? reader) =>
+        fontDict is null ? null : Of(fontDict, reader) ?? OneByte;
 
     /// <summary>The codespace ranges a CMap program declares; null when it declares none.</summary>
     private static ShowCodespace? Parse(byte[] program)

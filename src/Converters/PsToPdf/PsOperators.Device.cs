@@ -352,6 +352,10 @@ internal sealed partial class PsInterpreter
             return;
         }
 
+        // An operator that fails leaves its operands on the stack (PLRM 3.11.1): a prolog that asks for a
+        // resource inside `stopped` pops the two itself when there is none.
+        i.Push(key);
+        i.Push(PsValue.LiteralName(category));
         throw new PsErrorException("undefinedresource", "/" + KeyText(key) + " /" + category);
     }
 
@@ -402,13 +406,19 @@ internal sealed partial class PsInterpreter
         return PsValue.Dict(dict);
     }
 
+    /// <summary>The font types this interpreter builds (PLRM 3.9.3, the implicit FontType category):
+    /// composite, Type 1, user-defined and TrueType. A program asks before it sends a TrueType font's
+    /// tables, and skips to the end of them - or of the file - when the answer is no.</summary>
+    private static readonly int[] BuiltFontTypes = { 0, 1, 3, 42 };
+
     private static void ResourceStatusOperator(PsInterpreter i)
     {
         var category = i.PopName();
         var key = i.Pop();
         var known = i.ResourceCategory(category).TryGet(key, out _) ||
                     (category == "Font" && i.Fonts != null && i.Fonts.Knows(KeyText(key))) ||
-                    (category == "Category" && StandardCategories.Contains(KeyText(key)));
+                    (category == "Category" && StandardCategories.Contains(KeyText(key))) ||
+                    (category == "FontType" && key.Type == PsType.Integer && Array.IndexOf(BuiltFontTypes, (int)key.Number) >= 0);
         if (!known)
         {
             i.Push(false);
@@ -692,8 +702,9 @@ internal sealed partial class PsInterpreter
         {
             var start = program.Position;
             var rest = program.Read(program.Available);
-            var piece = SubFile(rest, eodCount, eodString);
-            program.Position = piece.Length < rest.Length ? start + piece.Length + eodString.Length : start + rest.Length;
+            var marker = MarkerAsTheSourceEndsItsLines(rest, eodString);
+            var piece = SubFile(rest, eodCount, marker);
+            program.Position = piece.Length < rest.Length ? start + piece.Length + marker.Length : start + rest.Length;
             i.Push(PsValue.File(new PsFile(piece)));
             return;
         }
@@ -730,6 +741,23 @@ internal sealed partial class PsInterpreter
             for (var k = 0; k < many.Length; k++)
                 if (many[k].Text is { } each) names.Add(each);
         return names;
+    }
+
+    /// <summary>The end marker of a sub-file of the program's own source, as that source ends its lines: a
+    /// marker written with a line feed (`(%End\n)`) that the source never holds, because the file came through
+    /// a transfer that made each line end a carriage return and a line feed, or a carriage return alone, is
+    /// looked for with that line end. Left as written, the skip ran to the end of the file and the page
+    /// it was to draw stayed blank.</summary>
+    private static byte[] MarkerAsTheSourceEndsItsLines(byte[] source, byte[] marker)
+    {
+        const byte lineFeed = (byte)'\n', carriageReturn = (byte)'\r';
+        if (marker.Length < 2 || marker[^1] != lineFeed || marker[^2] == carriageReturn) return marker;
+        if (source.AsSpan().IndexOf(marker) >= 0) return marker;
+        var stem = marker.AsSpan(0, marker.Length - 1);
+        byte[] withBoth = [.. stem, carriageReturn, lineFeed];
+        if (source.AsSpan().IndexOf(withBoth) >= 0) return withBoth;
+        byte[] withReturn = [.. stem, carriageReturn];
+        return source.AsSpan().IndexOf(withReturn) >= 0 ? withReturn : marker;
     }
 
     /// <summary>What a SubFileDecode filter reads of <paramref name="data"/>: everything up to the

@@ -16,7 +16,25 @@ internal static class TextShaper
     private const uint MaskHalf = 1u << 4;
     private const uint MaskPstf = 1u << 5;
     private const uint MaskCjct = 1u << 6;
+    private const uint MaskAbvf = 1u << 7;
     private const uint MaskAll = uint.MaxValue;
+
+    /// <summary>The mask of a glyph only the features of the whole run may touch.</summary>
+    private const uint MaskGeneral = 1u;
+
+    // Khmer: the forms of what is joined to the base, in the order the script's model fixes. The syllable is
+    // put in visual order BEFORE they run - the face's rules are written for that order.
+    private static readonly (string tag, uint mask)[] KhmerSyllableFeatures =
+    {
+        ("pref", MaskPref),
+        ("blwf", MaskBlwf),
+        ("abvf", MaskAbvf),
+        ("pstf", MaskPstf),
+        ("cfar", MaskAll),
+    };
+
+    private static readonly string[] KhmerPresentationFeatures =
+        { "pres", "abvs", "blws", "psts", "clig", "calt", "liga" };
 
     private static readonly (string tag, uint mask)[] SyllableFeatures =
     {
@@ -125,7 +143,12 @@ internal static class TextShaper
     /// needs no shaping or the font carries no rules for it — the caller then keeps its
     /// straight cmap mapping.
     /// </summary>
-    internal static ushort[]? Shape(byte[] ttf, string text, Func<int, ushort> glyphOf)
+    internal static ushort[]? Shape(byte[] ttf, string text, Func<int, ushort> glyphOf) =>
+        ShapeClusters(ttf, text, glyphOf)?.Select(g => g.Glyph).ToArray();
+
+    /// <summary>As <see cref="Shape"/>, each glyph with the index in <paramref name="text"/> of the first
+    /// character it stands for (its cluster): a glyph made of several characters keeps the first one's.</summary>
+    internal static (ushort Glyph, int Cluster)[]? ShapeClusters(byte[] ttf, string text, Func<int, ushort> glyphOf)
     {
         if (string.IsNullOrEmpty(text) || !IndicShaper.NeedsShaping(text)) return null;
         OtfLayout? layout;
@@ -172,7 +195,8 @@ internal static class TextShaper
             var end = SyllableEnd(buf, start);
             var id = syllableScripts.Count;
             syllableScripts.Add(ScriptOfCluster(text, buf, start));
-            MarkSyllable(buf, start, end, id);
+            if (syllableScripts[id] == IndicShaper.KhmerScriptTag) MarkAndOrderKhmerSyllable(buf, start, end, id);
+            else MarkSyllable(buf, start, end, id);
             start = end;
         }
 
@@ -181,7 +205,7 @@ internal static class TextShaper
         foreach (var scriptTag in ScriptsPresent(text))
         {
             if (!scripts.Contains(scriptTag)) continue;
-            foreach (var (tag, mask) in SyllableFeatures)
+            foreach (var (tag, mask) in scriptTag == IndicShaper.KhmerScriptTag ? KhmerSyllableFeatures : SyllableFeatures)
                 foreach (var lk in layout.LookupsForFeature("GSUB", scriptTag, tag))
                     gsub.ApplyLookup(buf, lk, mask);
         }
@@ -193,7 +217,8 @@ internal static class TextShaper
             if (id < 0) { i++; continue; }
             var j = i;
             while (j < buf.Count && buf[j].Syllable == id) j++;
-            Reorder(buf, i, j);
+            // (a Khmer syllable was ordered before its forms were substituted)
+            if (syllableScripts[id] != IndicShaper.KhmerScriptTag) Reorder(buf, i, j);
             i = j;
         }
 
@@ -203,14 +228,14 @@ internal static class TextShaper
             foreach (var scriptTag in ScriptsPresent(text))
             {
                 if (!scripts.Contains(scriptTag)) continue;
-                foreach (var feat in PresentationFeatures)
+                foreach (var feat in scriptTag == IndicShaper.KhmerScriptTag ? KhmerPresentationFeatures : PresentationFeatures)
                     foreach (var lk in layout.LookupsForFeature("GSUB", scriptTag, feat))
                         gsub.ApplyLookup(buf, lk, MaskAll);
             }
         }
 
-        var result = new ushort[buf.Count];
-        for (var i = 0; i < buf.Count; i++) result[i] = buf[i].Glyph;
+        var result = new (ushort Glyph, int Cluster)[buf.Count];
+        for (var i = 0; i < buf.Count; i++) result[i] = (buf[i].Glyph, buf[i].Cluster);
         return result;
     }
 
@@ -312,6 +337,39 @@ internal static class TextShaper
                 g.Mask = MaskPstf | MaskBlwf | MaskCjct;
         }
 
+    }
+
+    /// <summary>
+    /// A Khmer syllable: its first glyph is the base and everything after it is joined to it, so the forms
+    /// below, above and after the base may reach those glyphs and not the base. The syllable is put in visual
+    /// order at once: a coeng with RO goes to its start, where the form before the base is made of the two,
+    /// and after it every vowel sign drawn before the base, which so stands first of all.
+    /// </summary>
+    private static void MarkAndOrderKhmerSyllable(List<ShapedGlyph> buf, int start, int end, int id)
+    {
+        if (end - start <= 0) return;
+        for (var i = start; i < end; i++)
+        {
+            buf[i].Syllable = id;
+            buf[i].Mask = i == start ? MaskGeneral : MaskGeneral | MaskBlwf | MaskAbvf | MaskPstf;
+        }
+        for (var i = start + 1; i + 1 < end; i++)
+        {
+            if (buf[i].Category != IndicShaper.CatVirama || buf[i + 1].Category != IndicShaper.CatRa) continue;
+            buf[i].Mask |= MaskPref;
+            buf[i + 1].Mask |= MaskPref;
+            var pair = buf.GetRange(i, 2);
+            buf.RemoveRange(i, 2);
+            buf.InsertRange(start, pair);
+            break;
+        }
+        for (var i = start + 1; i < end; i++)
+        {
+            if (buf[i].Category != IndicShaper.CatMatraPre) continue;
+            var sign = buf[i];
+            buf.RemoveAt(i);
+            buf.Insert(start, sign);
+        }
     }
 
     /// <summary>

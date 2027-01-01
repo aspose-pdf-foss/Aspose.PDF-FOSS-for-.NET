@@ -165,6 +165,100 @@ public class PrintingConversionTests
         Assert.Equal(10, printerSettings.ToPage);
     }
 
+    /// <summary>A conversion of the job's own fields asks nothing of a printer, so it works on a host that has no
+    /// printer subsystem at all. It did, until the default page began to be held against the printer's own: off
+    /// Windows that comparison failed loading the system's print libraries, and the whole conversion with it.</summary>
+    [Fact]
+    public void TheJobsOwnFieldsGoAcrossOnAnyHost()
+    {
+        // Every field the conversion reads is set here: one left unset is asked of the driver, on any host.
+        var native = new NativePrinterSettings
+        {
+            Collate = true,
+            Copies = 3,
+            Duplex = NativeDuplex.Vertical,
+            MaximumPage = 100,
+            MinimumPage = 0,
+            PrinterName = "Test Printer",
+            FromPage = 2,
+            ToPage = 5,
+            PrintRange = NativePrintRange.SomePages,
+            PrintToFile = true,
+            PrintFileName = "job.ps",
+        };
+
+        var settings = native.ToAsposePrinterSettings();
+
+        Assert.True(settings.Collate);
+        Assert.Equal(3, settings.Copies);
+        Assert.Equal(Duplex.Vertical, settings.Duplex);
+        Assert.Equal("Test Printer", settings.PrinterName);
+        Assert.Equal((2, 5), (settings.FromPage, settings.ToPage));
+        Assert.Equal(PrintRange.SomePages, settings.PrintRange);
+        Assert.True(settings.PrintToFile);
+        Assert.Equal("job.ps", settings.PrintFileName);
+    }
+
+    /// <summary>The settings of an installed printer, or null on a machine with none: the default page of
+    /// System.Drawing settings answers from the driver, so these cases need one.</summary>
+    private static NativePrinterSettings? InstalledPrinter()
+    {
+        foreach (string name in NativePrinterSettings.InstalledPrinters)
+        {
+            var settings = new NativePrinterSettings { PrinterName = name };
+            if (settings.IsValid) return settings;
+        }
+        return null;
+    }
+
+    [WindowsOnlyFact]
+    public void ToAsposePrinterSettings_CarriesWhatTheCallerSetOnTheDefaultPage()
+    {
+        // A job sent to a tray, turned and on another paper printed from the default tray, upright, on the
+        // default paper: the default page did not cross the conversion at all.
+        if (InstalledPrinter() is not { } native) return;
+        var page = native.DefaultPageSettings;
+        var landscape = !page.Landscape;
+        page.Landscape = landscape;
+        page.Margins = new NativeMargins(11, 22, 33, 44);
+        var paper = new NativePaperSize("Slip", 321, 654);
+        page.PaperSize = paper;
+        NativePaperSource? tray = null;
+        foreach (NativePaperSource source in native.PaperSources)
+            if (source.RawKind != page.PaperSource.RawKind) tray = source;
+        if (tray is not null) page.PaperSource = tray;
+
+        var converted = native.ToAsposePrinterSettings().DefaultPageSettings;
+
+        Assert.Equal(landscape, converted.Landscape);
+        Assert.False(converted.IsDefaultLandscape);
+        Assert.Equal((11, 22, 33, 44), (converted.Margins.Left, converted.Margins.Right, converted.Margins.Top, converted.Margins.Bottom));
+        Assert.True(converted.MarginsGiven);
+        Assert.Equal((321, 654), (converted.PaperSize.Width, converted.PaperSize.Height));
+        if (tray is not null)
+        {
+            Assert.False(converted.IsDefaultPaperSource);
+            Assert.Equal(tray.RawKind, converted.PaperSource.RawKind);
+        }
+    }
+
+    [WindowsOnlyFact]
+    public void ToAsposePrinterSettings_LeavesTheDriversOwnPageDefaultsUnsaid()
+    {
+        // The driver's inch of margin, its tray and its paper are not the caller's choice: said across, they
+        // would override a job that names none of them.
+        if (InstalledPrinter() is not { } native) return;
+
+        var converted = native.ToAsposePrinterSettings().DefaultPageSettings;
+
+        Assert.False(converted.MarginsGiven);
+        Assert.True(converted.IsDefaultPaperSource);
+        Assert.True(converted.IsDefaultPaperSize);
+        Assert.True(converted.IsDefaultLandscape);
+        Assert.True(converted.IsDefaultColor);
+        Assert.True(converted.IsDefaultPrinterResolution);
+    }
+
     [WindowsOnlyFact]
     public void PageSettings_MarginsAndFlagsRoundTripThroughNative()
     {

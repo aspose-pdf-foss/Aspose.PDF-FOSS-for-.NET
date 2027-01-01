@@ -50,7 +50,7 @@ public partial class TextFragment : BaseParagraph
         seg.TextState.HorizontalScaling = TextState.HorizontalScaling;
         seg.TextState.IsBold = TextState.IsBold;
         seg.TextState.IsItalic = TextState.IsItalic;
-        seg.TextState.RenderingMode = TextState.RenderingMode;
+        seg.TextState.SetRenderingModeQuiet(TextState.RenderingMode);
         seg.TextState.Font = TextState.Font;
         // From here on the segment reports the fragment's face, size and colour
         // until it is given its own.
@@ -95,7 +95,19 @@ public partial class TextFragment : BaseParagraph
     /// fallback (see <see cref="RedressAfterExplicitFontAssignment"/>); null outside it.</summary>
     private string? _pendingCidRedressFamily;
 
-    public new VerticalAlignment VerticalAlignment { get; set; } = VerticalAlignment.Top;
+    public new VerticalAlignment VerticalAlignment
+    {
+        get => _verticalAlignment;
+        set { _verticalAlignment = value; VerticalAlignmentTouched = true; }
+    }
+    private VerticalAlignment _verticalAlignment = VerticalAlignment.Top;
+
+    /// <summary>True when the caller set <see cref="VerticalAlignment"/>: the default reads as the top, and a
+    /// consumer that centres a fragment naming no alignment (a shape's label) has to tell the two apart.</summary>
+    internal bool VerticalAlignmentTouched { get; private set; }
+
+    /// <summary>The fragment's text was replaced: the words it shows are no longer the words it was read with.</summary>
+    internal bool TextReplaced { get; private set; }
 
     /// <summary>
     /// The text content. Setting this property replaces the text in the PDF content stream
@@ -117,6 +129,7 @@ public partial class TextFragment : BaseParagraph
             // NoCharacterAction.ThrowException (opt-in): reject replacement text the
             // fragment's font can't represent, before mutating anything.
             ThrowIfFontLacksGlyph(value);
+            TextReplaced = true;
 
             // ★ What is being replaced in the CONTENT STREAM is the text as DRAWN, which
             // for an RTL fragment is not what Text reports: Text is the reading order, the
@@ -184,6 +197,10 @@ public partial class TextFragment : BaseParagraph
                         break;
                     }
 
+            // A caller who chose a mode has it; one who chose none keeps every clip but the text's own box.
+            var clipsLeftToDefault = !expandClips && _textEditOptions is not { ClippingPathsProcessingExplicit: true }
+                && !_segments.Any(s0 => s0.TextEditOptions.ClippingPathsProcessingExplicit);
+
             string? switchedFontFamily = null;
             Rectangle? rtlRect = null;
             var rewroteAcrossRuns = false;
@@ -221,8 +238,8 @@ public partial class TextFragment : BaseParagraph
                 // the invisible render mode so emptying it (fragment.Text = "")
                 // doesn't strip the visible copy (see DeleteFromContent).
                 int? reqRenderMode = TextState is { RenderingMode: TextRenderingMode.Invisible } ? 3 : null;
-                var drawn = DrawnForm(WithoutLineBreaks(value));
-                var replacer = new TextReplacer { ForcedCidFallbackFamily = _pendingCidRedressFamily, AllowSubsetGlyphFallback = allowFallback, ReflowLineOnReplace = reflowLine, AnchorTrailingOnReplace = !reflowLine, RequiredRenderMode = reqRenderMode,
+                var drawn = DrawnForm(WithoutLineBreaks(KeepingStatedRest(value)));
+                var replacer = new TextReplacer { TargetLine = TextState.SourceLine, ForcedCidFallbackFamily = _pendingCidRedressFamily, PreferredSubstituteFamily = CustomReplacementFamily, AllowSubsetGlyphFallback = allowFallback, ReflowLineOnReplace = reflowLine, AnchorTrailingOnReplace = !reflowLine, RequiredRenderMode = reqRenderMode,
                     // AdjustSpaceWidth re-seats the rest of the line by the change in
                     // ADVANCE. A page that states each glyph off a relative Td chain
                     // carries no absolute placement for the pass below to patch, so the
@@ -256,110 +273,19 @@ public partial class TextFragment : BaseParagraph
                 }
                 else
                     targetYs.Add(null);
-                // Absorber fragments map to whole show-operators, so per candidate Y
-                // first look for an operator whose ENTIRE text equals the fragment.
-                // This pins the edit to the fragment's own operator when the same words
-                // also occur INSIDE a longer operator on the same line (emptying a
-                // "Lorem Ipsum" heading must not eat the mid-sentence "Lorem Ipsum" of
-                // a sibling fragment, and a whitespace-only fragment must not match the
-                // spaces inside every neighbouring operator). Substring matching runs
-                // as a second sweep — except for whitespace-only text, where it would
-                // only cause the space-eating collapse the whole-op pass prevents.
-                // The whole-op pass is additionally X-scoped: a table row repeats the
-                // same short cell text ("(", "58", …) as one operator per cell at the
-                // SAME baseline Y, and only the fragment's own X tells them apart.
-                // Run the X-scoped sweep first, then relax X (a fragment whose X
-                // drifted from the op's Tm origin — CTM scaling — must still match).
-                // The relaxed sweep edits one operator: a fragment whose run an earlier edit of the line
-                // shifted is no longer at its X, and every other cell of the row reading the same text is.
-                foreach (var tx in new double?[] { _position?.XIndent, null })
-                {
-                    replacer.ReplaceFirstOnly = tx is null && _position is not null;
-                    foreach (var ty in targetYs)
-                    {
-                        replacer.TargetX = tx;
-                        replacer.TargetY = ty;
-                        replacer.MatchWholeOperator = true;
-                        replacer.Replace(SourcePage, oldText, drawn);
-                        if (replacer.ReplacementCount > 0) break;
-                    }
-                    if (replacer.ReplacementCount > 0 || _position is null) break;
-                }
-                replacer.ReplaceFirstOnly = false;
-                replacer.TargetX = null;
-                // The substring sweep edits the occurrence that starts at the fragment's own X: a label
-                // "n" drawn at the start of "n Vorsorgevereinbarungen" is one of every "n" on its line.
-                // Only a fragment no measured occurrence starts at falls back to the line-wide sweep.
-                foreach (var ox in new double?[] { _position?.XIndent, null })
-                {
-                    if (replacer.ReplacementCount > 0 || oldText.Trim().Length == 0) break;
-                    replacer.OccurrenceX = ox;
-                    foreach (var ty in targetYs)
-                    {
-                        replacer.TargetY = ty;
-                        replacer.MatchWholeOperator = false;
-                        replacer.Replace(SourcePage, oldText, drawn);
-                        if (replacer.ReplacementCount > 0) break;
-                    }
-                    if (ox is null) break;
-                }
-                replacer.OccurrenceX = null;
+                (replacer, rewroteAcrossRuns) = RewriteRun(replacer, oldText, drawn, targetYs);
 
-                // Fallback: if simple replace found nothing, try cross-operator replacement
-                // (handles text split across TJ/Tj operators). Not gated on segment count:
-                // the absorber COALESCES a one-character-per-operator producer into a single
-                // segment, so a single-segment fragment can still span many operators.
-                // (a right-to-left match drawn as several runs is rewritten run by run below)
-                if (replacer.ReplacementCount == 0 && (_segments.Count > 1 || oldText.Length > 1) && !(ReadsRightToLeft && _segments.Count > 1))
-                {
-                    var crossReplacer = new TextReplacer { ForcedCidFallbackFamily = _pendingCidRedressFamily, AllowSubsetGlyphFallback = allowFallback, ReflowLineOnReplace = reflowLine, AnchorTrailingOnReplace = !reflowLine, RequiredRenderMode = reqRenderMode,
-                        ShiftFollowersByAdvance = adjustAction == TextReplaceOptions.ReplaceAdjustment.AdjustSpaceWidth };
-                    foreach (var ty in targetYs)
-                    {
-                        crossReplacer.TargetY = ty;
-                        crossReplacer.ReplaceWithCrossOperator(SourcePage, oldText, drawn);
-                        if (crossReplacer.ReplacementCount > 0) break;
-                    }
-                    if (crossReplacer.ReplacementCount > 0)
-                        (replacer, rewroteAcrossRuns) = (crossReplacer, true); // use cross result
-                }
-
-                // Fallback: if the combined text wasn't found AND the fragment uses a CID
-                // font (common for Arabic/CJK where text spans multiple content stream
-                // operators), replace segment-by-segment. The first non-trivial segment
+                // Fallback: if the combined text wasn't found (Arabic/CJK text spanning several
+                // operators, the letters of a turned word placed one by one), replace
+                // segment-by-segment. The first non-trivial segment
                 // receives the new text; remaining segments are cleared.
                 // A DELETION takes this path for any multi-segment fragment: a match
                 // assembled X-ordered from out-of-stream-order runs (back-jump splice)
                 // has no contiguous operator text to find, but each segment maps to a
                 // concrete run and wipes cleanly on its own.
-                if (replacer.ReplacementCount == 0 && _segments.Count > 1
-                    && (IsCidFontFragment() || value.Length == 0 || ReadsRightToLeft))
+                if (replacer.ReplacementCount == 0 && _segments.Count > 1)
                 {
-                    var firstSeg = true;
-                    foreach (var s in _segments)
-                    {
-                        if (string.IsNullOrWhiteSpace(s.Text)) continue;
-                        // Scope each segment wipe to the segment's own position — an
-                        // UNSCOPED single-char segment ('M' from a per-glyph vertical
-                        // run) deletes its letter from every operator on the page,
-                        // leaving fallback-font remnants no later delete can match.
-                        // Whole-op scoped first (a segment maps to a concrete run),
-                        // then scoped substring, then Y-only (X drifts under CTM
-                        // scaling) — never page-wide.
-                        var segY = (s.BaselinePosition ?? s.Position)?.YIndent;
-                        var segX = s.Position?.XIndent;
-                        var found = false;
-                        foreach (var (mx, mo) in new (double?, bool)[]
-                                 { (segX, true), (segX, false), (null, false) })
-                        {
-                            var segReplacer = new TextReplacer
-                            { TargetY = segY, TargetX = mx, MatchWholeOperator = mo, RequiredRenderMode = reqRenderMode, AllowSubsetGlyphFallback = allowFallback && ReadsRightToLeft };
-                            segReplacer.Replace(SourcePage, s.Text, firstSeg ? drawn : "");
-                            if (segReplacer.ReplacementCount > 0) { found = true; break; }
-                            if (segY is null) break; // no geometry at all: single unscoped try
-                        }
-                        if (found) firstSeg = false;
-                    }
+                    RewritePieceByPiece(drawn, reqRenderMode, allowFallback);
                 }
 
                 // Deletion-only last resort: a fragment with EDGE whitespace (" .") can
@@ -429,14 +355,18 @@ public partial class TextFragment : BaseParagraph
                 // (re W/W* n) around the replaced operator would clip a wider
                 // replacement to the OLD text's box; widen any such clip so the new
                 // text paints fully.
-                if (expandClips && _position is { } cpos
+                // With no mode chosen, only a clip that ends where the replaced text ended grows: it was
+                // the old text's own box, and kept at that it cuts the new text off where the old one ended.
+                if ((expandClips || (clipsLeftToDefault && preRect is not null)) && _position is { } cpos
                     && TextState.Font is { } clipFont && TextState.FontSize > 0)
                 {
                     double neededW;
                     try { neededW = clipFont.MeasureString(value, TextState.FontSize); }
                     catch { neededW = -1; }
-                    if (neededW > 0)
-                        ExpandTightClipsAround(SourcePage, cpos.XIndent, cpos.YIndent, neededW);
+                    // (text that is no wider than what it replaced cannot newly pass the clip that held it)
+                    if (neededW > 0 && (expandClips || neededW > preRect!.Width + ClipFitSlackPt))
+                        ExpandTightClipsAround(SourcePage, cpos.XIndent, cpos.YIndent, neededW,
+                            expandClips ? null : preRect!.URX);
                 }
             }
             else if (Form is not null)
@@ -444,7 +374,7 @@ public partial class TextFragment : BaseParagraph
                 // The fragment was extracted via TextFragmentAbsorber.Visit(XForm), so
                 // its producing operator lives in the Form XObject's content stream
                 // (SourcePage is null). Edit that stream rather than no-op.
-                new TextReplacer().Replace(Form, oldText, value);
+                new TextReplacer().Replace(Form, oldText, KeepingStatedRest(value));
             }
 
             // Reset segments to a single segment with the new text
@@ -722,7 +652,9 @@ public partial class TextFragment : BaseParagraph
     /// </summary>
     public new HorizontalAlignment HorizontalAlignment { get; set; } = HorizontalAlignment.Left;
 
-    /// <summary>The bounding rectangle of this text fragment on the page.</summary>
+    /// <summary>The bounding rectangle of this text fragment on the page. On a turned page (/Rotate) of text read from
+    /// the document it is given in the displayed space, as a reader sees the page; an annotation made from it is added
+    /// with <c>page.Annotations.Add(annotation, true)</c>, which takes it to the page's own space.</summary>
     public Rectangle? Rectangle
     {
         get
@@ -763,7 +695,8 @@ public partial class TextFragment : BaseParagraph
     }
     private Rectangle? _rectangle;
 
-    /// <summary>The text position.</summary>
+    /// <summary>The text position. On a turned page (/Rotate) of text read from the document it is given in the
+    /// displayed space, as <see cref="Rectangle"/> is.</summary>
     public Position? Position
     {
         // Never return null: hand back a lazily-created (0,0) Position so callers can
@@ -797,6 +730,7 @@ public partial class TextFragment : BaseParagraph
         {
             PostAbsorbDx += value.XIndent - oldPos.XIndent;
             PostAbsorbDy += value.YIndent - oldPos.YIndent;
+            TextState.SourceLine = TextState.SourceLine?.Moved();
         }
         // Reposition all segments relative to the new position.
         // Preserve their relative offsets from the fragment's previous position.
@@ -967,9 +901,14 @@ public partial class TextFragment : BaseParagraph
             if (_segments is null || _segments.Count == 0) return _text;
             var sb = new System.Text.StringBuilder();
             foreach (var seg in _segments)
-                sb.Append(seg.Text);
+                sb.Append(seg.ContentText);
             return sb.Length == 0 ? _text : sb.ToString();
         }
     }
+
+    /// <summary>The new text with what stands beside the old one in a span that states both: the glyphs of a stated
+    /// text are written again as a whole.</summary>
+    private string KeepingStatedRest(string value) => _segments is not { Count: > 0 } ? value
+        : _segments[1].StatedSource?.Before + value + _segments[_segments.Count].StatedSource?.After;
 
 }

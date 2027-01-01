@@ -99,18 +99,39 @@ public sealed partial class Document : IDisposable
     private void ResolveFontsAndAutoTag(PdfAConvertState pa)
     {
         pa.fontsResolved = CheckFontEmbedding(pa.options);
+        // A simple TrueType font's show of a code the embedded program has no glyph for (ISO 19005-2/-3
+        // 6.2.11.8): read once the fonts are embedded, since the embedding may give a font its program.
+        if (!pa.isPdfX && pa.part is "2" or "3")
+        {
+            _notdefTrueTypePass = true;
+            foreach (var page in Pages)
+                try { RemoveNotdefGlyphShows(page, pa.options, pa.strip); }
+                catch { /* unparsable content: leave the page as-is */ }
+            _notdefTrueTypePass = false;
+            _notdefTrueTypeTests = null;
+        }
 
         // 11a. Implementation limits (probed contract; ISO 19005-1 §6.1.12 /
         // ISO 19005-2 §6.1.13): graphics-state nesting deeper than 28 across the
-        // page→form call chain and show strings longer than the per-part character
+        // page→form call chain is repaired where the states are saved back to back;
+        // nesting of distinct states and show strings longer than the per-part character
         // limit are baked into the content and UNFIXABLE — they mark the conversion
         // failed. PDF/A-1 additionally flags object-level fractional reals beyond
         // ±32767 (convertable: the fraction truncates toward zero).
+        if (pa.part is "1" or "2" && pa.fix) CollapseRepeatedSaves(pa);
         if (pa.part is "1" or "2")
             CheckImplementationLimits(pa.options.ConversionLog, pa.part, repairReals: true);
+        // Integers and names past the limits all three parts share are repaired where they stand.
+        if (pa.part is "1" or "2" or "3" && pa.fix && !pa.isPdfX)
+            ApplyContentRules(pa.part, pa.options.ConversionLog, repair: true, cutStrings: pa.strip);
 
-        pa.autoTag = pa.options.AutoTaggingSettings is { EnableAutoTagging: true } || pa.conformance == "A";
-        if (pa.fix && pa.autoTag)
+        // A level-A target tags unless the caller turned auto-tagging off: then the document's
+        // structure is left as it is, and one a level-A file cannot do without is a problem the
+        // conversion does not repair.
+        var tagging = pa.options.AutoTaggingSettings;
+        var declined = tagging is { EnableAutoTaggingStated: true, EnableAutoTagging: false };
+        pa.autoTag = tagging is { EnableAutoTagging: true } || (pa.conformance == "A" && !declined);
+        if (pa.fix && (pa.autoTag || pa.conformance == "A"))
         {
             // The tagging the level-A conversion is about to synthesise REPAIRS real
             // violations of the source — the log must still carry them (the measured
@@ -123,6 +144,7 @@ public sealed partial class Document : IDisposable
                     Rule = "StructureTree",
                     Clause = pa.part == "1" ? "6.8.3.3" : "6.7.3.3",
                     Description = "Catalog shall have struct tree root entry",
+                    Convertable = pa.autoTag,
                 });
             if (_reader.ResolveDict(_reader.Catalog.Get("MarkInfo")) is null)
                 pa.options.ConversionLog.Add(new PdfAViolation
@@ -130,6 +152,7 @@ public sealed partial class Document : IDisposable
                     Rule = "MarkInfo",
                     Clause = pa.part == "1" ? "6.8.2.2" : "6.7.2.2",
                     Description = "Catalog shall have MarkInfo entry",
+                    Convertable = pa.autoTag,
                 });
             // ISO 19005-1 §6.8.3.4 (parts 2/3: §6.7.3.4): every non-standard structure
             // type must be role-mapped to a functionally equivalent standard type. One
@@ -141,6 +164,7 @@ public sealed partial class Document : IDisposable
             // dc:title onto /Info so the validator's title check is satisfied.
             if (pa.conformance == "A" && string.IsNullOrEmpty(Info.Title))
                 Info.Title = string.IsNullOrEmpty(pa.meta.Get("dc:title")) ? "Untitled" : pa.meta.Get("dc:title");
+            if (!pa.autoTag) return;
             // Auto-tagging asked for replaces any tree. A level-A target alone keeps a complete
             // tree in a document this library produced (its /Info producer names it); a tree
             // from another producer, a partial one, or none is tagged afresh.
@@ -221,6 +245,7 @@ public sealed partial class Document : IDisposable
         {
             if (pa.part == "1") ReportInvalidFontProgramSubtypes(pa.options);
             CheckPageImages(pa);
+            if (pa.part == "1" && pa.fix) SettlePartOneSoftMasks(pa);
             // Parts 2 and 3 state the colour rule as clause 6.2.4.3; the OutputIntent the
             // conversion just added is the one the check reads.
             if (pa.part is "2" or "3") ReportUnmatchedDeviceColorSpaces(pa.options);
@@ -293,6 +318,7 @@ public sealed partial class Document : IDisposable
             foreach (var page in Pages)
                 try { RemoveNotdefGlyphShows(page, pa.options, pa.strip); }
                 catch { /* unparsable content: leave the page as-is */ }
+        if (!pa.isPdfX && pa.strip) RemoveNamelessFontSelections();
         _notdefEncodings = null;
         _notdefCidFonts = null;
 
@@ -543,6 +569,7 @@ public sealed partial class Document : IDisposable
                 SetVersion(pa.floor);
             }
         }
+        if (pa.fix && pa.part is "1" or "2" or "3") LeavePdf20(pa);
         // PDF/A-3 alone is stamped at ISO 32000-1's 1.7 — a PDF/A-3 conversion reports
         // 1.7 whatever it started from, while PDF/A-2 keeps the document's own version.
         // The catalog /Version takes precedence over the header when reading, so it has
@@ -554,6 +581,23 @@ public sealed partial class Document : IDisposable
             if (_reader.Catalog.Get("Version") is not null)
                 _reader.Catalog.Set("Version", new PdfName("1.7"));
         }
+    }
+
+    /// <summary>Parts 1 to 3 are written against PDF 1.4 and 1.7 (ISO 19005-2/-3 6.1.2: the header states 1.0 to
+    /// 1.7), so a PDF 2.0 source comes down to its part's version, in the header, the catalog and the packet.</summary>
+    private void LeavePdf20(PdfAConvertState pa)
+    {
+        if (string.Compare(SavedVersion, "2.0", StringComparison.Ordinal) < 0) return;
+        var version = pa.part == "1" ? "1.4" : "1.7";
+        pa.options.ConversionLog.Add(new PdfAViolation
+        {
+            Rule = "PdfVersion",
+            Clause = "6.1.2",
+            Description = $"PDF version {SavedVersion} is above {version} (maximum for PDF/A-{pa.part}).",
+        });
+        SetVersion(version);
+        if (_reader.Catalog.Get("Version") is not null) _reader.Catalog.Set("Version", new PdfName(version));
+        if (GetOrCreateMetadata() is var packet && packet.ContainsKey("pdf:PDFVersion")) packet.Set("pdf:PDFVersion", version);
     }
 
     /// <summary>The PDF/A or PDF/X part and conformance the target names; true when the target needs no conversion, false when a part-4 target sits on a pre-2.0 document, otherwise null to continue.</summary>
@@ -624,10 +668,16 @@ public sealed partial class Document : IDisposable
             if (!pa.fix) return CheckFontEmbedding(pa.options);
             // A form that is dynamic XFA alone is refused before anything is changed.
             if (!AdmitXfaForUa(pa)) return false;
+            // A document without a structure of its own is tagged unless the caller said not to: tags
+            // are what PDF/UA is about, and a level-A PDF/A conversion tags such a document too. One the
+            // caller asked to tag is tagged afresh; a structure an author made, whole or in part, is kept.
+            var tagging = pa.options.AutoTaggingSettings;
+            var autoTag = tagging is { EnableAutoTagging: true }
+                || (tagging is not { EnableAutoTaggingStated: true } && !HasStructureElements());
             // The log names what the SOURCE was missing, read before the repairs below
-            // rewrite it.
+            // rewrite it; content left untagged is one of them when the conversion tags it.
             foreach (var problem in Optimization.PdfAValidator.ReportPdfUaConversion(this).Violations)
-                pa.options.ConversionLog.Add(problem);
+                pa.options.ConversionLog.Add(autoTag && problem.Rule == "UaUntaggedContent" ? problem.Repaired() : problem);
             // A title the source does not state is written EMPTY rather than invented: the
             // document has no title, and saying so is what a reader needs to know. A natural
             // language is not invented either - the conversion has no way to know what the
@@ -671,9 +721,9 @@ public sealed partial class Document : IDisposable
             ReportNotdefReferencesForUa(pa.options);
             RepairCidToGidMaps();
             RepairCidSystemInfo(pa.options);
-            if (pa.options.AutoTaggingSettings is { EnableAutoTagging: true })
+            if (autoTag)
             {
-                Tagged.AutoTagger.Apply(this, pa.options.AutoTaggingSettings);
+                Tagged.AutoTagger.Apply(this, tagging ?? AutoTaggingSettings.Default);
                 StateTaggingLanguage();
             }
             RetagStructRootAsDocument();
@@ -780,6 +830,10 @@ public sealed partial class Document : IDisposable
         // mirror entry already present (probed: 0x01/0x04/0x0B/0x1F → ' ',
         // while tab — XML-valid — survives; both Info and dc:* read back
         // sanitized after the conversion is saved).
+        // An /Info string present but empty states nothing, and no packet mirrors an empty value (6.7.3 asks the two
+        // to agree): the entry goes.
+        foreach (var key in EmptiedInfoKeys)
+            if (Info.GetRawString(key) is "") Info.Remove(key);
         if (SanitizeXmlText(Info.Title) is { } st && st != Info.Title) Info.Title = st;
         if (SanitizeXmlText(Info.Author) is { } sa && sa != Info.Author) Info.Author = sa;
         if (SanitizeXmlText(Info.Subject) is { } ss && ss != Info.Subject) Info.Subject = ss;
@@ -822,12 +876,15 @@ public sealed partial class Document : IDisposable
             pa.meta.Set("dc:description", Info.Subject);
         // ISO 19005-1 6.7.3: /Author and /Creator are the same values as dc:creator (one entry)
         // and xmp:CreatorTool, and where a packet left by another tool disagrees the /Info
-        // value is kept. An /Author present but empty is mirrored as one empty entry.
+        // value is kept.
         if (Info.GetRawString("Author") is { } author && !XmpHolds(pa.meta, "dc:creator", author))
             pa.meta.Set("dc:creator", author);
         if (!string.IsNullOrEmpty(Info.Creator) && !XmpHolds(pa.meta, "xmp:CreatorTool", Info.Creator))
             pa.meta.Set("xmp:CreatorTool", Info.Creator);
     }
+
+    // The /Info strings a packet mirrors.
+    private static readonly string[] EmptiedInfoKeys = ["Title", "Author", "Subject", "Keywords"];
 
     private static bool XmpHolds(XmpMetadata meta, string key, string value) =>
         meta.ContainsKey(key) && meta.Get(key) == value;

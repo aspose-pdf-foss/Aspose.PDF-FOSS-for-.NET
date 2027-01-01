@@ -126,12 +126,20 @@ public sealed partial class PdfToHtmlConverter
                 var mid = $"svgmask{++ct.imageSink.MaskSeq}";
                 var msx = (mr.X1 - mr.X0) / mr.PxW;
                 var msy = (mr.Y1 - mr.Y0) / mr.PxH;
+                // The mask is read in the space of the group it masks. The sidecar's wrapper flips the
+                // y axis, so there the raster's top row sits at the region's PDF top and runs down the
+                // axis. The inline wrapper keeps y top-down and each painted element flips itself: the
+                // group does not, so the region is stated top-down - written in PDF's y, a fade at the
+                // foot of a picture lay mirrored across the page's middle.
+                var maskTop = ct.authoredPathShape ? (int)ct.pageHeight - mr.Y1 : mr.Y0;
+                var rowStep = ct.authoredPathShape ? msy : -msy;
+                var firstRow = ct.authoredPathShape ? maskTop : mr.Y1;
                 ct.svgPaths.Append(
                     $"<mask id=\"{mid}\" maskUnits=\"userSpaceOnUse\" " +
-                    $"x=\"{F(mr.X0)}\" y=\"{F(mr.Y0)}\" " +
+                    $"x=\"{F(mr.X0)}\" y=\"{F(maskTop)}\" " +
                     $"width=\"{F(mr.X1 - mr.X0)}\" height=\"{F(mr.Y1 - mr.Y0)}\">" +
                     $"<image x=\"0\" y=\"0\" width=\"{mr.PxW}\" height=\"{mr.PxH}\" " +
-                    $"transform=\"matrix({F(msx)} 0 0 {F(-msy)} {F(mr.X0)} {F(mr.Y1)})\" " +
+                    $"transform=\"matrix({F(msx)} 0 0 {F(rowStep)} {F(mr.X0)} {F(firstRow)})\" " +
                     $"xlink:href=\"{maskUrl}\" /></mask>" +
                     $"<g mask=\"url(#{mid})\">");
                 ct.maskGroupOpen = true;

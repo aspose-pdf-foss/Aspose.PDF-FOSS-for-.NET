@@ -17,12 +17,15 @@ private sealed class PageAnalysisState
     // The body text size is the most common line size; any distinct larger size is a
     // heading. Heading levels rank the distinct heading sizes largest→smallest.
     public double bodySize;
+    // The boxes of the page's formulas set round fractions: a line of one is no heading, whatever its size.
+    public List<Aspose.Pdf.Rectangle> formulas = [];
     // The usual distance between consecutive body lines; a clearly larger one ends a paragraph.
     public double pitch;
     // The right edge of the page's text.
     public double margin;
     // Per column (its right edge): whether its body lines are justified.
     public Dictionary<double, bool> justifiedColumns = new();
+    public bool? indexPage; // whether the page is an index's (see AutoTagger.IsIndexPage); null until asked
     // Tables come from ruling lines or aligned columns; their cell text is excluded from the
     // paragraph/heading flow and a single Table block is emitted at the table's position.
     public List<(Aspose.Pdf.Rectangle region, int rows, int cols)> tables = null!;

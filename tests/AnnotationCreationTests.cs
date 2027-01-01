@@ -221,6 +221,42 @@ public class AnnotationCreationTests
         Assert.Equal(3, read.NormalAppearance!.Contents.Count);
     }
 
+    /// <summary>An annotation given in the displayed space of a turned page has its whole geometry taken to the page's
+    /// own: the quads, the lines and the ink drawn stand in its rectangle, and it is painted as one added plainly.</summary>
+    [Theory]
+    [InlineData(Rotation.on90)]
+    [InlineData(Rotation.on180)]
+    [InlineData(Rotation.on270)]
+    public void AnAnnotationAddedInTheDisplayedSpaceTakesItsGeometryAlong(Rotation rotation)
+    {
+        using var doc = Document.Open(PdfBuilder.BuildMinimal());
+        var page = doc.Pages[1];
+        page.Rotate = rotation;
+        var shown = new Rectangle(100, 200, 300, 220);
+        var ends = new[] { new Point(100, 200), new Point(300, 220) };
+        page.Annotations.Add(new HighlightAnnotation(page, shown), true);
+        page.Annotations.Add(new LineAnnotation(page, shown, ends[0], ends[1]), true);
+        page.Annotations.Add(new PolylineAnnotation(page, shown, ends), true);
+        page.Annotations.Add(new InkAnnotation(page, shown, (System.Collections.Generic.IList<Point[]>)new[] { ends }), true);
+
+        using var saved = Document.Open(doc.ToArray());
+        var expected = page.RotationMatrix.Reverse().Transform(shown);
+        var read = saved.Pages[1].Annotations;
+        AssertSpans(expected, ((HighlightAnnotation)read[1]).QuadPoints);
+        Assert.NotNull(read[1].NormalAppearance);
+        AssertSpans(expected, new[] { ((LineAnnotation)read[2]).Starting, ((LineAnnotation)read[2]).Ending });
+        AssertSpans(expected, ((PolylineAnnotation)read[3]).Vertices);
+        AssertSpans(expected, ((InkAnnotation)read[4]).InkList[0]);
+    }
+
+    private static void AssertSpans(Rectangle expected, Point[] points)
+    {
+        Assert.Equal(expected.LLX, points.Min(p => p.X), 2);
+        Assert.Equal(expected.LLY, points.Min(p => p.Y), 2);
+        Assert.Equal(expected.URX, points.Max(p => p.X), 2);
+        Assert.Equal(expected.URY, points.Max(p => p.Y), 2);
+    }
+
     [Fact]
     public void OnlyAWatermarkIsGivenAnAppearanceToDrawInto()
     {

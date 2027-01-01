@@ -11,9 +11,9 @@ public sealed partial class SoftwarePageRenderer
     /// shadings painted through the outline of each line - selected a pixel here and there or
     /// none, and the lines came out broken or not at all. Such a figure is thickened about its
     /// outline to one pixel across, which a mask of centres always holds; a figure that encloses
-    /// nothing still selects nothing.
+    /// nothing still selects nothing. Answers the rows the thickening may have painted in.
     /// </summary>
-    private static void WidenThinClip(RenderContext ctx, IReadOnlyList<PathCommand> segments, double[] ctm, byte[] mask)
+    private static (int rowStart, int rowEnd) WidenThinClip(RenderContext ctx, IReadOnlyList<PathCommand> segments, double[] ctm, byte[] mask)
     {
         EdgeTable? band = null;
         var figure = new List<(double X, double Y)>();
@@ -54,7 +54,7 @@ public sealed partial class SoftwarePageRenderer
             }
         }
         EndFigure();
-        if (band is not null) ScanlineFiller.BuildMask(band, mask, ctx.PixelW, ctx.PixelH, evenOdd: false);
+        return band is not null ? ScanlineFiller.BuildMask(band, mask, ctx.PixelW, ctx.PixelH, evenOdd: false) : (0, 0);
     }
 
     /// <summary>Adds a band of the given half width about every edge of the closed figure.</summary>

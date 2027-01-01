@@ -76,44 +76,66 @@ internal static partial class CffToTrueType
     /// substitute face covering exactly the codepoints the document draws.</summary>
     /// <param name="vertical">The face's ascent and descent in the program's units, for its line metrics (hhea,
     /// OS/2); null takes them from the extent of the glyphs the subset holds.</param>
+    /// <param name="emptyAdvances">The advance, in the program's units, of a character that names
+    /// <see cref="EmptyGlyph"/>: the room the document gives it. Characters of one advance share a glyph; a
+    /// character not listed takes the advance of a glyph the source does not measure.</param>
     public static byte[]? BuildSubset(IGlyphOutlineSource src, Dictionary<int, int> uniToSrcGid,
-        (short Ascent, short Descent)? vertical = null)
+        (short Ascent, short Descent)? vertical = null, IReadOnlyDictionary<int, int>? emptyAdvances = null)
     {
         if (uniToSrcGid.Count == 0) return null;
         var srcGids = new List<int> { 0 };
         var srcToNew = new Dictionary<int, int> { [0] = 0 };
+        var emptyOfAdvance = new Dictionary<int, int>();
+        var advances = new Dictionary<int, int>();
         var cmap = new Dictionary<int, int>();
         foreach (var (uni, sg) in uniToSrcGid)
         {
-            if (sg <= 0) continue;
-            if (!srcToNew.TryGetValue(sg, out var ng))
+            if (sg <= 0 && sg != EmptyGlyph) continue;
+            var advance = 0;
+            var measured = sg == EmptyGlyph && emptyAdvances is not null && emptyAdvances.TryGetValue(uni, out advance) && advance > 0;
+            var known = measured ? emptyOfAdvance : srcToNew;
+            var key = measured ? advance : sg;
+            if (!known.TryGetValue(key, out var ng))
             {
                 ng = srcGids.Count;
                 srcGids.Add(sg);
-                srcToNew[sg] = ng;
+                known[key] = ng;
+                if (measured) advances[ng] = advance;
             }
             cmap[uni] = ng;
         }
         if (cmap.Count == 0) return null;
-        return Build(new RemappedOutlineSource(src, srcGids, cmap), srcGids.Count, cmap, vertical);
+        return Build(new RemappedOutlineSource(src, srcGids, cmap, advances), srcGids.Count, cmap, vertical);
     }
+
+    /// <summary>The source glyph a character of <see cref="BuildSubset"/> names to get a glyph of its own that paints
+    /// nothing, for a character the face must draw as nothing when the source has no such glyph to give it.</summary>
+    public const int EmptyGlyph = int.MinValue;
 
     private sealed class RemappedOutlineSource : IGlyphOutlineSource
     {
         private readonly IGlyphOutlineSource _src;
         private readonly List<int> _srcGids;
-        public RemappedOutlineSource(IGlyphOutlineSource src, List<int> srcGids, Dictionary<int, int> cmap)
+        // The advances of the empty glyphs the document measures, by the subset's glyph.
+        private readonly Dictionary<int, int> _emptyAdvances;
+        public RemappedOutlineSource(IGlyphOutlineSource src, List<int> srcGids, Dictionary<int, int> cmap,
+            Dictionary<int, int> emptyAdvances)
         {
             _src = src;
             _srcGids = srcGids;
+            _emptyAdvances = emptyAdvances;
             CMap = cmap;
         }
         public int UnitsPerEm => _src.UnitsPerEm;
         public Dictionary<int, int> CMap { get; }
         public GlyphOutline? GetOutline(int glyphId)
-            => glyphId >= 0 && glyphId < _srcGids.Count ? _src.GetOutline(_srcGids[glyphId]) : null;
+            => glyphId >= 0 && glyphId < _srcGids.Count && _srcGids[glyphId] != EmptyGlyph ? _src.GetOutline(_srcGids[glyphId]) : null;
         public int GetAdvanceWidth(int glyphId)
-            => glyphId >= 0 && glyphId < _srcGids.Count ? _src.GetAdvanceWidth(_srcGids[glyphId]) : 0;
+        {
+            if (glyphId < 0 || glyphId >= _srcGids.Count) return 0;
+            if (_srcGids[glyphId] != EmptyGlyph) return _src.GetAdvanceWidth(_srcGids[glyphId]);
+            return _emptyAdvances.TryGetValue(glyphId, out var advance) ? advance : 0;
+        }
         // Glyph names are not remapped: the subset is addressed by glyph id only.
         public int GidForName(string name) => 0;
     }

@@ -215,15 +215,17 @@ public sealed partial class PdfAnnotationEditor : IDisposable
     {
         var doc = Document;
         ApplyPendingRedactions(doc);
-        // EVERYTHING flattens here, form widgets included: a filled
+        // Everything flattens here, form widgets included: a filled
         // field's text bakes into the page content and /Annots empties (measured on
         // both overloads with a text field + sticky note). The form flatten below
-        // carries the non-widget annotations too (flattenNonWidgets).
+        // carries the non-widget annotations too (flattenNonWidgets). One field is left
+        // as it is: a signature that has been signed, which flattened would be the picture
+        // of a signature and no signature.
         if (doc.HasForm)
         {
             doc.Form.Flatten(doc,
                 settings: new Forms.Form.FlattenSettings { HideButtons = true, UpdateAppearances = true },
-                frmStartIndex: 1, flattenNonWidgets: true);
+                frmStartIndex: 1, flattenNonWidgets: true, keepSignedSignatures: true);
             return;
         }
         foreach (var page in doc.Pages)

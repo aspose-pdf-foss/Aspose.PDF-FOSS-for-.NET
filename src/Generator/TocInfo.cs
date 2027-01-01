@@ -329,7 +329,7 @@ public partial class Heading : BaseParagraph
         {
             if (face.Program is not { } program || s.Length == 0) return null;
             var (res, hex) = Aspose.Pdf.Text.Type0FontEmbedder.Embed(Table.ResolvePageFontDict(page), program,
-                face.Name, s, stripSpacesInBaseFont: true);
+                face.Name, Aspose.Pdf.Text.BidiReorderer.HebrewToVisual(s), stripSpacesInBaseFont: true);
             faceFont = res;
             return hex;
         }

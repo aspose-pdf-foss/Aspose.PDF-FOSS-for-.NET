@@ -29,6 +29,7 @@ public class ChoiceField : Field
         var d = new PdfDictionary();
         d.Set("Type", new PdfName("Annot"));
         d.Set("Subtype", new PdfName("Widget"));
+        d.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         d.Set("FT", new PdfName("Ch"));
         d.Set("Rect", MakeRectArray(rect));
         return d;
@@ -754,6 +755,7 @@ public class ComboBoxField : ChoiceField
         var dict = new PdfDictionary();
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("Widget"));
+        dict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         dict.Set("FT", new PdfName("Ch"));
         dict.Set("Ff", new PdfInteger(1 << 17)); // Combo flag
         dict.Set("Rect", MakeRectArray(rect));
@@ -813,6 +815,7 @@ public class ListBoxField : ChoiceField
         var dict = new PdfDictionary();
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("Widget"));
+        dict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         dict.Set("FT", new PdfName("Ch"));
         // No Combo flag — list box
         dict.Set("Rect", MakeRectArray(rect));

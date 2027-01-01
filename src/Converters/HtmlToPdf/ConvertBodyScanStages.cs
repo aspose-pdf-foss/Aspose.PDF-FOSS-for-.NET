@@ -79,6 +79,10 @@ internal static partial class HtmlToPdfConverter
                     || pk.StartsWith("margin", StringComparison.Ordinal)
                     || pk.StartsWith("padding", StringComparison.Ordinal)))
                 continue;
+            // A LAYER rule - `position: absolute` with every offset zero - on elements that hold nothing lays
+            // nothing out: the layer is its container's own box and has no content to place (a diagram
+            // library's empty background and grid layers under its drawing).
+            if (IsEmptyLayerRule(MarkupSansScripts(cv), kv)) continue;
             ScanRuleProperties(cv, kv);
             if (!cv.cssLayoutFree && Environment.GetEnvironmentVariable("ASPOSE_TRACE_PROFILE") != "1") break;
         }
@@ -87,7 +91,7 @@ internal static partial class HtmlToPdfConverter
     /// <summary>The metric-flow line sum and box grid, the print-grid metric face, the UA MSHTML and edge-to-edge flags.</summary>
     private static void ResolveMetricFlowAndUaMshtml(ConvertState cv)
     {
-        if (!cv.profile.metricFlow && cv.marginsExplicit && !cv.css.ContainsKey("body")
+        if (!cv.profile.metricFlow && cv.marginsExplicit && !cv.marginsFromSheet && !cv.css.ContainsKey("body")
             && SafeRegex.Match(cv.html, @"<body\b[^>]*style\s*=\s*(?:""([^""]*)""|'([^']*)')",
                 RegexOptions.IgnoreCase) is { Success: true } ibBodyStyle)
         {
@@ -210,7 +214,8 @@ internal static partial class HtmlToPdfConverter
         cv.profile.metricFlow = false;
         cv.bodyMarT = 0;
         cv.profile.metricFace = "";
-        if (cv.marginsExplicit && cv.css.TryGetValue("body", out var mfBody)
+        // (the caller's margins: under the sheet's own `@page` margins the page keeps the flow its sheet asks for)
+        if (cv.marginsExplicit && !cv.marginsFromSheet && cv.css.TryGetValue("body", out var mfBody)
             && mfBody.TryGetValue("margin", out var mfMargin)
             && TryParseCssMarginBox(mfMargin, out var mfBox)
             && (mfBox.top > 0 || mfBox.left > 0 || mfBox.right > 0))
@@ -388,7 +393,8 @@ internal static partial class HtmlToPdfConverter
         cv.uaNoFontDoc = HasNoDeclaredFontFlow(cv) && ReadsAsPlainUaPage(cv, options);
         // (a row the sheet takes out of its table is no row: its cells stand in the first column as a grid of their own)
         if (cv.uaNoFontDoc) cv.html = BlockRowsAsGrids(cv.html);
-        if (cv.uaNoFontDoc) cv.html = WithTextTransformsApplied(cv.html, options);
+        // (a text-transform changes what its text says, so every flow lays the changed text out)
+        cv.html = WithTextTransformsApplied(cv.html, options);
         // (...and a sectioning element is the block a div is: its style, id and class reach the flow as a div's do)
         if (cv.uaNoFontDoc)
         {
@@ -696,8 +702,12 @@ internal static partial class HtmlToPdfConverter
                 // ...and a bare block-TAG rule rides its own blocks the same way (`p { font-family: Arial }`
                 // styles the paragraphs, the rest of the page keeps the UA structure)
                 && !IsBlockTagFamilySelector(kv.Key)
+                // ...and so does a rule its class or id reaches through the classes and ids above it (`.page .title {
+                // font-family: 'Arial' }`, `.form .field .field_title`): the flow's own chains dress those blocks - on a
+                // family the page does not ship; a chain naming a face of the sheet's own @font-face keeps that face's path
                 && kv.Value.TryGetValue("font-family", out var ffDecl)
                 && FirstFontFamily(ffDecl) is { } ffName
+                && (!IsNamedChainFamilySelector(kv.Key) || SheetDeclaresFace(cv.html, ffName))
                 // A comma INSIDE the single (quoted) name is the junk-family
                 // idiom — no real face carries one, whatever the repository's
                 // lenient lookup happens to match it to.
@@ -708,6 +718,17 @@ internal static partial class HtmlToPdfConverter
         cv.uaBodyFontPt = 0;
         cv.uaBodyFaceFromAttr = false;
     }
+
+    /// <summary>A descendant chain whose every step names a class or an id, bare or on a tag (`.page .title`,
+    /// `.form div.field .field_title`), its last step possibly a bare inline tag (`.form .data span`).</summary>
+    private static bool IsNamedChainFamilySelector(string selector)
+        => SafeRegex.IsMatch(selector.Trim(),
+            @"^(?:[a-zA-Z][a-zA-Z0-9]*)?[.#][\w-]+(?:\s+(?:[a-zA-Z][a-zA-Z0-9]*)?[.#][\w-]+)*(?:\s+(?:span|a))?$")
+            && selector.Trim().Contains(' ');
+
+    /// <summary>Whether an @font-face rule of the page declares the family.</summary>
+    private static bool SheetDeclaresFace(string html, string family)
+        => SafeRegex.IsMatch(html, @"@font-face\s*\{[^}]*font-family\s*:\s*['""]?" + Regex.Escape(family) + @"['""]?\s*[;}]", RegexOptions.IgnoreCase);
 
     /// <summary>A rule on one block tag other than the root's (`p`, `div`, `li`, `blockquote`...).</summary>
     private static bool IsBlockTagFamilySelector(string selector)
@@ -955,8 +976,9 @@ internal static partial class HtmlToPdfConverter
         // A sheet that pins `thead { display: table-header-group }` authors a
         // PAGINATED report — its header rows repeat on every page a table
         // spans, a behaviour the metric grid does not model; such documents
-        // keep the legacy calibrated flow.
-        && !(SafeRegex.IsMatch(cv.html, @"<thead\b", RegexOptions.IgnoreCase) && cv.css.TryGetValue("thead", out var theadRule)
+        // keep the legacy calibrated flow. (…unless the sheet rules its rows: the calibrated
+        // flow drops that rule, the metric grid draws it.)
+        && !(!SheetRulesTableRows(cv) && SafeRegex.IsMatch(cv.html, @"<thead\b", RegexOptions.IgnoreCase) && cv.css.TryGetValue("thead", out var theadRule)
             && theadRule.TryGetValue("display", out var theadDisp)
             && theadDisp.Contains("table-header-group", StringComparison.OrdinalIgnoreCase))
         // Excel-export markup (the xlNN cell classes) is its own dialect —

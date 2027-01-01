@@ -7,13 +7,13 @@ namespace Aspose.Pdf.Text;
 public sealed partial class TextFragmentAbsorber
 {
     /// <summary>Two runs the baselines put on the same line: the gap between them earns a separator space unless it is letter-tracking, a squeezed set, a drop-shadow repeat or a boundary the line never drew.</summary>
-    private static bool InsertSameLineGapSpace(List<RawTextRun> rawFragments, int i, int prevIdx, RawTextRun prev, double deltaY, StringBuilder fullText, List<int> charToRun, int[] runStartChar, bool ignoreShadow, ref string? lastKeptText, ref double lastKeptX, ref double lastKeptY, bool[] letterTracked, bool[] squeezedGap)
+    private static bool InsertSameLineGapSpace(List<RawTextRun> rawFragments, int i, int prevIdx, RawTextRun prev, double deltaY, StringBuilder fullText, List<int> charToRun, int[] runStartChar, bool ignoreShadow, ref string? lastKeptText, ref double lastKeptX, ref double lastKeptY, bool[] letterTracked, bool[] squeezedGap, LastLineOfSearchText lastLine)
     {
         // Remove \r\n sentinels between prevIdx and i on the same line —
         // they were BT/ET boundary artifacts, not real line breaks.
-        if (prevIdx < i - 1) DropLineSentinels(fullText, charToRun);
+        if (prevIdx < i - 1) DropLineSentinels(fullText, charToRun, lastLine);
 
-        if (TryPrependBackJumpRun(rawFragments, i, prev, fullText, charToRun, runStartChar))
+        if (TryPrependBackJumpRun(rawFragments, i, prev, fullText, charToRun, runStartChar, lastLine))
         {
             if (ignoreShadow)
             {
@@ -24,7 +24,7 @@ public sealed partial class TextFragmentAbsorber
             return true;
         }
 
-        if (NeedsSameLineGapSpace(rawFragments, i, prev, deltaY, fullText, letterTracked, squeezedGap))
+        if (NeedsSameLineGapSpace(rawFragments, i, prev, deltaY, fullText, letterTracked, squeezedGap, charToRun, lastLine))
         {
             charToRun.Add(prevIdx);
             fullText.Append(' ');
@@ -33,22 +33,87 @@ public sealed partial class TextFragmentAbsorber
     }
 
     /// <summary>Drops the line-break sentinels a BT/ET boundary left behind mid-line.</summary>
-    private static void DropLineSentinels(StringBuilder fullText, List<int> charToRun)
+    private static void DropLineSentinels(StringBuilder fullText, List<int> charToRun, LastLineOfSearchText lastLine)
     {
         while (fullText.Length > 0 && (fullText[^1] == '\r' || fullText[^1] == '\n'))
         {
             fullText.Length--;
             charToRun.RemoveAt(charToRun.Count - 1);
+            // (the line that ended at the sentinel is open again: what was read of the text no longer stands)
+            lastLine.Forget();
+        }
+    }
+
+    /// <summary>The last line of the search text as it is being built: where it starts, the leftmost of its
+    /// runs and whether one of them reads right to left. Read on from where the last reading stopped, so a text
+    /// that only grows at its end is read once - a phrase search keeps no line sentinels, its last line is the
+    /// whole page so far, and reading that again for every run made the search quadratic in the page's runs.</summary>
+    private sealed class LastLineOfSearchText
+    {
+        private int _readTo;
+        private bool _known = true;
+
+        /// <summary>The index the last line starts at: after the last line feed, 0 with none.</summary>
+        public int Start { get; private set; }
+
+        /// <summary>The leftmost x of the line's runs; NaN for a line with none.</summary>
+        public double MinX { get; private set; } = double.NaN;
+
+        /// <summary>Whether a run of the line holds right-to-left text.</summary>
+        public bool HasRtl { get; private set; }
+
+        /// <summary>Whether a character of the line itself reads right to left.</summary>
+        public bool HasRtlChar { get; private set; }
+
+        /// <summary>The text was changed other than by an append: the next reading starts over from its end.</summary>
+        public void Forget() => _known = false;
+
+        /// <summary>A run spliced in at the line's start: the line keeps its start and gains the run.</summary>
+        public void Prepended(int length, double x)
+        {
+            _readTo += length;
+            if (double.IsNaN(MinX) || x < MinX) MinX = x;
+        }
+
+        public void Read(StringBuilder fullText, List<int> charToRun, List<RawTextRun> runs)
+        {
+            if (!_known)
+            {
+                // Back from the end to the line feed before it, as the line is short wherever sentinels are kept.
+                var start = fullText.Length;
+                while (start > 0 && fullText[start - 1] != '\n') start--;
+                (Start, _readTo, MinX, HasRtl, HasRtlChar, _known) = (start, start, double.NaN, false, false, true);
+            }
+            if (_readTo >= fullText.Length) return;
+            var tail = fullText.ToString(_readTo, fullText.Length - _readTo);
+            var lastRun = -1;
+            for (var k = 0; k < tail.Length; k++)
+            {
+                var at = _readTo + k;
+                if (tail[k] == '\n')
+                {
+                    (Start, MinX, HasRtl, HasRtlChar, lastRun) = (at + 1, double.NaN, false, false, -1);
+                    continue;
+                }
+                if (BidiReorderer.IsRtlChar(tail[k])) HasRtlChar = true;
+                var run = at < charToRun.Count ? charToRun[at] : -1;
+                if (run < 0 || run >= runs.Count || run == lastRun) continue;
+                lastRun = run;
+                if (BidiReorderer.ContainsRtl(runs[run].Text)) HasRtl = true;
+                var x = runs[run].X;
+                if (double.IsNaN(MinX) || x < MinX) MinX = x;
+            }
+            _readTo = fullText.Length;
         }
     }
 
     /// <summary>Back-jump PREPEND: a same-row run drawn wholly LEFT of the line's current start
     /// splices in FRONT of the line, X-ordered (a stream that draws a value before its label
-    /// reads "Kundenummer: 981641205"). Junction separator: exactly one space iff the x-gap
+    /// reads "Number: 305728164"). Junction separator: exactly one space iff the x-gap
     /// between the run's end and the line start is ≥ 0.15 em. RTL runs keep the append path —
     /// their visual pen legitimately walks right-to-left and reorders via the bidi pass.</summary>
     private static bool TryPrependBackJumpRun(List<RawTextRun> rawFragments, int i, RawTextRun prev,
-        StringBuilder fullText, List<int> charToRun, int[] runStartChar)
+        StringBuilder fullText, List<int> charToRun, int[] runStartChar, LastLineOfSearchText lastLine)
     {
         var cur = rawFragments[i];
         var bjText = cur.Text;
@@ -61,22 +126,13 @@ public sealed partial class TextFragmentAbsorber
             && IsUprightCtm(cur) && IsUprightCtm(prev);
         if (!bjUpright || bjHasRtl || bjText.Trim().Length == 0) return false;
 
-        var lsIdx = fullText.Length;
-        while (lsIdx > 0 && fullText[lsIdx - 1] != '\n') lsIdx--;
-        var lineMinX = double.NaN;
-        var lastRun = -1;
-        for (var cc = lsIdx; cc < charToRun.Count; cc++)
-        {
-            var rIdx = charToRun[cc];
-            if (rIdx < 0 || rIdx >= rawFragments.Count || rIdx == lastRun) continue;
-            lastRun = rIdx;
-            // A line that already reads right to left continues LEFTWARD: a Latin run drawn left
-            // of it is the next run in reading order, not a value drawn before its label, so it
-            // appends and the bidi pass places it (a placeholder drawn as several runs stays whole).
-            if (BidiReorderer.ContainsRtl(rawFragments[rIdx].Text)) return false;
-            var rx = rawFragments[rIdx].X;
-            if (double.IsNaN(lineMinX) || rx < lineMinX) lineMinX = rx;
-        }
+        lastLine.Read(fullText, charToRun, rawFragments);
+        // A line that already reads right to left continues LEFTWARD: a Latin run drawn left
+        // of it is the next run in reading order, not a value drawn before its label, so it
+        // appends and the bidi pass places it (a placeholder drawn as several runs stays whole).
+        if (lastLine.HasRtl) return false;
+        var lsIdx = lastLine.Start;
+        var lineMinX = lastLine.MinX;
         var bjW = cur.Width > 0 ? cur.Width * cur.HScaling : EstimateWidth(bjText, cur.FontSize);
         var bjEnd = cur.X + bjW;
         var bjFs = cur.FontSize > 0 ? cur.FontSize : 12.0;
@@ -89,6 +145,7 @@ public sealed partial class TextFragmentAbsorber
         var entries = new int[insertText.Length];
         for (var k = 0; k < entries.Length; k++) entries[k] = i;
         charToRun.InsertRange(lsIdx, entries);
+        lastLine.Prepended(insertText.Length, cur.X);
         for (var rj = 0; rj < i; rj++)
             if (runStartChar[rj] >= lsIdx) runStartChar[rj] += insertText.Length;
         runStartChar[i] = lsIdx;
@@ -97,7 +154,8 @@ public sealed partial class TextFragmentAbsorber
 
     /// <summary>Insert a space if there's a word-sized or column-sized gap.</summary>
     private static bool NeedsSameLineGapSpace(List<RawTextRun> rawFragments, int i, RawTextRun prev,
-        double deltaY, StringBuilder fullText, bool[] letterTracked, bool[] squeezedGap)
+        double deltaY, StringBuilder fullText, bool[] letterTracked, bool[] squeezedGap, List<int> charToRun,
+        LastLineOfSearchText lastLine)
     {
         var cur = rawFragments[i];
         // Widths are TEXT-space (they scale with Tm) while X is the Tm
@@ -129,7 +187,7 @@ public sealed partial class TextFragmentAbsorber
         if (cur.X < prev.X)
         {
             var curEndX = cur.X + (cur.Width > 0 ? cur.Width * cur.HScaling : EstimateWidth(cur.Text, cur.FontSize)) * tmScaleX;
-            if (curEndX <= prev.X + effFontSize * RtlAbutEms && LineHoldsRightToLeft(fullText))
+            if (curEndX <= prev.X + effFontSize * RtlAbutEms && LineHoldsRightToLeft(rawFragments, fullText, charToRun, lastLine))
                 return IsWordGap(cur, prev, prev.X - curEndX, effFontSize, deltaY, letterTracked[i]);
         }
         if (IsWordGap(cur, prev, gap, effFontSize, deltaY, letterTracked[i])) return true;
@@ -161,11 +219,11 @@ public sealed partial class TextFragmentAbsorber
     private const double RtlAbutEms = 0.1;
 
     /// <summary>Whether the text since the last line break holds right-to-left characters.</summary>
-    private static bool LineHoldsRightToLeft(StringBuilder fullText)
+    private static bool LineHoldsRightToLeft(List<RawTextRun> rawFragments, StringBuilder fullText, List<int> charToRun,
+        LastLineOfSearchText lastLine)
     {
-        for (var k = fullText.Length - 1; k >= 0 && fullText[k] != '\n'; k--)
-            if (BidiReorderer.IsRtlChar(fullText[k])) return true;
-        return false;
+        lastLine.Read(fullText, charToRun, rawFragments);
+        return lastLine.HasRtlChar;
     }
 
     /// <summary>A positive, word-sized gap between two runs that isn't letter-tracking.

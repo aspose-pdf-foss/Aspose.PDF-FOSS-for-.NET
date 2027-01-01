@@ -19,11 +19,23 @@ internal static partial class HtmlToPdfConverter
         public bool Italic;
         /// <summary>An inline box's own left padding: the pen advances by it before the run.</summary>
         public double PadLeft;
+        /// <summary>The colour the run's ink is in, as the inline markup round it states; null where none does.</summary>
+        public Color? Fore;
+        /// <summary>The run stands inside an underlining inline (a `u`, or a span stating `text-decoration: underline`).</summary>
+        public bool Underline;
         public bool SameAs(MetricRunStyle o)
 #pragma warning disable S1244 // same-style test on values copied from one source - exact on purpose
-            => Fs == o.Fs && Face == o.Face && Bold == o.Bold && Italic == o.Italic && PadLeft == o.PadLeft;
+            => Fs == o.Fs && Face == o.Face && Bold == o.Bold && Italic == o.Italic && PadLeft == o.PadLeft && SameInk(Fore, o.Fore)
+                && Underline == o.Underline;
 #pragma warning restore S1244
     }
+
+    private static bool SameInk(Color? a, Color? b)
+        => a is null ? b is null : b is not null && a.R == b.R && a.G == b.G && a.B == b.B;
+
+    /// <summary>The fill colour operator of an ink: its colour, or black for none stated.</summary>
+    private static string InkOperator(Color? ink, System.Globalization.CultureInfo culture)
+        => ink is null ? "0 g\n" : Compat.Format(culture, $"{ink.R / 255.0:0.###} {ink.G / 255.0:0.###} {ink.B / 255.0:0.###} rg\n");
 
     /// <summary>The marks a UA cell's text carries while it is parsed: one private-use character per
     /// run style change, indexing the cell's style list. They leave the text at the cell (or band)
@@ -92,7 +104,8 @@ internal static partial class HtmlToPdfConverter
         var cur = new MetricRunStyle
         {
             Fs = mps.cell.FontSize, Face = mps.cell.Face, Bold = mps.cell.Bold || mps.boldDepth > 0,
-            Italic = mps.cell.Italic, PadLeft = mps.pendingRunPadLeft,
+            Italic = mps.cell.Italic, PadLeft = mps.pendingRunPadLeft, Fore = mps.cell.Fore,
+            Underline = mps.underlineDepth > 0,
         };
         mps.pendingRunPadLeft = 0;
         if (mps.runStyles.Count > 0 && mps.runStyles[^1].SameAs(cur) && cur.PadLeft == 0) return;
@@ -179,7 +192,7 @@ internal static partial class HtmlToPdfConverter
         if (runs is null) return;
         if (RunsAreMixed(t, runs)) { cell.Runs = runs; return; }
         var s = FirstInkRunStyle(t, runs);
-        if (s is not null) { cell.Bold |= s.Bold; cell.Italic |= s.Italic; }
+        if (s is not null) { cell.Bold |= s.Bold; cell.Italic |= s.Italic; cell.Underline |= s.Underline; }
     }
 
     private static void TakeRuns(MetricParseState mps, MetricDivSeg seg)
@@ -192,6 +205,7 @@ internal static partial class HtmlToPdfConverter
         if (s is not null)
         {
             seg.Bold |= s.Bold; seg.Italic |= s.Italic; seg.Face ??= s.Face; seg.PadLeft += s.PadLeft;
+            seg.Underline |= s.Underline;
             // (a heading's ink wholly inside a sized inline draws at that size, not the UA heading
             // size - measured on the financial statement: `<h2><span 11pt>` heads draw 11)
             if (seg.IsHeading && s.Fs is not null) seg.FontSize = s.Fs; else seg.FontSize ??= s.Fs;
@@ -253,7 +267,9 @@ internal static partial class HtmlToPdfConverter
             {
                 Text = s is null ? NbspChar.ToString() : ln,
                 FontSize = s?.Fs ?? cell.FontSize, Face = s?.Face ?? cell.Face, Bold = s?.Bold ?? cell.Bold,
-                Italic = s?.Italic ?? cell.Italic, Fore = cell.Fore, PadLeft = s?.PadLeft ?? 0,
+                // (a line wholly in one run draws in that run's colour - a calendar day's red holiday name)
+                Italic = s?.Italic ?? cell.Italic, Fore = s?.Fore ?? cell.Fore, PadLeft = s?.PadLeft ?? 0,
+                Underline = s?.Underline ?? false,
             };
             if (s is not null)
             {
@@ -261,7 +277,16 @@ internal static partial class HtmlToPdfConverter
                 var lineRuns = new List<(int pos, MetricRunStyle st)>();
                 foreach (var (rp, st) in runs)
                     if (rp >= pos && rp < pos + lines[li].Length) lineRuns.Add((Math.Max(0, rp - pos - start), st));
-                if (lineRuns.Count > 0 && RunsAreMixed(ln, lineRuns)) seg.Runs = lineRuns;
+                // (a line of mixed runs is weighted run by run: its first run's bold is that run's alone - a day's
+                //  bold number leaves the `week 3` after it upright)
+                if (lineRuns.Count > 0 && RunsAreMixed(ln, lineRuns))
+                {
+                    seg.Runs = lineRuns;
+                    seg.Bold = cell.Bold;
+                    seg.Italic = cell.Italic;
+                    seg.Fore = cell.Fore;
+                    seg.Underline = false;
+                }
             }
             segs.Add(seg);
             pos += lines[li].Length + 1;
@@ -534,7 +559,7 @@ internal static partial class HtmlToPdfConverter
         => new() { Face = st.Face ?? probe.Face, Bold = st.Bold || probe.Bold, FontSize = st.Fs ?? probe.FontSize, Italic = st.Italic || probe.Italic };
 
     private static MetricRunStyle FallbackRunStyle(MetricCell probe)
-        => new() { Fs = probe.FontSize, Face = probe.Face, Bold = probe.Bold, Italic = probe.Italic };
+        => new() { Fs = probe.FontSize, Face = probe.Face, Bold = probe.Bold, Italic = probe.Italic, Fore = probe.Fore };
 
     /// <summary>A styled line's advance: each piece in its own face and size, its pad before it.</summary>
     private static double MeasureStyledLine(string face, string boldFace, MetricCell probe, double fs, string line, int lineStart, List<(int pos, MetricRunStyle st)> runs)
@@ -548,24 +573,50 @@ internal static partial class HtmlToPdfConverter
         return w;
     }
 
-    /// <summary>Draws a styled line: each piece in its own face, size, weight and style, seated after
-    /// the advance of the pieces before it, on the line's one baseline.</summary>
+    /// <summary>Draws a styled line: each piece in its own face, size, weight, style and colour, seated
+    /// after the advance of the pieces before it, on the line's one baseline. <paramref name="ink"/> is the
+    /// colour in force round the line and the one a piece that states none draws in - black in a cell, whose
+    /// runs hold every colour its markup states; the band's own in a band, coloured by its block.</summary>
     private static void EmitStyledLine(MetricRowsState mr, Page page, MetricCell probe, double fs, double x, double y,
-        string line, int lineStart, List<(int pos, MetricRunStyle st)> runs, double shear)
+        string line, int lineStart, List<(int pos, MetricRunStyle st)> runs, double shear, (Color? InForce, Color? Unstated) ink)
     {
         var rx = x;
+        var pen = ink.InForce;
         foreach (var (text, st, pad) in SplitStyledRuns(line, lineStart, runs, FallbackRunStyle(probe)))
         {
             rx += pad;
             if (text.Length == 0) continue;
+            if (!SameInk(st.Fore ?? ink.Unstated, pen))
+            {
+                pen = st.Fore ?? ink.Unstated;
+                page.AddContentStream(Encoding.ASCII.GetBytes(InkOperator(pen, mr.invc)));
+            }
             var rp = RunProbe(probe, st);
             var rShear = SyntheticItalicShearFor(rp.Face, rp.Bold, rp.Italic);
             if (rShear > 0) rp.Italic = false;
             var face = CellFaceName(mr.face, mr.boldFace, rp);
             var rfs = rp.FontSize ?? fs;
             EmitCellLineRuns(page, MetricRunRes(mr, page, rp), rfs, rx, y, text, face, rShear > 0 ? rShear : shear);
-            rx += MeasureFaceText(face, text, rfs);
+            var runW = MeasureFaceText(face, text, rfs);
+            if (st.Underline) StrokeMetricUnderline(mr, page, rx, y, runW, rfs, pen);
+            rx += runW;
         }
+        if (!SameInk(pen, ink.InForce)) page.AddContentStream(Encoding.ASCII.GetBytes(InkOperator(ink.InForce, mr.invc)));
+    }
+
+    /// <summary>An underline's stroke width and its drop under the baseline, as parts of the font size (probed: a 9 pt
+    /// run is underlined by a 0.9 pt stroke 0.9 pt under its baseline).</summary>
+    private const double MetricUnderlineEm = 0.1;
+
+    /// <summary>Underlines a stretch of a UA cell's ink: one stroke in the ink's own colour, from the run's start to
+    /// its end.</summary>
+    private static void StrokeMetricUnderline(MetricRowsState mr, Page page, double x, double baseline, double width, double fs, Color? ink)
+    {
+        if (width <= 0) return;
+        var rgb = ink is null ? "0 0 0" : Compat.Format(mr.invc, $"{ink.R / 255.0:0.###} {ink.G / 255.0:0.###} {ink.B / 255.0:0.###}");
+        var uy = baseline - MetricUnderlineEm * fs;
+        page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(mr.invc,
+            $"q {rgb} RG {MetricUnderlineEm * fs:0.##} w {x:F2} {uy:F2} m {x + width:F2} {uy:F2} l S Q\n")));
     }
 
     /// <summary>The wrap of a styled text: words measured in the face and size of their own runs

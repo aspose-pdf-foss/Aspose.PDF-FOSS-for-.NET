@@ -505,6 +505,8 @@ internal static partial class XfaRenderer
         para = para.Trim();
         if (para.Length == 0) { yield return ""; yield break; }
         if (TextWidth(para, fs, bold, serif) <= maxWidth) { yield return para; yield break; }
+        // One word the designer fitted into its box stands whole: the model measures most faces up to a tenth wide.
+        if (!para.Contains(' ') && TextWidth(para, fs, bold, serif) <= maxWidth * CaptionSlack) { yield return para; yield break; }
         // A paragraph that does not fit whole breaks at the break width when it has one.
         maxWidth = breakWidth ?? maxWidth;
         var words = para.Split(' ');

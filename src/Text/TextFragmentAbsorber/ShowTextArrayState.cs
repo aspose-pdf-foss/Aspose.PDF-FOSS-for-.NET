@@ -12,6 +12,8 @@ public sealed partial class TextFragmentAbsorber
 private sealed class ShowTextArrayState
 {
     public System.Text.StringBuilder sb = null!;
+    /// <summary>The array's text in drawing order; null while that is sb itself.</summary>
+    public System.Text.StringBuilder? drawn;
     public double tjWidth;
     public double tjWidthUnscaled;
     // Segment origin + consumed advance: a huge intra-TJ kern

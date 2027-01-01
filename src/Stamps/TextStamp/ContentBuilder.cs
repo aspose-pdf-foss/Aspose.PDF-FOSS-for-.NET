@@ -47,8 +47,10 @@ public partial class TextStamp
         for (var i = 0; i < n; i++)
         {
             rowRuns[i] = new();
-            foreach (var (runTtf, runName, runText) in displayRows[i])
+            foreach (var (runTtf, runName, rowText) in displayRows[i])
             {
+                // (Hebrew is ordered row by row, once the rows are filled)
+                var runText = Aspose.Pdf.Text.BidiReorderer.HebrewToVisual(rowText);
                 var (res, hex) = Aspose.Pdf.Text.Type0FontEmbedder.Embed(
                     fontDict, runTtf, runName, runText, stripSpacesInBaseFont: true);
                 var w = Aspose.Pdf.Text.Type0FontEmbedder.MeasureText(
@@ -172,7 +174,7 @@ public partial class TextStamp
         string fontResName, double fontSize, Color color, bool wrapping)
     {
         var rows = wrapping
-            ? WrapEncoded(encoded, baseFontName, fontSize, Width)
+            ? WrapEncoded(encoded, baseFontName, fontSize, Width, BreaksWords)
             : new List<byte[]> { JoinToOneLine(encoded) };
         var rowWidths = rows.Select(r => MeasureRow(r, baseFontName, fontSize)).ToList();
         var blockWidth = rowWidths.Count > 0 ? rowWidths.Max() : 0.0;
@@ -221,6 +223,7 @@ public partial class TextStamp
             };
             // Row 0 is the top line; the bottom line sits at `descent`.
             var localY = (rows.Count - 1 - li) * lineHeight + descent;
+            SetRowJustification(builder, rows[li], pad, li, rows.Count);
             builder.SetTextMatrix(1, 0, 0, 1, localX, localY).ShowTextBytes(rows[li]);
         }
         builder.EndText().RestoreState();
@@ -243,7 +246,7 @@ public partial class TextStamp
         if (wrapping)
             rows = AutoFitToBox
                 ? AutoFitWrap(encoded, baseFontName, fontSize, Width)
-                : WrapEncoded(encoded, baseFontName, fontSize, Width);
+                : WrapEncoded(encoded, baseFontName, fontSize, Width, BreaksWords);
         else rows = new List<byte[]> { JoinToOneLine(encoded) };
         var rowWidths = rows.Select(r => MeasureRow(r, baseFontName, fontSize)).ToList();
         var blockWidth = rowWidths.Count > 0 ? rowWidths.Max() : 0.0;
@@ -323,6 +326,7 @@ public partial class TextStamp
                 _ => 0.0,
             };
             var localY = (rows.Count - 1 - li) * lineHeight + descent;
+            SetRowJustification(builder, rows[li], pad, li, rows.Count);
             builder.SetTextMatrix(1, 0, 0, 1, localX, localY).ShowTextBytes(rows[li]);
         }
         builder.EndText().RestoreState();
@@ -393,6 +397,7 @@ public partial class TextStamp
                 HorizontalAlignment.Center => pad / 2,
                 _ => 0.0,
             };
+            SetRowJustification(builder, rows[li], pad, li, rows.Count);
             builder.SetTextMatrix(1, 0, 0, 1, boxX + localX, topBaseline - li * lineHeight)
                    .ShowTextBytes(rows[li]);
         }

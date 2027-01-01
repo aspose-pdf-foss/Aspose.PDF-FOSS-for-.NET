@@ -23,8 +23,21 @@ internal sealed class JsFunctionBody
 
     public void Instantiate(JsScope scope)
     {
-        foreach (var name in VarNames) scope.DeclareVar(name);
-        foreach (var function in Functions.Select(f => f.Function)) scope.DeclareFunction(function.Name, new JsScriptFunction(scope.Engine, function, scope));
+        for (int i = 0; i < VarNames.Count; i++) scope.DeclareVar(VarNames[i]);
+        for (int i = 0; i < Functions.Count; i++)
+        {
+            var function = Functions[i].Function;
+            scope.DeclareFunction(function.Name, new JsScriptFunction(scope.Engine, function, scope));
+        }
+    }
+
+    /// <summary>The same for a call's scope, each name at the place the function's layout keeps it.</summary>
+    public void Instantiate(JsScope scope, JsScopeLayout layout)
+    {
+        var vars = layout.Vars;
+        for (int i = 0; i < vars.Length; i++) scope.DeclareVarAt(vars[i]);
+        var functions = layout.Functions;
+        for (int i = 0; i < functions.Length; i++) scope.DeclareAt(functions[i], new JsScriptFunction(scope.Engine, Functions[i].Function, scope));
     }
 }
 
@@ -51,6 +64,11 @@ internal sealed class JsFunctionNode
 
     public bool IsArrow;
     public bool IsMethod;
+
+    private JsScopeLayout? _layout;
+
+    /// <summary>Where a call keeps each name the function declares.</summary>
+    public JsScopeLayout Layout => _layout ??= new JsScopeLayout(this);
 
     /// <summary>Function.length: the parameters before the first default or rest one.</summary>
     public int Length
@@ -86,6 +104,9 @@ internal sealed class JsDeclarator
 {
     public string Name = "";
     public JsExpr? Init;
+
+    /// <summary>A var's name as the assignment of its initial value reaches it.</summary>
+    public JsIdentifierExpr? Variable;
 }
 
 internal sealed class JsVarDeclStmt : JsStmt
@@ -99,7 +120,7 @@ internal sealed class JsVarDeclStmt : JsStmt
         {
             if (Kind == JsDeclarationKind.Var)
             {
-                if (d.Init is not null) scope.Assign(d.Name, d.Init.Evaluate(scope));
+                if (d.Init is not null) d.Variable!.Assign(scope, d.Init.Evaluate(scope));
                 continue;
             }
             var value = d.Init is null ? JsUndefined.Value : d.Init.Evaluate(scope);
@@ -122,6 +143,21 @@ internal sealed class JsFunctionDeclStmt : JsStmt
     {
         if (InBlock && scope.TryGet(Function.Name, out var value)) scope.VarScope.Assign(Function.Name, value);
         return JsCompletion.Normal;
+    }
+}
+
+/// <summary>with (object) statement: the statement runs in a scope whose names are the object's properties,
+/// before the names of the scopes around it.</summary>
+internal sealed class JsWithStmt : JsStmt
+{
+    public JsExpr Subject = default!;
+    public JsStmt Body = default!;
+
+    public override JsCompletion Execute(JsScope scope)
+    {
+        var subject = Subject.Evaluate(scope);
+        if (subject is null or JsUndefined) throw scope.Engine.TypeError("Cannot convert undefined or null to object");
+        return Body.Execute(new JsScope(scope.Engine, scope, isVarScope: false, scope.Engine.ToObject(subject)) { IsWith = true });
     }
 }
 

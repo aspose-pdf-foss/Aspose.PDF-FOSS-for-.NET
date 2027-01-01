@@ -65,6 +65,9 @@ internal static partial class AutoTagger
         return tokens;
     }
 
+    // A fragment's box ending within this (points) of its first glyph's start lies before its text.
+    private const double BoxBeforeGlyphs = 0.5;
+
     /// <summary>A fragment's text split where its characters stand a wide gap apart, each piece
     /// with the span its characters cover; the fragment whole when it has no such gap or its
     /// characters' boxes are not known.</summary>
@@ -119,6 +122,9 @@ internal static partial class AutoTagger
         if (pieces.Count == 1 && (lead > 0 && pieces[0].X - rect.LLX > WideGapEms * size * lead
                                   || trail > 0 && rect.URX - pieces[0].R > WideGapEms * size * trail))
             return [(pieces[0].X, pieces[0].R, fragment.Text.Trim())];
+        // (a box ending where its first glyph starts - character spacing wider than the glyphs, taken back by the kern
+        // after them - says nothing of where the text stands: its glyphs do)
+        if (pieces.Count == 1 && rect.URX <= pieces[0].X + BoxBeforeGlyphs) return pieces;
         return pieces.Count > 1 ? pieces : whole;
     }
 
@@ -188,7 +194,7 @@ internal static partial class AutoTagger
     }
 
     /// <summary>Whether a row whose cells stand on its last line - set at the foot of the row - has its cells of text
-    /// wrapped over the lines <paramref name="over"/> it ("Psoriasis, ankylosing" / "spondylitis and" over "Cosentyx ...
+    /// wrapped over the lines <paramref name="over"/> it ("Psoriasis, ankylosing" / "hampers and" over "Cosentyx ...
     /// psoriatic arthritis 409 33"): those lines hold fewer cells than a row, clear of the row's first cell, each starting
     /// where a cell of the row starts, and a cell of the row under them goes on from them - it starts in lower case (a
     /// cell wrapped down from the row above, "sclerosis" under "Relapsing multiple", stands over a row's cell starting
@@ -220,7 +226,16 @@ internal static partial class AutoTagger
                 columns.Add(new Rectangle(t.colX[c], t.region.LLY, t.colX[c + 1], t.region.URY));
         // The tables stand on the page as it is shown; its shows are cut in its own space.
         var shown = PageContentScan.ShownMatrix(pw.Page.Reader, pw.Page.Dict);
-        if (!LinkTextSplit.ApplyToColumns(pw.Page, columns.Select(r => PageContentScan.Unshown(r, shown)).ToList())) return;
+        var cut = LinkTextSplit.ApplyToColumns(pw.Page, columns.Select(r => PageContentScan.Unshown(r, shown)).ToList());
+        // (a form looked into holds text of the page's: its shows are cut in the form's own space)
+        foreach (var form in pw.Forms)
+        {
+            var own = columns.Select(r => PageContentScan.Unshown(r, form.Ctm)).ToList();
+            if (LinkTextSplit.ColumnsCut(pw.Page.Reader, form.Bytes, form.Resources, own) is not { } content) continue;
+            ReplaceFormContent(form.Stream, content);
+            cut = true;
+        }
+        if (!cut) return;
         RescanPage(pw, forms);
     }
 
@@ -261,6 +276,7 @@ internal static partial class AutoTagger
         var shown = PageContentScan.ShownMatrix(pw.Page.Reader, pw.Page.Dict);
         if (!LinkTextSplit.Apply(pw.Page, pieces.Select(r => PageContentScan.Unshown(r, shown)).ToList())) return;
         (pw.Bytes, pw.Ops) = PageContentScan.Scan(pw.Page);
+        PlaceUprightShows(pw);
         pw.Figures = CollectFigures(pw.Ops);
     }
 
@@ -324,6 +340,7 @@ internal static partial class AutoTagger
         var shown = PageContentScan.ShownMatrix(pw.Page.Reader, pw.Page.Dict);
         if (!LinkTextSplit.Apply(pw.Page, [], leads.Select(l => (PageContentScan.Unshown(l.At, shown), l.Label)).ToList())) return;
         (pw.Bytes, pw.Ops) = PageContentScan.Scan(pw.Page);
+        PlaceUprightShows(pw);
         pw.Figures = CollectFigures(pw.Ops);
     }
 }

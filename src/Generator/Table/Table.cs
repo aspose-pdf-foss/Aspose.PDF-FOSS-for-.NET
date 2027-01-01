@@ -921,6 +921,9 @@ public partial class Table : BaseParagraph
     // handed to a nested grid's draw-time build so it splits at the same page
     // bottom and resumes at the same fresh-page top as its host.
     private double _curPageBottom;
+    /// <summary>The repeating header rows of the build under way, and the room they take at the top of a continuation page.</summary>
+    private int _curRepeatCount;
+    private double _curRepeatedBandRoom;
 
     private double _curFreshTopMargin;
 

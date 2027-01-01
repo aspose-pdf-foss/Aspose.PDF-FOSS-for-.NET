@@ -75,7 +75,7 @@ public sealed partial class Document
     /// <summary>The CIDSet bits of the CIDs that reach a glyph of a program with
     /// <paramref name="glyphs"/> glyphs: through the big-endian glyph ids of a map stream, or
     /// every glyph id when there is no map (Identity).</summary>
-    private static byte[] MappedCidSet(byte[]? map, int glyphs)
+    internal static byte[] MappedCidSet(byte[]? map, int glyphs)
     {
         var cids = map is null ? glyphs : map.Length / BytesPerGlyphId;
         var bits = new byte[(cids + BitsPerByte - 1) / BitsPerByte];

@@ -257,8 +257,13 @@ public sealed partial class PdfContentEditor
         return arr;
     }
 
+    /// <summary>Puts a new annotation on its page. One that states no flags gets the Print flag, as an annotation
+    /// made through the document's own classes has it: without it a line or a note drawn here was shown on screen
+    /// and left out of the printout by every reader that prints by the flags.</summary>
     private static void AppendAnnotation(Page page, PdfDictionary annotDict)
     {
+        if (!annotDict.ContainsKey("F"))
+            annotDict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         var existing = page.Dict.Get("Annots");
         PdfArray annotArray;
         if (existing is PdfArray arr)

@@ -263,6 +263,25 @@ public sealed partial class Document
         }
     }
 
+    /// <summary>Whether the next save writes an XMP packet: the file's own, one the caller set, or one this
+    /// session created or changed (a conversion's identification). A validation of the document before it is
+    /// saved judges that packet.</summary>
+    internal bool WritesXmpPacket => _rawXmpOverride is not null || HasMetadata || _metadata is { IsDirty: true };
+
+    /// <summary>The metadata of the packet the next save writes: a packet the caller set is read as it stands.</summary>
+    internal Metadata PacketMetadata => _rawXmpOverride is { } packet ? new Metadata(new XmpMetadata(packet)) : Metadata;
+
+    /// <summary>A packet the caller set raw becomes the document's metadata, so a conversion states its
+    /// identification in it - where the save wrote the raw packet over everything the conversion stated.</summary>
+    private void AdoptRawXmpPacket()
+    {
+        if (_rawXmpOverride is not { } packet) return;
+        _metadata = new XmpMetadata(packet);
+        _metadata.SetInfoFallback(ResolveInfoDerivedXmp);
+        _metadataChecked = true;
+        _rawXmpOverride = null;
+    }
+
     /// <summary>Write the document's XMP /Metadata packet to <paramref name="stream"/>.</summary>
     public void GetXmpMetadata(Stream stream)
     {

@@ -26,11 +26,11 @@ internal static partial class HtmlToPdfConverter
                         foreach (var brSeg in r[c].Text.Split(''))
                             fb.naturalB[c] = Math.Max(fb.naturalB[c],
                                 MeasureFaceText(CellFaceName(fb.face, fb.boldFace, r[c]), brSeg.Trim(),
-                                    r[c].FontSize ?? fb.mps.fontSize));
+                                    r[c].FontSize ?? fb.mps.fontSize) + CellSidePads(r[c], fb.p));
                     else
                         fb.naturalB[c] = Math.Max(fb.naturalB[c],
                             MeasureFaceText(CellFaceName(fb.face, fb.boldFace, r[c]), r[c].Text,
-                                r[c].FontSize ?? fb.mps.fontSize));
+                                r[c].FontSize ?? fb.mps.fontSize) + CellSidePads(r[c], fb.p));
                 }
             // …and a cell whose content stands in div bands asks for its widest band's line (a column of
             // div-wrapped cells is as wide as their text, not collapsed onto nothing)
@@ -39,7 +39,7 @@ internal static partial class HtmlToPdfConverter
                     foreach (var sg in bands)
                         fb.naturalB[c] = Math.Max(fb.naturalB[c], MeasureFaceText(
                             sg.Bold || r[c].Bold ? fb.boldFace : sg.Face ?? fb.face, sg.Text.Trim(),
-                            sg.FontSize ?? r[c].FontSize ?? fb.mps.fontSize));
+                            sg.FontSize ?? r[c].FontSize ?? fb.mps.fontSize) + CellSidePads(r[c], fb.p));
             // …and a cell holding a nested grid asks for that grid's max-content, capped by the box
             // (measured on the case report: the label column beside a column of nested grids drew
             // every grid in a zero-width column, at the page's right edge)
@@ -71,7 +71,7 @@ internal static partial class HtmlToPdfConverter
                 // `size="10000"` cell keeps its whole 223.3 pt run past
                 // every 40…130 px width its column declares).
 #pragma warning disable S4143 // not a blind overwrite: the slot is seeded first, then raised or finalised
-                fb.colW[c] = Math.Max(fb.colW[c], MetricColumnMinContent(fb, c));
+                fb.colW[c] = Math.Max(fb.colW[c], MetricColumnMinContent(fb, c) + ColumnSidePads(fb, c));
 #pragma warning restore S4143
                 continue;
             }
@@ -79,7 +79,7 @@ internal static partial class HtmlToPdfConverter
             // wraps its names inside the share (the expected render), and only
             // a word wider than the share widens it.
             fb.colW[c] = share > 0
-                ? Math.Max(share, MetricColumnMinContent(fb, c))
+                ? Math.Max(share, MetricColumnMinContent(fb, c) + ColumnSidePads(fb, c))
                 : fb.naturalB[c];
         }
     }

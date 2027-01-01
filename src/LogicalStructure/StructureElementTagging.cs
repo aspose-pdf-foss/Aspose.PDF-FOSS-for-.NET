@@ -17,12 +17,13 @@ public partial class StructureElement
         if (bdc is null) throw new ArgumentNullException(nameof(bdc));
         var doc = FindSourceDocument()
             ?? throw new TaggedException("The structure element belongs to no document.");
-        var page = PageHolding(doc, bdc)
+        var (page, held) = PageHolding(doc, bdc)
             ?? throw new TaggedException("The marked content is on no page of this document.");
-        var mcid = bdc.Properties?.MCID ?? NextMcid(page);
-        if (bdc.Properties?.MCID != mcid)
+        var mcid = held.Properties?.MCID ?? NextMcid(page);
+        if (held.Properties?.MCID != mcid)
         {
-            bdc.Retag(mcid);
+            held.Retag(mcid);
+            if (!ReferenceEquals(held, bdc)) bdc.Retag(mcid);
             page.Contents.MarkEdited();
         }
         return TagMarkedContent(doc, page, mcid);
@@ -49,6 +50,9 @@ public partial class StructureElement
         var mcr = new MCRElement(kid, _reader);
         AttachReference(mcr);
         doc.PendingManualTags.Add(new ManualTag(this, kid, page, mcid, null));
+        // The marked-content reference's /Pg is written on save; until then the element is on the page it was
+        // just tagged on, unless the tree already names its page.
+        _page ??= ResolvePage() ?? page;
         return mcr;
     }
 
@@ -61,6 +65,7 @@ public partial class StructureElement
         var objr = new OBJRElement(kid, _reader);
         AttachReference(objr);
         doc.PendingManualTags.Add(new ManualTag(this, kid, page, -1, annotation));
+        if (page is not null) _page ??= ResolvePage() ?? page;
         return objr;
     }
 
@@ -75,14 +80,23 @@ public partial class StructureElement
 
     /// <summary>The page whose content holds the operator <paramref name="bdc"/>, by identity: the
     /// collections hand out stable operator instances once read.</summary>
-    private static Page? PageHolding(Document doc, BDC bdc)
+    /// <summary>The page whose content holds <paramref name="bdc"/>, and the operator that content
+    /// holds for it: the BDC itself, or - for a throw-away copy a plain enumeration of content not
+    /// yet read in handed out - the operator at its index in the content it came from.</summary>
+    private static (Page Page, BDC Held)? PageHolding(Document doc, BDC bdc)
     {
         foreach (var page in doc.Pages)
         {
             var contents = page.Contents;
+            if (bdc.EnumeratedFrom is not null)
+            {
+                if (ReferenceEquals(contents, bdc.EnumeratedFrom) && contents.HeldFor(bdc) is BDC held)
+                    return (page, held);
+                continue;
+            }
             contents.EnsureMaterialized();
             if (contents.Any(op => ReferenceEquals(op, bdc)))
-                return page;
+                return (page, bdc);
         }
         return null;
     }

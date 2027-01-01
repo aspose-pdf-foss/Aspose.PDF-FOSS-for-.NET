@@ -16,7 +16,8 @@ public sealed partial class Document
     /// One walk over the images the pages draw (pattern cells included), for what PDF/A states about an image: its
     /// /Intent names one of the four standard rendering intents (clause 6.2.9), and it does not
     /// ask for interpolation (ISO 19005-1 clause 6.2.4, parts 2 and 3: 6.2.8), and an Indexed
-    /// colour space it is stored in has a lookup table of the length the space declares.
+    /// colour space it is stored in has a lookup table of the length the space declares; an image in DeviceCMYK
+    /// is stored in DeviceRGB when the file gets the RGB output intent.
     /// </summary>
     /// <remarks>Each image is looked at once however many pages use it. Whether any image
     /// can interpolate is read from the file's bytes first, so a file that never writes the
@@ -27,6 +28,8 @@ public sealed partial class Document
     {
         var mayInterpolate = FileBytes.AsSpan().IndexOf("/Interpolate"u8) >= 0;
         var layered = pa.part == "1" && _reader.Catalog.ContainsKey("OCProperties");
+        // The output intent is in place by now: the file's own, or the sRGB one the conversion gives.
+        var rgbIntent = pa.fix && !pa.isPdfX && PdfAOutputIntentIsRgb();
         var seen = new HashSet<int>();
         var contents = new HashSet<PdfStream>(ReferenceEqualityComparer.Instance);
         foreach (var page in Pages)
@@ -54,6 +57,7 @@ public sealed partial class Document
                     var objectNumber = (xObjectRef as PdfIndirectRef)?.ObjectNumber ?? 0;
                     if (objectNumber != 0 && !seen.Add(objectNumber)) continue;
 
+                    if (rgbIntent && _reader.ResolveStream(xObjectRef) is { } image) StoreCmykImageAsRgb(image, objectNumber, pa);
                     ReportInvalidRenderingIntent(xObject, objectNumber, pa.options);
                     TrimIndexedLookup(xObject);
                     if (pa.part == "1" && pa.fix) ReplacePartOneSoftMask(xObject);

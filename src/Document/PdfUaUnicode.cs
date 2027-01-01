@@ -94,23 +94,18 @@ public sealed partial class Document
         WriteToUnicode(font, added, composite ? 2 : 1);
     }
 
-    // The /ToUnicode maps this conversion has written: the streams are new objects a read
-    // through the file does not reach yet.
-    private readonly Dictionary<PdfDictionary, Dictionary<int, string>> _writtenToUnicode =
-        new(ReferenceEqualityComparer.Instance);
-
-    /// <summary>The font's code-to-text map: the one this conversion wrote, else the file's.</summary>
+    /// <summary>The font's code-to-text map.</summary>
     private Dictionary<int, string> ReadToUnicode(PdfDictionary font) =>
-        _writtenToUnicode.TryGetValue(font, out var written) ? written
-            : Text.TextAbsorber.ParseToUnicodeFromDict(font, _reader) ?? new Dictionary<int, string>();
+        Text.TextAbsorber.ParseToUnicodeFromDict(font, _reader) ?? new Dictionary<int, string>();
 
-    /// <summary>Give the font a /ToUnicode of <paramref name="byteWidth"/>-byte codes.</summary>
+    /// <summary>Give the font a /ToUnicode of <paramref name="byteWidth"/>-byte codes. The stream is a new object
+    /// that reads through the document at once, before any save: the converted document is read in memory - its
+    /// text extracted, its structure's content collected - and its fonts' text comes from this map.</summary>
     private void WriteToUnicode(PdfDictionary font, Dictionary<int, string> map, int byteWidth)
     {
         var objectNumber = AllocateObjectNumber();
-        AddNewObject(objectNumber, new PdfStream(new PdfDictionary(), ToUnicodeCMap(map, byteWidth)));
+        AddNewObject(objectNumber, new PdfStream(new PdfDictionary(), ToUnicodeCMap(map, byteWidth)), registerOverlay: true);
         font.Set("ToUnicode", new PdfIndirectRef(objectNumber, 0));
-        _writtenToUnicode[font] = map;
     }
 
     /// <summary>The codes a font can show: a simple font's /FirstChar to /LastChar where a

@@ -67,6 +67,12 @@ internal static partial class HtmlToPdfConverter
         if (bt.profile.wordExportDoc && bt.metrics.lines.Length >= 2
             && (bt.lineIdx == 0 || bt.lineIdx == bt.metrics.lines.Length - 2))
             needRoom += bt.metrics.lineHeight;
+        // (…and on every other page a paragraph opens no page or column with its first line alone - a browser's
+        //  default `orphans: 2`: a heading's paragraph whose second line would cross the page foot goes over whole;
+        //  a last line alone at the next page's head stays as it is; a float column
+        //  that clips its overflow keeps a first line that fits)
+        else if (bt.lineIdx == 0 && bt.metrics.lines.Length >= 2 && !(bt.profile.floatBandDoc && bt.bandStack.Count > 0))
+            needRoom += bt.metrics.lineHeight;
         if (!SeatLineOnPage(bt, needRoom)) return false;
         bt.fontRes = ResolveFontRes(bt.flow.page, bt.block, bt.flow, bt.profile, bt.doc, bt.embeddedFonts, bt.fontFileCache);
         // A size-run block's first line seats its own box: its baseline drops by however much
@@ -78,6 +84,11 @@ internal static partial class HtmlToPdfConverter
             bt.plainAbove = RunLineExtent(bt.block, sizeFace, bt.metrics.blockFontSize, bt.metrics.blockFontSize, bt.metrics.lineHeight).above;
             if (bt.lineExtents.Length > 0) bt.flow.y -= bt.lineExtents[0].above - bt.plainAbove;
         }
+        // (…and on the other flows a line holding a raised run stands lower by however far the run's box reaches
+        // over the line's own, and the next line steps down by however far a lowered one reaches under it)
+        var (riseAbove, riseBelow) = bt.lineExtents is null
+            ? RiseLineGrowth(bt, RiseLineFace(bt), bt.metrics.cumChar, bt.metrics.cumChar + line.Length) : (0.0, 0.0);
+        bt.flow.y -= riseAbove;
 
         if (bt.metrics.firstLineOfBlock && !string.IsNullOrEmpty(bt.block.Marker) && !bt.block.MarkerAfter)
             EmitMarkerHere(bt);
@@ -113,7 +124,7 @@ internal static partial class HtmlToPdfConverter
             bt.flow.y -= stepExt[bt.lineIdx].below
                 + (bt.lineIdx + 1 < stepExt.Length ? stepExt[bt.lineIdx + 1].above : bt.plainAbove);
         else
-            bt.flow.y -= bt.metrics.lineHeight;
+            bt.flow.y -= bt.metrics.lineHeight + riseBelow;
         if (bt.metrics.ptLeadExtraPt > 0) { bt.flow.y -= bt.metrics.ptLeadExtraPt; bt.metrics.ptLeadExtraPt = 0; }
         if (line.Length > 0) bt.flow.contentPage = bt.flow.page;
         return true;

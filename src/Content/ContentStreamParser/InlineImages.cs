@@ -11,13 +11,22 @@ internal sealed partial class ContentStreamParser
     /// </summary>
     private void ParseInlineImage(PdfLexer lexer)
     {
+        if (ReadInlineImage(lexer) is { } image) OnInlineImage?.Invoke(image.Dict, image.Data);
+    }
+
+    /// <summary>
+    /// Read an inline image from just after its BI: its dictionary, keys written out in full, and the bytes between
+    /// ID and EI, the lexer left after the EI. Null when the content ends before the ID.
+    /// </summary>
+    internal static (PdfDictionary Dict, byte[] Data)? ReadInlineImage(PdfLexer lexer)
+    {
         var dict = new PdfDictionary();
 
         // Parse key-value pairs until "ID" keyword
         while (true)
         {
             var keyToken = lexer.NextToken();
-            if (keyToken.Kind == TokenKind.Eof) return;
+            if (keyToken.Kind == TokenKind.Eof) return null;
             if (keyToken.Kind == TokenKind.Keyword && keyToken.StringValue == "ID") break;
             if (keyToken.Kind != TokenKind.Name) continue;
 
@@ -50,8 +59,7 @@ internal sealed partial class ContentStreamParser
         // Prefer an exact payload length over scanning for an EI marker (which can
         // collide with the binary image bytes): unfiltered images compute it from the
         // geometry, RunLengthDecode images from their self-terminating EOD marker.
-        var imageData = lexer.ReadInlineImageData(ComputeInlineImageLength(dict), IsRunLengthOnly(dict));
-        OnInlineImage?.Invoke(dict, imageData);
+        return (dict, lexer.ReadInlineImageData(ComputeInlineImageLength(dict), IsRunLengthOnly(dict)));
     }
 
     /// <summary>True when the inline image's only filter is RunLengthDecode, whose

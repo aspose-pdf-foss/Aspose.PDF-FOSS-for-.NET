@@ -32,6 +32,26 @@ internal static partial class HtmlToPdfConverter
                 || m.Groups["tag"].Value.Equals("th", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>A one-class rule that only spreads its elements over their positioned container (`position:
+    /// absolute` and all four offsets zero), every element carrying the class being empty.</summary>
+    private static bool IsEmptyLayerRule(string markup, KeyValuePair<string, Dictionary<string, string>> rule)
+    {
+        var name = rule.Key.Trim();
+        if (!SafeRegex.IsMatch(name, @"^\.[\w-]+$") || rule.Value.Count != LayerDeclarations.Length) return false;
+        foreach (var property in LayerDeclarations)
+        {
+            if (!rule.Value.TryGetValue(property, out var value)) return false;
+            value = StripImportant(value).Trim();
+            if (property == "position" ? !value.Equals("absolute", StringComparison.OrdinalIgnoreCase) : !SafeRegex.IsMatch(value, @"^0(?:px|pt|em|%)?$")) return false;
+        }
+        var carriers = SafeRegex.Matches(markup,
+            @"<(?<tag>[a-zA-Z][\w-]*)\b[^>]*\bclass\s*=\s*(?:""[^""]*|'[^']*|[^\s>""']*)(?<![\w-])" + Regex.Escape(name[1..]) + @"(?![\w-])[^>]*>(?<empty>\s*</\k<tag>\s*>)?",
+            RegexOptions.IgnoreCase);
+        return carriers.Count > 0 && carriers.All(m => m.Groups["empty"].Success);
+    }
+
+    private static readonly string[] LayerDeclarations = { "position", "top", "right", "bottom", "left" };
+
     /// <summary>The selector is one class and every element that carries it stands inside a table.</summary>
     private static bool ClassStandsInsideTablesOnly(string markup, string selector)
     {

@@ -9,6 +9,7 @@ using Aspose.Pdf.Optimization;
 using Aspose.Pdf.Security;
 using Aspose.Pdf.Tagged;
 using DocumentPrivilege = Aspose.Pdf.Facades.DocumentPrivilege;
+using PdfFileEditor = Aspose.Pdf.Facades.PdfFileEditor;
 
 namespace Aspose.Pdf;
 
@@ -63,12 +64,13 @@ public sealed partial class Document
     }
 
     /// <summary>Merge every page of each <paramref name="documents"/> entry
-    /// into this document, preserving source order.</summary>
+    /// into this document, preserving source order. Each document's bookmarks
+    /// follow this document's own and open the copies of their pages.</summary>
     public void Merge(params Document[] documents)
     {
         if (documents is null) return;
         foreach (var d in documents.Where(d => d is not null))
-            Pages.Add(d.Pages);
+            AddWithBookmarks(d);
     }
 
     /// <summary>Merge every page of each file in <paramref name="files"/>
@@ -79,8 +81,17 @@ public sealed partial class Document
         foreach (var f in files)
         {
             using var d = new Document(f);
-            Pages.Add(d.Pages);
+            AddWithBookmarks(d);
         }
+    }
+
+    /// <summary>A merged document's pages after this document's, and its bookmarks after this
+    /// document's: what tells a merge of documents from adding one's pages to another.</summary>
+    private void AddWithBookmarks(Document source)
+    {
+        var pagesBefore = Pages.Count;
+        Pages.Add(source.Pages);
+        if (!ReferenceEquals(source, this)) PdfFileEditor.AppendOutlines(source, this, pagesBefore);
     }
 
     /// <summary>Merge with explicit options. Real — RemoveSignatures strips

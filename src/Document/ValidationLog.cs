@@ -14,7 +14,7 @@ public sealed partial class Document
         int pages;
         try { pages = Pages.Count; } catch { pages = 0; }
         writer.Write(
-            $"<Compliance Name=\"Log\" Operation=\"{operation}\" Target=\"{EscapeXml(GetVersionString(format))}\">" +
+            $"<Compliance Name=\"Log\" Operation=\"{operation}\" Target=\"{EscapeXml(LogTargetName(format))}\">" +
             "<Version>1.0</Version>" +
             $"<Date>{DateTime.Now}</Date>" +
             $"<File Version=\"{EscapeXml(PdfVersion ?? string.Empty)}\" Name=\"{EscapeXml(Path.GetFileName(FileName ?? string.Empty))}\" Pages=\"{pages}\">");
@@ -22,6 +22,20 @@ public sealed partial class Document
         else WritePdfASections(writer, result);
         writer.Write("</File></Compliance>");
     }
+
+    /// <summary>The name a compliance log gives its target: the standard's own name for a conformance format
+    /// (PDF/A-1A, PDF/X-1a:2001, PDF/UA-1; a ZUGFeRD file is checked as the PDF/A-3B it is), the version
+    /// number for a plain version.</summary>
+    private static string LogTargetName(PdfFormat format) => format switch
+    {
+        PdfFormat.PDF_X_1A_2001 => "PDF/X-1a:2001",
+        PdfFormat.PDF_X_1A => "PDF/X-1a:2003",
+        PdfFormat.PDF_X_3 => "PDF/X-3:2003",
+        PdfFormat.ZUGFeRD => "PDF/A-3B",
+        _ when format.ToString() is { } name && name.StartsWith("PDF_", StringComparison.Ordinal)
+            => "PDF/" + name[4..].Replace("_", "-", StringComparison.Ordinal),
+        _ => GetVersionString(format),
+    };
 
     /// <summary>One <c>&lt;Problem&gt;</c> element. The Clause names the ISO requirement and
     /// the Code the individual check inside it; a violation that carries no explicit code

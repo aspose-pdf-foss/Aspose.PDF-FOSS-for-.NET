@@ -87,6 +87,10 @@ internal static partial class PdfLinearizer
             foreach (var o in part) { hintFree[o] = at; at += o.Length; }
         var tables = BuildHintTables(lz, hintFree, out var shared, out var outline);
         var data = ManagedDeflater.DeflateZlib(tables);
+        // The hint stream is a stream like any other: in an encrypted file its data is encrypted under its number -
+        // unless the file encrypts its embedded files alone.
+        if (lz.enc is { Encryptor.EmbeddedFilesOnly: false } encryption)
+            data = encryption.Encryptor.EncryptStream(data, lz.hintObjNum, 0);
         var dict = $"{lz.hintObjNum} 0 obj\n<< /Filter /FlateDecode /Length {data.Length} /S {shared}"
             + (outline > 0 ? $" /O {outline}" : "") + $" {HintMarker} true >>\nstream\n";
         var hint = new MemoryStream();
@@ -158,5 +162,6 @@ internal static partial class PdfLinearizer
         if (lz.infoNum > 0 && lz.objs.TryGetValue(lz.infoNum, out var info)) lz.W($" /Info {info.NewNum} 0 R");
         lz.idStr = TrailerIdString(lz.reader.Trailer);
         if (lz.idStr is not null) lz.W(" /ID " + lz.idStr);
+        if (lz.enc is { } encryption) lz.W($" /Encrypt {lz.objs[encryption.EncryptObjectNumber].NewNum} 0 R");
     }
 }

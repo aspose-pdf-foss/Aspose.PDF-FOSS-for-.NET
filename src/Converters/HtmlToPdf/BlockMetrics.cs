@@ -16,6 +16,8 @@ internal static partial class HtmlToPdfConverter
         public double lineHeight;
         /// <summary>The block's text, wrapped to the width available to it.</summary>
         public string[] lines = System.Array.Empty<string>();
+        /// <summary>The width the block's lines were wrapped to, in points: the box a justified line fills.</summary>
+        public double wrapWidth;
         /// <summary>Character offset of the current line's start within the block text.</summary>
         public int cumChar;
         public bool firstLineOfBlock;

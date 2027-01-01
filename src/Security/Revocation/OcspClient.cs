@@ -20,19 +20,42 @@ internal static class OcspClient
     /// had: null for a connection or timeout failure, text for an answer that cannot be trusted.</summary>
     public static (Status? status, string? failure) Check(X509Certificate2 cert, X509Certificate2 issuer, string url, int timeoutMs)
     {
+        var (status, failure, _) = Ask(cert, issuer, url, timeoutMs);
+        return (status, failure);
+    }
+
+    /// <summary>As <see cref="Check"/>, with the responder's answer as it gave it - what a document stores for a
+    /// later check - beside a status read from it.</summary>
+    internal static (Status? status, string? failure, byte[]? answer) Ask(X509Certificate2 cert, X509Certificate2 issuer, string url, int timeoutMs)
+    {
         var certId = CertId(cert, issuer);
         var request = new Asn1Writer();
         request.WriteSequence(ocsp => ocsp.WriteSequence(tbs => tbs.WriteSequence(list =>
             list.WriteSequence(req => req.WriteRaw(certId)))));
         var answer = RevocationHttp.Fetch(url, request.ToArray(), "application/ocsp-request", timeoutMs);
-        if (answer is null) return (null, null);
+        if (answer is null) return (null, null, null);
         try
         {
-            return ReadResponse(answer, certId, issuer);
+            var (status, failure) = ReadResponse(answer, certId, issuer, current: true);
+            return (status, failure, status is null ? null : answer);
         }
         catch (Exception)
         {
-            return (null, "OCSP check failed, the responder's answer could not be read.");
+            return (null, "OCSP check failed, the responder's answer could not be read.", null);
+        }
+    }
+
+    /// <summary>Whether a stored answer is the issuer's word that the certificate was good, whenever it was given:
+    /// its validity window is not held against now.</summary>
+    internal static bool SaysGood(byte[] answer, X509Certificate2 cert, X509Certificate2 issuer)
+    {
+        try
+        {
+            return ReadResponse(answer, CertId(cert, issuer), issuer, current: false).status == Status.Good;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -70,7 +93,7 @@ internal static class OcspClient
         return bytes.Skip(start).ToArray();
     }
 
-    private static (Status? status, string? failure) ReadResponse(byte[] answer, byte[] certId, X509Certificate2 issuer)
+    private static (Status? status, string? failure) ReadResponse(byte[] answer, byte[] certId, X509Certificate2 issuer, bool current)
     {
         // OCSPResponse ::= SEQUENCE { responseStatus ENUMERATED, responseBytes [0] EXPLICIT { responseType OID, response OCTET STRING } }
         var outer = new Asn1Reader(answer).ReadSequence();
@@ -91,7 +114,7 @@ internal static class OcspClient
         }
         if (!SignedByIssuerOrDelegate(tbsRaw, signatureOid, signature, issuer, responderCerts))
             return (null, "OCSP check failed, the responder's answer is not signed by the certificate's issuer.");
-        return ReadSingleResponse(new Asn1Reader(tbsRaw).ReadSequence(), certId);
+        return ReadSingleResponse(new Asn1Reader(tbsRaw).ReadSequence(), certId, current);
     }
 
     /// <summary>The answer's signer is the issuer itself, or one of the answer's own certificates that the issuer signed.</summary>
@@ -106,7 +129,7 @@ internal static class OcspClient
     }
 
     /// <summary>ResponseData ::= SEQUENCE { version [0] OPTIONAL, responderID, producedAt, responses SEQUENCE OF SingleResponse }.</summary>
-    private static (Status? status, string? failure) ReadSingleResponse(Asn1Reader tbs, byte[] certId)
+    private static (Status? status, string? failure) ReadSingleResponse(Asn1Reader tbs, byte[] certId, bool current)
     {
         if (tbs.PeekTag() == ContextConstructed0) tbs.ReadContextConstructed(0);
         tbs.ReadTlv();   // responderID, by name or by key
@@ -123,7 +146,7 @@ internal static class OcspClient
             byte[]? nextUpdate = null;
             if (single.HasData && single.PeekTag() == ContextConstructed0) nextUpdate = single.ReadContextConstructed(0).ReadTlv().value;
             if (!id.AsSpan().SequenceEqual(certId)) continue;
-            if (GeneralizedTime(thisUpdate) > now + ClockSkew || (nextUpdate is not null && GeneralizedTime(nextUpdate) < now - ClockSkew))
+            if (current && (GeneralizedTime(thisUpdate) > now + ClockSkew || (nextUpdate is not null && GeneralizedTime(nextUpdate) < now - ClockSkew)))
                 return (null, "OCSP check failed, the responder's answer is out of its validity window.");
             return (statusTag switch { GoodTag => Status.Good, RevokedTag => Status.Revoked, _ => Status.Unknown }, null);
         }

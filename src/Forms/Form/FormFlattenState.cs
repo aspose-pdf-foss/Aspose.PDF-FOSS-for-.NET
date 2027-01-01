@@ -39,5 +39,8 @@ private sealed class FormFlattenState
     public bool flattenNonWidgets = false;
     public bool skipInvisible = false;
     public bool keepAcroFormDict = false;
+    // The facade's annotation flatten folds fields in with the annotations, but a signed
+    // signature stays a field: its widget is left in /Annots and its field in /Fields.
+    public bool keepSignedSignatures = false;
 }
 }

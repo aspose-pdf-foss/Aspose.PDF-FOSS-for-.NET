@@ -28,7 +28,8 @@ internal static partial class HtmlToPdfConverter
     /// the sized element paints the same way (the 1×1-GIF tiling-pattern idiom). The fill and
     /// the declared box travel together — neither applies without the other, so a declaration
     /// block that carries only layout properties still changes nothing. A viewport-relative
-    /// height (`100vh`) is kept as its fraction and resolved where the box is painted.</summary>
+    /// height (`100vh`, or a percentage in a document with no doctype) is kept as its fraction and
+    /// resolved where the box is painted.</summary>
     private static void ApplyPaintedBox(Dictionary<string, string> decls, BlockStyle s)
     {
         // An absolutely (or fixed) positioned element sits OUTSIDE normal flow - real CSS
@@ -50,7 +51,7 @@ internal static partial class HtmlToPdfConverter
         var boxWPt = decls.TryGetValue("width", out var boxW) && TryParseLength(boxW) is { } declW ? declW : 0;
         if (boxWPt <= 0 && BackgroundImageUrl(decls) is null) return;
         var boxHPt = TryParseLength(boxH);
-        var boxHVh = boxHPt is null ? TryParseViewportFraction(boxH) : null;
+        var boxHVh = boxHPt is null ? TryParseViewportFraction(boxH) ?? QuirksPercentHeightShare(boxH, s) : null;
         if (boxHPt is null && boxHVh is null) return;
         Color? fill = DataUriTileFill(decls);
         if (fill is null

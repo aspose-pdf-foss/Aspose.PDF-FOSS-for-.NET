@@ -12,6 +12,7 @@ internal static partial class HtmlToPdfConverter
         if (mt.mps.absCapture is { } abs) { abs.Text.Append(DecodeEntities(tok.Value)); return; }
         if (mt.mps.legendCapture is { } legend) { legend.Append(DecodeEntities(tok.Value)); return; }
         if (mt.mps.captionCapture is { } caption) { caption.Append(DecodeEntities(tok.Value)); return; }
+        if (mt.mps.cell is { } hiddenIn && mt.mps.hiddenDepth > 0 && mt.mps.hiddenKeepsSpace) hiddenIn.TrailHidden += DecodeEntities(tok.Value);
         if (mt.mps.cell is not null && mt.mps.hiddenDepth == 0)
         {
             var ttext = DecodeEntities(tok.Value);
@@ -55,7 +56,9 @@ internal static partial class HtmlToPdfConverter
             else
             {
                 var ink = ttext.AsSpan().Trim().Length;
-                if (ink > 0) { if (mt.floatDepth > 0) mt.mps.cell.InkInFloat = true; else mt.mps.cell.InkOutsideFloat = true; }
+                if (mt.leadFloatDepth > 0) mt.mps.cell.LeadFloat += ttext;
+                else if (ink > 0) mt.mps.cell.TrailHidden = null;
+                if (ink > 0 && mt.leadFloatDepth == 0) { if (mt.floatDepth > 0) mt.mps.cell.InkInFloat = true; else mt.mps.cell.InkOutsideFloat = true; }
                 if (ink > 0 && mt.stdSerif && !mt.mps.firstInkSeen)
                 {
                     mt.mps.firstInkSeen = true;
@@ -113,6 +116,8 @@ internal static partial class HtmlToPdfConverter
                 mt.mps.cell.FontSize = fs; mt.mps.cell.Face = face; mt.mps.cell.Fore = fore;
             }
         }
+        // (a UA cell: a link inks what it holds - the text after it is in the colour it replaced)
+        else if (tag is "a") { if (mt.stdSerif && mt.mps.cell is not null && mt.mps.anchorInks.Count > 0) mt.mps.cell.Fore = mt.mps.anchorInks.Pop(); }
         else if (tag is "b" or "strong")
         {
             mt.mps.boldDepth = Math.Max(0, mt.mps.boldDepth - 1);
@@ -120,6 +125,7 @@ internal static partial class HtmlToPdfConverter
             if (mt.mps.cell is not null) mt.mps.cellBoldMarks.Add((mt.text.Length - mt.mps.textMarkCount, mt.mps.boldDepth > 0));
         }
         else if (tag is "i" or "em") CloseMetricEmphasis(mt);
+        else if (tag is "u") mt.mps.underlineDepth = Math.Max(0, mt.mps.underlineDepth - 1);
         else if (tag is "div") CloseMetricDiv(mt);
         else if (tag is "h1" or "h2" or "h3" or "h4" or "h5" or "h6" && mt.mps.uaHeadingBands > 0)
         {
@@ -193,6 +199,7 @@ internal static partial class HtmlToPdfConverter
         CloseRow(mt.mps, mt.rows, mt.text, mt.reportCells, mt.stdSerif);
         mt.mps.row = new List<MetricCell>();
         mt.mps.rowOrdinal++;
+        mt.mps.rowElem = ChainTokElem("tr", tok.Attributes);
         ApplyMetricRowSheetRule(mt);
         ApplyMetricRowPositionRules(mt);
         if (tok.Attributes is { } trba && trba.TryGetValue("bgcolor", out var trbg)
@@ -227,6 +234,17 @@ internal static partial class HtmlToPdfConverter
                 mt.mps.pendingRowHAttr = true;
             }
         }
+        // (a grid that paints its classes tints and inks a row by its class: a data grid's striped rows)
+        if (mt.classPaint && tok.Attributes is { } trpa && trpa.TryGetValue("class", out var trpc) && trpc is not null)
+            foreach (var tc in trpc.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                (mt.mps.rowClasses ??= new List<string>()).Add(tc);
+                if (!mt.css.TryGetValue("." + tc, out var trPaint) && !mt.css.TryGetValue("tr." + tc, out trPaint)) continue;
+                var probe = new MetricCell();
+                ApplyCellClassBag(mt.mps, mt.stdSerif, probe, ClassPaint(trPaint));
+                if (probe.Fore is { } paintFore) mt.mps.rowFore = paintFore;
+                if (probe.Bg is { } paintBg) mt.mps.rowBg = paintBg;
+            }
         // tr class skins: inheritable typography becomes the row
         // default, height paces the row, and `.cls td` descendant
         // bags queue for every cell of the row.
@@ -335,6 +353,13 @@ internal static partial class HtmlToPdfConverter
                     RegexOptions.IgnoreCase) is { Success: true } astm)
                 aFore = ParseCssColor(astm.Groups[1].Value.Trim());
             aFore ??= mt.rmtAnchorColor;
+            // (…and in a grid that paints its classes, the link's own class rule inks it over the `a` rule)
+            if (mt.classPaint && tok.Attributes is { } acls && acls.TryGetValue("class", out var aClsV) && aClsV is not null)
+                foreach (var ac in aClsV.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                    if ((mt.css.TryGetValue("a." + ac, out var aRule) || mt.css.TryGetValue("." + ac, out aRule))
+                        && aRule.TryGetValue("color", out var aClsCol) && ParseCssColor(aClsCol.Trim()) is { } aClsFore)
+                        aFore = aClsFore;
+            if (mt.stdSerif) mt.mps.anchorInks.Push(mt.mps.cell.Fore);
             if (aFore is not null) mt.mps.cell.Fore = aFore;
             if (tok.Attributes is { } aatt2
                 && aatt2.TryGetValue("href", out var ahref)

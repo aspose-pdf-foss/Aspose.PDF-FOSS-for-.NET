@@ -24,8 +24,9 @@ public class OptimizationOptions
     public bool CompressObjects { get; set; }
 
     /// <summary>Compress every content stream with Flate. Every stream the document writes without a filter is
-    /// Flate-compressed when it is saved (when that makes it smaller), so this is always in effect; it is stored
-    /// for source compatibility.</summary>
+    /// Flate-compressed when it is saved (when that makes it smaller), whatever this says; set, it also has an
+    /// optimization deflate again the content streams another program deflated more weakly, as linking the
+    /// duplicate streams does.</summary>
     public bool CompressAllContentStreams { get; set; }
 
     /// <summary>Maximum image resolution; higher resolution images are scaled down.

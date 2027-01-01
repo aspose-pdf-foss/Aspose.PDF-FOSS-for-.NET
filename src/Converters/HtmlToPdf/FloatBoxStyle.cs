@@ -15,6 +15,7 @@ internal static partial class HtmlToPdfConverter
         public double Px = FbDefaultFontPx;
         public bool Bold;
         public string Rgb = "0 0 0";
+        public bool Invisible;                                // `color: transparent`: the runs are written as invisible text
 #pragma warning restore S3218
         public string Align = "left";
         public bool Nowrap;
@@ -89,6 +90,7 @@ internal static partial class HtmlToPdfConverter
         public string? BgRgb;
         public string? BgImage;                               // a background picture's source (the column claim's)
         public bool BgRepeatX = true, BgRepeatY = true;       // …tiled along each axis unless the repeat says not
+        public System.Collections.Generic.List<FbBgLayer>? BgLayers;   // …its layers where the sheet lists several, or seats or sizes one (FloatBoxBackground.cs)
         public FbStripe? BgStripe;                            // a two-band `linear-gradient` (FloatBoxGradient.cs)
         public FbRadii? Radii;                                // the rounded corners of its border box (FloatBoxShapes.cs)
         public FbEdges? ClipRect;                             // an absolute box's `clip: rect()` (FloatBoxShapes.cs)
@@ -133,6 +135,9 @@ internal static partial class HtmlToPdfConverter
         return best;
     }
 
+    private const string FbSansFamily = "Arial";              // the families the built-in faces are
+    private const string FbSerifFamily = "Times New Roman";
+
     /// <summary>The text state of an element: its parent's, updated by its own declarations and by
     /// the tags that carry typography (b / strong / th).</summary>
     private static FbStyle FbStyleOf(FbState fb, HtmlNode el, FbStyle inherited)
@@ -148,8 +153,14 @@ internal static partial class HtmlToPdfConverter
             {
                 var fam = famRaw.Trim().Trim('"', '\'');
                 if (fam.Length == 0) continue;
-                if (fb.sheet is { } sheet && sheet.Faces.TryGetValue(fam, out var own)) { st.Own = own; st.SystemFamily = null; break; }
+                if (fb.sheet is { } sheet && sheet.Faces.TryGetValue(fam, out var own)) { st.Own = own[0]; st.SystemFamily = null; break; }
                 var lower = fam.ToLowerInvariant();
+                // (the column claim: a family of its own program - and a generic of no built-in kind - is drawn in it)
+                if (fb.columns && (lower is "verdana" or "tahoma" or "georgia" ? fam : FbGenericFamily(lower)) is { } installed && FbTakesSystemFace(fb, installed))
+                {
+                    st.SystemFamily = installed;
+                    break;
+                }
                 if (lower is "arial" or "helvetica" or "verdana" or "tahoma" or "sans-serif") { st.Own = null; st.SystemFamily = null; st.Sans = true; break; }
                 if (lower is "times new roman" or "times" or "georgia" or "serif") { st.Own = null; st.SystemFamily = null; st.Sans = false; break; }
                 if (FbTakesSystemFace(fb, fam)) { st.SystemFamily = fam; break; }
@@ -170,7 +181,10 @@ internal static partial class HtmlToPdfConverter
             else if (wl is "normal" or "lighter" || (int.TryParse(wl, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var wn2) && wn2 < 600)) st.Bold = false;
         }
         var color = FbDecl(fb, el, "color");
-        if (!string.IsNullOrEmpty(color) && FbRgb(color) is { } rgb) st.Rgb = rgb;
+        // (a transparent colour keeps the runs where they stand but paints none of them: they are written as invisible
+        //  text, which a reader still selects, copies and finds - a text layer over a page drawn as a picture)
+        if (!string.IsNullOrEmpty(color) && FbTransparent(color)) st.Invisible = true;
+        else if (!string.IsNullOrEmpty(color) && FbRgb(color) is { } rgb) { st.Rgb = rgb; st.Invisible = false; }
         var align = FbDecl(fb, el, "text-align");
         if (!string.IsNullOrEmpty(align)) st.Align = align.Trim().ToLowerInvariant();
         else if (el.Attrs is not null && el.Attrs.TryGetValue("align", out var attrAlign)) st.Align = attrAlign.Trim().ToLowerInvariant();
@@ -209,7 +223,18 @@ internal static partial class HtmlToPdfConverter
             case "italic" or "oblique": st.Italic = true; break;
             case "normal": st.Italic = false; break;
         }
+        // (the column claim: slanted text of a built-in face is drawn in that family's own italic program)
+        if (fb.columns && st.Italic && st.Own is null && st.SystemFamily is null && FbTakesSystemFace(fb, st.Sans ? FbSansFamily : FbSerifFamily))
+            st.SystemFamily = st.Sans ? FbSansFamily : FbSerifFamily;
+        else if (fb.columns && !st.Italic && st.SystemFamily is FbSansFamily or FbSerifFamily)
+        {
+            // (upright again: back to the built-in face)
+            st.Own = null;
+            st.SystemFamily = null;
+        }
         if (st.SystemFamily is { } system) st.Own = FbSystemFace(fb, system, st.Bold, st.Italic);
+        else if (st.Own is { } shipped && fb.sheet is { } ships && ships.Faces.TryGetValue(shipped.Family, out var styles))
+            st.Own = FbSheetFace(styles, st.Bold, st.Italic);
         return st;
     }
 
@@ -248,6 +273,13 @@ internal static partial class HtmlToPdfConverter
     }
 
     /// <summary>A CSS colour as a PDF rgb triple, or null.</summary>
+    private static bool FbTransparent(string css)
+    {
+        var v = StripImportant(css).Trim();
+        return v.Equals("transparent", StringComparison.OrdinalIgnoreCase)
+            || SafeRegex.IsMatch(v, @"^(?:rgba|hsla)\([^)]*[,/]\s*(?:0+\.?0*|\.0+)%?\s*\)$", RegexOptions.IgnoreCase);
+    }
+
     private static string? FbRgb(string css)
     {
         if ((ParseCssColor(css) ?? FbNamedColor(css)) is not { } c) return null;

@@ -200,6 +200,11 @@ if (outFs.Length == 0)
     Console.WriteLine(font.GetLastFontEmbeddingError());
 ```
 
+`font.SaveAsTrueType(stream, familyName)` writes a font's embedded program as a TrueType
+file for use in another kind of document, converting CFF and Type 1 outlines; it returns
+`false` for a font that embeds no program or whose program cannot be converted. The file
+keeps the font's embedding flags; whether it may be reused is up to its licence.
+
 ## Subsetting embedded fonts
 
 Subsetting drops unused glyphs from embedded fonts, shrinking the file. Run it

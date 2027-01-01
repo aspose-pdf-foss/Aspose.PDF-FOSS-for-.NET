@@ -54,7 +54,7 @@ namespace Aspose.Pdf.Comparison
                 // Round-tripped through its own bytes so the merge imports a saved page,
                 // not a page whose content the converter still holds.
                 using var group = Reload(LayOut(groups[i]));
-                document.Pages.Add(group.Pages);
+                document.Pages.Add(group.Pages, carryStructure: false);
             }
             Save(document, targetFilePath);
         }

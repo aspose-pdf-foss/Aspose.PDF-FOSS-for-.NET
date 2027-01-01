@@ -119,10 +119,11 @@ public sealed partial class PdfToHtmlConverter
         Dictionary<string, (string Name, string? GroupTitle)>? ocLayers = null,
         bool pageTurnedOver = false, bool perGlyphDivs = false, TextLayerModel? model = null,
         string? initialClipD = null, string? initialClipId = null, double initialFillAlpha = 1.0,
-        double frameWidth = double.NaN)
+        double frameWidth = double.NaN, bool drawnThroughSomething = false)
     {
         var ct = new ContentRenderState();
         ct.model = model;
+        ct.drawnThroughSomething = drawnThroughSomething;
         ct.initialClipD = initialClipD;
         ct.initialClipId = initialClipId;
         ct.fillAlpha = initialFillAlpha;

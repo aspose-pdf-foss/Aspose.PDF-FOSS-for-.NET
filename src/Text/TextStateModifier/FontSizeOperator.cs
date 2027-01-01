@@ -20,9 +20,15 @@ internal sealed partial class TextStateModifier
                     {
                         fz.currentFontName = fn.Value;
                         if (fz.fonts.TryGetValue(fz.currentFontName, out var fontDict))
+                        {
                             fz.currentToUnicode = TextAbsorber.ParseToUnicodeFromDict(fontDict, fz.reader);
+                            fz.currentCodes = ShowCodespace.OfFont(fontDict, fz.reader);
+                        }
                         else
+                        {
                             fz.currentToUnicode = null;
+                            fz.currentCodes = null;
+                        }
                     }
                     // Record position of the size operand
                     fz.lastTfSizeStart = fz.operands[1].startPos;
@@ -72,7 +78,7 @@ internal sealed partial class TextStateModifier
             case "\"":
                 if (fz.operands.Count >= 1 && fz.operands[^1].obj is PdfString textStr)
                 {
-                    var decoded = DecodeTextString(textStr.Value, fz.currentToUnicode);
+                    var decoded = DecodeTextString(textStr.Value, fz.currentToUnicode, fz.currentCodes);
                     if (decoded.Length > 0 && fz.lastTfSizeStart >= 0)
                         fz.shows.Add((decoded, fz.lastTfSizeStart, fz.lastTfSizeEnd,
                             fz.lastTfSize * fz.tmScaleY * fz.ctmScale,
@@ -86,7 +92,7 @@ internal sealed partial class TextStateModifier
                 {
                     var decoded = fz.operands[^1].kind == TokenKind.ArrayStart && fz.arrayDecoded is not null
                         ? fz.arrayDecoded
-                        : DecodeTextString(tjText.Value, fz.currentToUnicode);
+                        : DecodeTextString(tjText.Value, fz.currentToUnicode, fz.currentCodes);
                     if (decoded.Length > 0 && fz.lastTfSizeStart >= 0)
                         fz.shows.Add((decoded, fz.lastTfSizeStart, fz.lastTfSizeEnd,
                             fz.lastTfSize * fz.tmScaleY * fz.ctmScale,

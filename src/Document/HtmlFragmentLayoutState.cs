@@ -19,6 +19,8 @@ public sealed partial class Document
 private sealed class HtmlFragmentLayoutState
 {
     public string htmlContent = null!;
+    /// <summary>The fragment's inline drawings, which its content names by their placeholder pictures (inline-svg:i).</summary>
+    public List<byte[]>? inlineSvgs;
     public Color? htmlColor;
     // One Link annotation per hyperlinked HtmlFragment (see below).
     public bool htmlFragmentLinkEmitted;

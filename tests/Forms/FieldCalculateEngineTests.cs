@@ -11,7 +11,7 @@ public class FieldCalculateEngineTests
 {
     /// <summary>A one-page form of text fields; a field with a script carries it as its /AA/C calculate action,
     /// and <paramref name="documentScript"/> (when given) sits in the catalog's JavaScript name tree.</summary>
-    private static byte[] Form((string Name, string Value, string? Calculate)[] fields, string? documentScript = null, string action = "C")
+    internal static byte[] Form((string Name, string Value, string? Calculate)[] fields, string? documentScript = null, string action = "C")
     {
         using var ms = new MemoryStream();
         var offsets = new List<long>();
@@ -131,4 +131,39 @@ public class FieldCalculateEngineTests
     [InlineData("throw 'broken';", "kept", "kept")]
     public void AFormatScriptShowsWhatItsEventValueEndsAs(string script, string value, string expected)
         => Assert.Equal(expected, Shown(script, value));
+
+    [Fact]
+    public void AScriptThatShowsOrHidesItsFieldAfterTheSumStillComputesTheSum()
+    {
+        const string script = "AFSimple_Calculate(\"SUM\", new Array (\"A\", \"B\"));var c = this.getField(\"T\");var theValue = c.value;"
+            + "if (isNaN(theValue) || (theValue < 0.005)){  c.display = display.hidden;}else{  c.display = display.visible;}";
+        var pdf = Form(new[] { ("A", "2", (string?)null), ("B", "3.5", null), ("T", "", script) });
+        Assert.Equal("5.5", ValueOf(pdf, "T"));
+    }
+
+    [Fact]
+    public void AFieldReadsHowItShowsFromItsWidgetFlags()
+    {
+        var pdf = Form(new[] { ("F", "", (string?)"event.value = this.getField('F').display === display.noPrint ? 'noPrint' : 'other';") });
+        Assert.Equal("noPrint", ValueOf(pdf, "F"));
+    }
+
+    /// <summary>Whether a field's format action accepts a value.</summary>
+    private static bool Accepts(string formatScript, string value)
+    {
+        using var doc = Document.Open(Form(new[] { ("F", "", (string?)formatScript) }, action: "F"));
+        var field = doc.Form!.FindByName("F")!;
+        return FieldFormatScript.IsValueValid(field.Dict, field.Reader, value);
+    }
+
+    [Theory]
+    [InlineData("AFDate_FormatEx(\"mm/dd/yyyy\");", "Week 1", false)]
+    [InlineData("AFDate_FormatEx(\"mm/dd/yyyy\");", "11/27/2026", true)]
+    [InlineData("AFNumber_Format(2, 0, 0, 0, \"\", true);", "abc", false)]
+    [InlineData("AFNumber_Format(2, 0, 0, 0, \"\", true);", "12.5", true)]
+    [InlineData("AFDate_FormatEx(\"mm/dd/yyyy\");", "", true)]
+    [InlineData("event.value = event.value.toUpperCase();", "anything", true)]
+    [InlineData("throw 'broken'; AFDate_FormatEx(\"mm/dd/yyyy\");", "Week 1", true)]
+    public void AFormatScriptRejectsOnlyAValueItsBuiltInFormatCannotRead(string script, string value, bool accepted)
+        => Assert.Equal(accepted, Accepts(script, value));
 }

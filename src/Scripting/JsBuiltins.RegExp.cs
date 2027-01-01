@@ -217,7 +217,7 @@ internal sealed partial class JsEngine
             items.Add(value);
             if (g - 1 < re.GroupNames.Length && re.GroupNames[g - 1] is { } name) (groups ??= NewObject()).SetOwn(name, value);
         }
-        var array = NewArray(items);
+        var array = NewArrayOf(items);
         array.SetOwn("index", (double)m.Index);
         array.SetOwn("input", input);
         array.SetOwn("groups", (object?)groups ?? JsUndefined.Value);

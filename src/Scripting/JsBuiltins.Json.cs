@@ -164,13 +164,13 @@ internal sealed partial class JsEngine
             Descend();
             var items = new List<object?>();
             SkipSpace();
-            if (_i < _s.Length && _s[_i] == ']') { _i++; _depth--; return _engine.NewArray(items); }
+            if (_i < _s.Length && _s[_i] == ']') { _i++; _depth--; return _engine.NewArrayOf(items); }
             while (true)
             {
                 items.Add(ReadValue());
                 SkipSpace();
                 if (_i < _s.Length && _s[_i] == ',') { _i++; continue; }
-                if (_i < _s.Length && _s[_i] == ']') { _i++; _depth--; return _engine.NewArray(items); }
+                if (_i < _s.Length && _s[_i] == ']') { _i++; _depth--; return _engine.NewArrayOf(items); }
                 throw Error();
             }
         }

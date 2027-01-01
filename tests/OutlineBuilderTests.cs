@@ -25,6 +25,21 @@ public class OutlineBuilderTests
     }
 
     [Fact]
+    public void ABookmarkOfAPageAddedInMemory_OpensThatPage()
+    {
+        using var doc = Document.Create();
+        doc.Pages.Add();
+        doc.Pages.Add();
+        new OutlineBuilder(doc).Add("Second page", 1);
+
+        var editor = new Aspose.Pdf.Facades.PdfBookmarkEditor();
+        editor.BindPdf(new System.IO.MemoryStream(doc.ToArray()));
+        var bookmark = Assert.Single(editor.ExtractBookmarks());
+
+        Assert.Equal(2, bookmark.PageNumber);
+    }
+
+    [Fact]
     public void NestedBookmarks_RoundTrip()
     {
         using var doc = Document.Create();

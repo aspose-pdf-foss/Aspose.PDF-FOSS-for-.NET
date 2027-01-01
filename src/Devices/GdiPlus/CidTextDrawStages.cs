@@ -55,6 +55,7 @@ public sealed partial class GdiPlusPageRenderer
             // lookup missed, so valid CIDs are untouched.
             if (gid == 0 && c > 0xFF && ct.parser is CffGlyphSource cffLow && cffLow.IsCidKeyed)
                 gid = cffLow.CidToGid(c & 0xFF);
+            if (_printedFace is not null) _printedChar = ct.shown![i / ct.step];
             if (gid > 0)
                 PaintGlyph(ct.parser, gid, glyphTm, ct.ctm, ct.tfs, ct.th, ct.state.Rise, ct.hScale, ct.upm, brush);
         }

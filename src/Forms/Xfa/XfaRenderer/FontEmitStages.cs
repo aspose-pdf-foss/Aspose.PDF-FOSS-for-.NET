@@ -43,6 +43,10 @@ internal static partial class XfaRenderer
         {
             EmitMark(b, it);
         }
+        else if (it.Kind is "ellipse" or "arc")
+        {
+            EmitArc(b, it);
+        }
         else if (it.Kind == "diag")
         {
             // Diagonal rule: slope "/" (Stretch=true) runs bottom-left to

@@ -27,7 +27,10 @@ private sealed class FlattenPageState
     public int frmStartIndex = 0;
     public bool flattenNonWidgets = false;
     public bool skipInvisible = false;
+    public bool keepSignedSignatures = false;
     public System.Collections.Generic.HashSet<PdfDictionary>? fieldWidgets = null;
     public bool dropUnstamped = false;
+    // What the form's template says of how values are shown, read once per page.
+    public WidgetRenderAppearance.FormFacts? formFacts;
 }
 }

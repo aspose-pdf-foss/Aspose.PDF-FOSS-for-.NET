@@ -297,15 +297,7 @@ public abstract class ImageDevice
             }
         }
 
-        var (dpiX, dpiY) = RenderResolution(page);
-
-        RgbaBuffer rendered;
-        if (_renderer is SoftwarePageRenderer sw)
-            rendered = sw.RenderPage(page, dpiX, dpiY);
-        else if (Compat.IsWindows() && _renderer is GdiPlusPageRenderer gdi)
-            rendered = gdi.RenderPage(page, dpiX, dpiY);
-        else
-            rendered = _renderer.RenderPage(page.Reader.RawData, page.Number, dpiX);
+        var rendered = RenderAtResolution(page);
 
         if (TargetWidth <= 0 || TargetHeight <= 0) return rendered;
         if (rendered.Width == TargetWidth && rendered.Height == TargetHeight) return rendered;
@@ -386,36 +378,41 @@ public abstract class ImageDevice
         return new RgbaBuffer(dst, dstW, dstH);
     }
 
-    // Out-of-memory guard: a page whose natural pixel count at the requested DPI
-    // exceeds this (~160 MB RGBA) is drawn at half the resolution, again and again
-    // until it fits. Oversized-page renders (wall-plot pages at 300 DPI: 13200px →
-    // 6600, 16500px → 8250) come back at half/quarter scale instead of exhausting
-    // memory. The bound is bracketed so that 16500×8850 halves to 8250×4425
-    // (36.5M px allowed) while 13200×3300 (43.6M px) halves to 6600×1650.
-    private const long MaxRenderPixels = 40_000_000;
+    // The bytes one array holds, and so the most a page's picture takes at four bytes a pixel.
+    private const long MaxPictureBytes = 0x7FFFFFC7;
+    private const int BytesPerPixel = 4;
 
-    /// <summary>The resolution a page is drawn at: the requested one, halved while the
-    /// drawn area would exceed <see cref="MaxRenderPixels"/>. The area is the crop box the
-    /// renderers size their canvas to, not the media box, so a cropped strip of a large
-    /// page is not cut down for pixels it never draws. Explicitly pinned
-    /// TargetWidth/Height outputs are never reduced. The image writers tag this
-    /// resolution, so a reduced image still declares the page's physical size.</summary>
-    internal (int X, int Y) RenderResolution(Page page)
+    /// <summary>The page drawn at the resolution asked for, whatever the size of its picture: a large
+    /// sheet at a high resolution costs the memory of its pixels and is never drawn smaller instead. A
+    /// picture of more bytes than one image holds is refused before anything is drawn, and one the
+    /// process has no memory for stops with the same advice. The area is the crop box the renderers size
+    /// their canvas to, turned as the page is.</summary>
+    private RgbaBuffer RenderAtResolution(Page page)
     {
-        int dpiX = Resolution.X, dpiY = Resolution.Y;
-        if (TargetWidth > 0 || TargetHeight > 0)
-            return (dpiX, dpiY);
         var crop = SoftwarePageRenderer.EffectiveCropRect(page);
         var quarterTurn = page.RotationQuarter is 90 or 270;
-        var visW = quarterTurn ? crop.Height : crop.Width;
-        var visH = quarterTurn ? crop.Width : crop.Height;
-        while (dpiX > 1 && (long)(visW / 72.0 * dpiX) * (long)(visH / 72.0 * dpiY) > MaxRenderPixels)
+        long width = SoftwarePageRenderer.PagePixels(quarterTurn ? crop.Height : crop.Width, Resolution.X);
+        long height = SoftwarePageRenderer.PagePixels(quarterTurn ? crop.Width : crop.Height, Resolution.Y);
+        // An encoder adds a byte to each row of the picture it is given.
+        if (width * height * BytesPerPixel + height > MaxPictureBytes)
+            throw new PdfException(PictureTooLarge(width, height, "more than one image holds"));
+        try
         {
-            dpiX = Math.Max(1, dpiX / 2);
-            dpiY = Math.Max(1, dpiY / 2);
+            if (_renderer is SoftwarePageRenderer sw)
+                return sw.RenderPage(page, Resolution.X, Resolution.Y);
+            if (Compat.IsWindows() && _renderer is GdiPlusPageRenderer gdi)
+                return gdi.RenderPage(page, Resolution.X, Resolution.Y);
+            return _renderer.RenderPage(page.Reader.RawData, page.Number, Resolution.X);
         }
-        return (dpiX, dpiY);
+        catch (OutOfMemoryException noMemory)
+        {
+            throw new PdfException(PictureTooLarge(width, height, "more than there is memory for"), noMemory);
+        }
     }
+
+    private string PictureTooLarge(long width, long height, string why) =>
+        $"The page at {Resolution.X} x {Resolution.Y} dpi is a picture of {width} x {height} pixels, {why}: "
+        + "render it at a lower resolution.";
 
     /// <summary>
     /// Bilinear-resample an RGBA buffer to a new pixel size. Samples at pixel centres

@@ -63,6 +63,26 @@ public partial class FreeTextAnnotation
         catch { return false; }
     }
 
+    /// <summary>The lines of a typewriter comment: text typed onto the page, which breaks only where it was
+    /// broken. Its box is as wide as its text - a box that the face the text is now drawn in overruns grows to
+    /// the right to hold its longest line, where wrapping it would push words under a box one line high.</summary>
+    private List<string> TypewriterLines(FreeTextAppearanceState ft)
+    {
+        var lines = ft.text!.Replace("\r\n", "\n").Split('\n', '\r').ToList();
+        var widest = lines.Max(line => ft.measure(line));
+        if (widest > ft.avail)
+        {
+            ft.avail = widest;
+            ft.w = widest + 2 * ft.inset;
+            ft.bboxW = ft.w;
+            ft.ehw = ft.w / 2;
+            var grown = new Rectangle(ft.rect!.LLX, ft.rect.LLY, ft.rect.LLX + ft.w, ft.rect.URY);
+            Rect = grown;
+            ft.rect = grown;
+        }
+        return lines;
+    }
+
     internal void GenerateAppearance()
     {
         if (InternalReader.ResolveDict(Dict.Get("AP")) is not null) return;
@@ -142,7 +162,9 @@ public partial class FreeTextAnnotation
             ft.metrics = Aspose.Pdf.Text.FontMetrics.FromFontDict(ft.fontDict, InternalReader);
             ft.measure = s => ft.metrics.MeasureString(s, ft.fontSize);
         }
-        ft.lines = WrapText(ft.text, ft.measure, ft.avail);
+        ft.lines = Intent == FreeTextIntent.FreeTextTypeWriter && !ft.rotated
+            ? TypewriterLines(ft)
+            : WrapText(ft.text, ft.measure, ft.avail);
 
         ft.ci = System.Globalization.CultureInfo.InvariantCulture;
 

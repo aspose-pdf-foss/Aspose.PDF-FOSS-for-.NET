@@ -122,7 +122,7 @@ public sealed partial class TextReplacer
                 if (live && !fs.absoluteSeats) fs.done = true;
                 break;
             case "BT":
-                fs.tmA = 1; fs.tmB = 0; fs.tmC = 0; fs.tmD = 1; fs.tlmX = 0; fs.tlmY = 0; fs.leading = 0;
+                fs.tmA = 1; fs.tmB = 0; fs.tmC = 0; fs.tmD = 1; fs.tlmX = 0; fs.tlmY = 0;
                 if (live && !fs.absoluteSeats) fs.done = true;
                 break;
             case "TL":

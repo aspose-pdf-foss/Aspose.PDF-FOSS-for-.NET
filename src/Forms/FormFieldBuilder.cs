@@ -31,6 +31,7 @@ public sealed class FormFieldBuilder
         var fieldDict = new PdfDictionary();
         fieldDict.Set("Type", new PdfName("Annot"));
         fieldDict.Set("Subtype", new PdfName("Widget"));
+        fieldDict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         fieldDict.Set("FT", new PdfName("Tx"));
         fieldDict.Set("T", new PdfString(Compat.Latin1.GetBytes(name)));
         fieldDict.Set("Rect", MakeRectArray(rect));
@@ -63,6 +64,7 @@ public sealed class FormFieldBuilder
         var fieldDict = new PdfDictionary();
         fieldDict.Set("Type", new PdfName("Annot"));
         fieldDict.Set("Subtype", new PdfName("Widget"));
+        fieldDict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         fieldDict.Set("FT", new PdfName("Btn"));
         fieldDict.Set("T", new PdfString(Compat.Latin1.GetBytes(name)));
         fieldDict.Set("Rect", MakeRectArray(rect));
@@ -96,6 +98,7 @@ public sealed class FormFieldBuilder
         var fieldDict = new PdfDictionary();
         fieldDict.Set("Type", new PdfName("Annot"));
         fieldDict.Set("Subtype", new PdfName("Widget"));
+        fieldDict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         fieldDict.Set("FT", new PdfName("Ch"));
         fieldDict.Set("Ff", new PdfInteger(1 << 17)); // Combo flag
         fieldDict.Set("T", new PdfString(Compat.Latin1.GetBytes(name)));
@@ -156,6 +159,7 @@ public sealed class FormFieldBuilder
             var widgetDict = new PdfDictionary();
             widgetDict.Set("Type", new PdfName("Annot"));
             widgetDict.Set("Subtype", new PdfName("Widget"));
+            widgetDict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
             widgetDict.Set("Rect", MakeRectArray(optRect));
             widgetDict.Set("AS", new PdfName(isSelected ? optValue : "Off"));
 
@@ -190,6 +194,7 @@ public sealed class FormFieldBuilder
         var fieldDict = new PdfDictionary();
         fieldDict.Set("Type", new PdfName("Annot"));
         fieldDict.Set("Subtype", new PdfName("Widget"));
+        fieldDict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         fieldDict.Set("FT", new PdfName("Ch"));
         // No Combo flag — Ff = 0 means list box
         fieldDict.Set("T", new PdfString(Compat.Latin1.GetBytes(name)));
@@ -223,6 +228,7 @@ public sealed class FormFieldBuilder
         var fieldDict = new PdfDictionary();
         fieldDict.Set("Type", new PdfName("Annot"));
         fieldDict.Set("Subtype", new PdfName("Widget"));
+        fieldDict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         fieldDict.Set("FT", new PdfName("Sig"));
         fieldDict.Set("T", new PdfString(Compat.Latin1.GetBytes(name)));
         fieldDict.Set("Rect", MakeRectArray(rect));

@@ -60,7 +60,7 @@ internal static partial class HtmlToPdfConverter
     /// tints it and aligns its cells, as the row's own class would.</summary>
     private static void ApplyMetricRowPositionRules(MetricTableState mt)
     {
-        if (!mt.stdSerif) return;
+        if (!mt.stdSerif && mt.ruledClass is null) return;
         foreach (var rule in PositionRules(mt, "tr", mt.mps.rowOrdinal))
         {
             var probe = new MetricCell();
@@ -82,6 +82,11 @@ internal static partial class HtmlToPdfConverter
             mt.mps.cellPadFromSheet = !CellsStateInlineHeights(mt.tableHtml);
         }
         if (!mt.stdSerif || !mt.css.TryGetValue("table", out var rule)) return;
+        // (…and its font-family faces every cell no closer rule faces, as the table's inline face does: Chrome draws a
+        //  `table { font-family: Arial, Helvetica, sans-serif }` grid under a Georgia body in Arial)
+        if (mt.mps.tableClassFace is null && rule.TryGetValue("font-family", out var family)
+            && FirstFontFamily(StripImportant(family)) is { Length: > 0 } face && SourceEngineFaces.Contains(face))
+            mt.mps.tableClassFace = face;
         if (mt.tableWpt <= 0 && mt.tablePct <= 0 && rule.TryGetValue("width", out var width)
             && SafeRegex.Match(width, @"^\s*(\d+(?:\.\d+)?)\s*%\s*$") is { Success: true } pct
             && DtpNum(pct.Groups[1].Value) is > 0 and <= 100)
@@ -105,7 +110,7 @@ internal static partial class HtmlToPdfConverter
         mt.mps.rowRuleBottomW = 0;
         mt.mps.rowRuleBottomCol = null;
         if (!mt.stdSerif || !mt.mps.sheetSpacingZero) return;
-        var (heightPt, bottomW, bottomCol) = mt.mps.sheetRowRule ??= ReadSheetRowRule(mt.css);
+        var (heightPt, bottomW, bottomCol) = mt.mps.sheetRowRules[mt.mps.curSection] ??= ReadSheetRowRule(mt.css, SectionTags[mt.mps.curSection]);
         if (heightPt > mt.mps.pendingRowH)
         {
             mt.mps.pendingRowH = heightPt;
@@ -115,11 +120,14 @@ internal static partial class HtmlToPdfConverter
         mt.mps.rowRuleBottomCol = bottomCol;
     }
 
-    /// <summary>The height and the bottom border the sheet's row rule states (`tr`, then `table tr` over it); zeros where it states none.</summary>
-    private static (double HeightPt, double BottomW, Color? BottomCol) ReadSheetRowRule(IReadOnlyDictionary<string, Dictionary<string, string>> css)
+    private static readonly string[] SectionTags = { "thead", "tbody", "tfoot" };
+
+    /// <summary>The height and the bottom border the sheet's row rule states (`tr`, `table tr` over it, then the rules of the
+    /// row's own section, `thead tr` and `table thead tr`); zeros where it states none.</summary>
+    private static (double HeightPt, double BottomW, Color? BottomCol) ReadSheetRowRule(IReadOnlyDictionary<string, Dictionary<string, string>> css, string section)
     {
         var rule = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var key in new[] { "tr", "table tr" })
+        foreach (var key in new[] { "tr", "table tr", section + " tr", "table " + section + " tr" })
             if (css.TryGetValue(key, out var found))
                 foreach (var kv in found) rule[kv.Key] = kv.Value;
         var heightPt = rule.TryGetValue("height", out var height) && TryParseLength(height.Trim()) is { } h && h > 0 ? h : 0;

@@ -65,6 +65,10 @@ internal sealed partial class PsInterpreter
         Def("count", i => i.Push(i.OperandCount));
         Def("mark", i => i.Push(PsValue.Mark));
         Def("cleartomark", i => i.PopToMark());
+        // pdfmark speaks to a PDF writer (bookmarks, links, document properties). A job that calls it without
+        // asking first whether it is there must not end at the call: its operands go, as they do on any
+        // interpreter that is no distiller.
+        Def("pdfmark", i => i.PopToMark());
         Def("counttomark", i =>
         {
             var mark = i.FindMark();

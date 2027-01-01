@@ -187,6 +187,10 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
 
     private int _formDepth;
 
+    // The content streams being drawn now: forms, pattern cells and Type 3 glyph procedures. One
+    // that is open is not drawn again from inside itself (see SoftwarePageRenderer.OpenStream).
+    private readonly HashSet<PdfStream> _openStreams = new();
+
     private readonly Dictionary<int, byte[]?> _softMaskCache = new(); // page-sized soft-mask alpha, by group obj
 
     /// <summary>Resolved resource tables for the current content scope.</summary>

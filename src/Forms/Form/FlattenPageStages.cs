@@ -64,6 +64,13 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
             return;
         }
 
+        // A signed signature is not an annotation to fold in: it stays the field it is.
+        if (isWidget && fp.keepSignedSignatures && IsSignedSignature(annotDict, fp.reader))
+        {
+            fp.remaining.Add(annotRef);
+            return;
+        }
+
         // HideButtons: drop push-button widgets entirely (neither rendered
         // into page content nor kept as an annotation) so the flattened
         // output shows no buttons.
@@ -91,7 +98,8 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
         // Build the content fragment that folds this widget's appearance into the page
         // (registering it as FRM{n}). Null when the widget has no usable appearance — a
         // widget is then dropped (orphan field), a non-widget kept in /Annots.
-        var fragment = BuildWidgetFlattenFragment(fp.page.Dict, annotDict, fp.reader, $"FRM{fp.frmCounter}");
+        fp.formFacts ??= new WidgetRenderAppearance.FormFacts(fp.reader);
+        var fragment = BuildWidgetFlattenFragment(fp.page.Dict, annotDict, fp.reader, $"FRM{fp.frmCounter}", fp.formFacts);
         if (fragment is null)
         {
             // Flattening a PAGE consumes its whole /Annots array: an annotation that
@@ -102,6 +110,7 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
             return;
         }
         fp.frmCounter++;
+        if (isWidget) fragment = TaggedFlattenFragment(fp.page, annotDict, fp.reader, fragment);
         var writer = Compat.LeaveOpenWriter(fp.appendContent, System.Text.Encoding.ASCII);
         writer.Write(fragment);
         writer.Flush();

@@ -25,7 +25,7 @@ public partial class TextFragment
         // Weight the source got by STROKING its own outline travels with the
         // replacement: the stand-in is the regular face either way, so dropping the
         // mode is what turns a bold heading into a light one.
-        lf.TextState.RenderingMode = TextState.RenderingMode;
+        lf.TextState.SetRenderingModeQuiet(TextState.RenderingMode);
         if (TextState.StrokingColor is { } strokeCol) lf.TextState.StrokingColor = strokeCol;
         if (TextState.ForegroundColor is { } fg) lf.TextState.ForegroundColor = fg;
         if (rr.arialFace)

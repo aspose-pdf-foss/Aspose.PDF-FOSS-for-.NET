@@ -102,10 +102,17 @@ public partial class Table
         }
     }
 
-    /// <summary></summary>
+    /// <summary>The cell's fill, in its colour's own alpha.</summary>
     private void FillCellBackground(RowColumnState rc, double cellX)
     {
-        rc.builder.SetFillColor(rc.bgColor!);
+        var translucent = BeginFill(rc.builder, rc.bgColor!, rc.page);
+        FillCellBox(rc, cellX);
+        EndFill(rc.builder, translucent);
+    }
+
+    /// <summary>The box a cell's background covers, filled in the colour already set.</summary>
+    private void FillCellBox(RowColumnState rc, double cellX)
+    {
         var bgRadius = (rc.cell.Border ?? rc.row.DefaultCellBorder ?? rc.row.Border ?? DefaultCellBorder)
             ?.RoundedBorderRadius ?? 0;
         if (bgRadius > 0)

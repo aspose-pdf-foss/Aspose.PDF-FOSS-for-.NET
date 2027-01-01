@@ -14,10 +14,12 @@ internal sealed partial class JsParser
         "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with",
     };
 
-    private readonly List<JsToken> _t;
+    private readonly JsLexer _lexer;
+
+    /// <summary>The token being read.</summary>
+    private JsToken _cur;
     private readonly int _maxNesting;
     private readonly List<JsFunctionBody> _bodies = new();
-    private int _p;
     private int _depth;
 
     /// <summary>Where the function declarations of the block being read go.</summary>
@@ -29,14 +31,19 @@ internal sealed partial class JsParser
     /// <summary>The statements being read stand inside a block, not at a function's top level.</summary>
     private bool _inBlock;
 
-    private JsParser(List<JsToken> tokens, int maxNesting)
+    /// <summary>How many with statements the code being read stands inside: a call by a bare name there may
+    /// be a method of the with object.</summary>
+    private int _withDepth;
+
+    private JsParser(string source, int maxNesting)
     {
-        _t = tokens;
+        _lexer = new JsLexer(source);
+        _cur = _lexer.Ahead(0);
         _maxNesting = maxNesting;
     }
 
     public static JsFunctionBody ParseProgram(string source, JsLimits limits)
-        => new JsParser(JsLexer.Tokenize(source), limits.MaxNesting).Program();
+        => new JsParser(source, limits.MaxNesting).Program();
 
     private JsFunctionBody Program()
     {
@@ -47,14 +54,15 @@ internal sealed partial class JsParser
         return body;
     }
 
-    private JsToken Cur => _t[_p];
+    private ref readonly JsToken Cur => ref _cur;
 
-    private JsToken PeekToken() => _t[Math.Min(_p + 1, _t.Count - 1)];
+    private JsToken PeekToken() => _lexer.Ahead(1);
 
     private JsToken Next()
     {
-        var t = _t[_p];
-        if (_p < _t.Count - 1) _p++;
+        var t = _cur;
+        _lexer.Advance();
+        _cur = _lexer.Ahead(0);
         return t;
     }
 
@@ -194,7 +202,8 @@ internal sealed partial class JsParser
             case "try": return ParseTry();
             case "switch": return ParseSwitch();
             case "debugger": Next(); ConsumeSemicolon(); return new JsEmptyStmt();
-            case "class" or "with" or "import" or "export": throw Unsupported("'" + Cur.Text + "'");
+            case "with": return ParseWith();
+            case "class" or "import" or "export": throw Unsupported("'" + Cur.Text + "'");
             case "async" when PeekToken().IsWord("function"): throw Unsupported("An async function");
         }
         if (!Reserved.Contains(Cur.Text) && PeekToken().IsPunct(":")) return ParseLabeled();
@@ -243,7 +252,11 @@ internal sealed partial class JsParser
             if (Eat("=")) d.Init = ParseAssignment(allowIn);
             else if (kind == JsDeclarationKind.Const && !inForHead) throw new JsSyntaxException("Missing initializer in const declaration", Cur.Line);
             declaration.Declarations.Add(d);
-            if (kind == JsDeclarationKind.Var) AddVarName(d.Name);
+            if (kind == JsDeclarationKind.Var)
+            {
+                AddVarName(d.Name);
+                d.Variable = new JsIdentifierExpr { Name = d.Name };
+            }
             else _blockLexical = true;
         } while (Eat(","));
         return declaration;
@@ -283,6 +296,19 @@ internal sealed partial class JsParser
         Expect(")");
         loop.Body = ParseStatement();
         return loop;
+    }
+
+    /// <summary>with (object) statement: the statement reads the object's properties as names.</summary>
+    private JsStmt ParseWith()
+    {
+        Next();
+        Expect("(");
+        var statement = new JsWithStmt { Subject = ParseExpression() };
+        Expect(")");
+        _withDepth++;
+        try { statement.Body = ParseStatement(); }
+        finally { _withDepth--; }
+        return statement;
     }
 
     private JsStmt ParseDoWhile()

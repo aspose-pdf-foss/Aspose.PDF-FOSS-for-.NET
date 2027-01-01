@@ -38,11 +38,11 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
             var qb = fx * rs.cdx + fy * rs.cdy + rs.r0 * rs.dr;
             var qc = fx * fx + fy * fy - rs.r0 * rs.r0;
 
-            double t;
+            double larger, smaller;
             if (Math.Abs(qa) < 1e-12)
             {
                 if (Math.Abs(qb) < 1e-12) continue;
-                t = qc / (2 * qb);
+                larger = smaller = qc / (2 * qb);
             }
             else
             {
@@ -51,27 +51,23 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
                 var sq = Math.Sqrt(disc);
                 var t1 = (qb + sq) / qa;
                 var t2 = (qb - sq) / qa;
-                // Pick the larger valid root that gives a non-negative radius.
-                t = double.NaN;
-                foreach (var candidate in new[] { t1, t2 })
-                {
-                    if (double.IsNaN(candidate)) continue;
-                    if (rs.r0 + candidate * rs.dr < 0) continue;
-                    if (double.IsNaN(t) || candidate > t) t = candidate;
-                }
-                if (double.IsNaN(t)) continue;
+                (larger, smaller) = t1 >= t2 ? (t1, t2) : (t2, t1);
             }
 
-            if (t < 0)
+            // Of the circles through the pixel the one painted last is its colour: the larger root
+            // while the shading reaches it - past an end only when that end is extended - else the
+            // smaller. Taking the larger root alone left the far side of a cone's end circle open,
+            // where that root lies beyond the end and the smaller one is the circle that paints.
+            var t = double.NaN;
+            for (var pick = 0; pick < 2 && double.IsNaN(t); pick++)
             {
-                if (!rs.extendBefore) continue;
-                t = 0;
+                var candidate = pick == 0 ? larger : smaller;
+                if (double.IsNaN(candidate) || rs.r0 + candidate * rs.dr < 0) continue;
+                if (candidate > 1) { if (rs.extendAfter) t = 1; }
+                else if (candidate < 0) { if (rs.extendBefore) t = 0; }
+                else t = candidate;
             }
-            else if (t > 1)
-            {
-                if (!rs.extendAfter) continue;
-                t = 1;
-            }
+            if (double.IsNaN(t)) continue;
 
             rs.input[0] = rs.domLo + t * rs.domLen;
             var col = EvaluateInPlace(rs.radial.Function!, rs.input, ref rs.output);

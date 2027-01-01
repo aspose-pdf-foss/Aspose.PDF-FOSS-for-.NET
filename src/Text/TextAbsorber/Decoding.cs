@@ -439,17 +439,27 @@ public sealed partial class TextAbsorber
         return letters.Length > 1 && letters[0] == mapped;
     }
 
+    /// <summary>The text of a show string through the font's ToUnicode map, each code cut as the font
+    /// cuts it: a simple font's codes are one byte each (9.6.2) and a composite font's take the bytes
+    /// its CMap's codespace ranges give them (9.7.6.2), so no code is read together with the byte after
+    /// it - a simple font whose code 0 is a letter keeps that letter, where the pair 00 nn read as the
+    /// two-byte key 0x00nn took the next code's text in its place. A composite font whose codes are
+    /// all two bytes, and a font the caller does not name, take the two-byte code first.</summary>
     private static string DecodeWithToUnicode(byte[] bytes, Dictionary<int, string> map,
         PdfDictionary? fontDict,
         Dictionary<int, string>? differences = null, string? baseEncodingName = null, PdfReader? reader = null)
     {
         var isCid = fontDict?.GetName("Subtype") == "Type0";
+        if (fontDict is not null && !isCid)
+            return DecodeSimpleWithToUnicode(bytes, map, differences, baseEncodingName);
+        if (isCid && ShowCodespace.Of(fontDict, reader) is { IsTwoByte: false } codespace)
+            return DecodeByCodespace(bytes, map, codespace, fontDict, reader);
         var sb = new StringBuilder();
         var i = 0;
 
         while (i < bytes.Length)
         {
-            // Try 2-byte lookup first (handles CIDFonts and mixed encodings)
+            // Try 2-byte lookup first (a CID font's codes)
             if (i + 1 < bytes.Length)
             {
                 var code2 = (bytes[i] << 8) | bytes[i + 1];
@@ -467,31 +477,13 @@ public sealed partial class TextAbsorber
                 }
             }
 
-            // Try 1-byte lookup. A U+FFFF/U+FFFE destination is the producer
-            // saying "unicode unknown" (pdfTeX writes it for ligature glyphs),
-            // not a real mapping — those codes fall through to the Differences
-            // glyph names, which DO resolve (/f_i → U+FB01).
             var code1 = bytes[i];
-            if (map.TryGetValue(code1, out var mapped1) &&
-                !(IsUnknownToUnicodeDst(mapped1) && differences is not null && differences.ContainsKey(code1)))
+            // (a composite font whose codes are all two bytes has no one-byte code to read: the first byte of a code the
+            // map leaves out is not code 0)
+            var wholeCode = isCid && i + 1 < bytes.Length;
+            if (!wholeCode && MappedOneByteCode(map, code1, differences, isCid) is { } mapped1)
             {
-                // A LIGATURE keeps its own character. When the CMap spells the glyph out
-                // as the letters it is made of (a producer writing "ij" so the text can be
-                // copied as separate letters) but the encoding names the glyph as a real
-                // ligature character, the named one wins — that single character is what
-                // the page draws and reads as. The test is deliberately narrow: only a
-                // NAMED ligature qualifies, so a code whose CMap value merely carries a
-                // trailing line break, or whose subset name resolves through a numeric
-                // convention, keeps every character the CMap gave it. A CMap that gives only
-                // the ligature's FIRST letter (a producer mapping the fi glyph to "f") loses
-                // the rest of it, so the named ligature wins there too.
-                if (!isCid && mapped1.Length > 0 && !char.IsSurrogate(mapped1[0])
-                    && differences is not null && differences.TryGetValue(code1, out var ligature)
-                    && ligature.Length == 1 && IsLigatureChar(ligature[0])
-                    && (mapped1.Length > 1 || IsTruncatedLigature(mapped1[0], ligature[0])))
-                    sb.Append(ligature);
-                else
-                    sb.Append(mapped1);
+                sb.Append(mapped1);
                 i++;
                 continue;
             }
@@ -507,13 +499,7 @@ public sealed partial class TextAbsorber
             // Fallback for CID fonts: interpret 2-byte value as direct Unicode (UCS-2/UTF-16)
             if (isCid && i + 1 < bytes.Length)
             {
-                var code = (bytes[i] << 8) | bytes[i + 1];
-                if (UnmappedCidText(fontDict, reader, code) is { } programText)
-                    sb.Append(programText);
-                else if (code is > 0 and < 0xD800 or > 0xDFFF and <= 0xFFFF)
-                    sb.Append((char)code);
-                else
-                    sb.Append('\uFFFD');
+                sb.Append(UnmappedCompositeCode(fontDict, reader, (bytes[i] << 8) | bytes[i + 1]));
                 i += 2;
             }
             else
@@ -524,6 +510,84 @@ public sealed partial class TextAbsorber
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>A simple font's show string through its ToUnicode map, one byte per code; a code the
+    /// map does not name reads through the /Differences glyph names, then the base encoding.</summary>
+    private static string DecodeSimpleWithToUnicode(byte[] bytes, Dictionary<int, string> map,
+        Dictionary<int, string>? differences, string? baseEncodingName)
+    {
+        var sb = new StringBuilder(bytes.Length);
+        foreach (var code in bytes)
+        {
+            if (MappedOneByteCode(map, code, differences, isCid: false) is { } mapped)
+                sb.Append(mapped);
+            else if (differences is not null && differences.TryGetValue(code, out var diffMapped))
+                sb.Append(diffMapped);
+            else
+                sb.Append(DecodeByteWithEncoding(code, baseEncodingName));
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>A composite font's show string through its ToUnicode map, each code as long as the
+    /// codespace range holding it says (a CMap of one-byte codes, or of one- and two-byte codes); a code
+    /// the map does not name reads as the font program names its glyph, else as its own value.</summary>
+    private static string DecodeByCodespace(byte[] bytes, Dictionary<int, string> map, ShowCodespace codespace,
+        PdfDictionary? fontDict, PdfReader? reader)
+    {
+        const int byteBits = 8;
+        var sb = new StringBuilder(bytes.Length);
+        var i = 0;
+        while (i < bytes.Length)
+        {
+            var length = codespace.CodeLength(bytes, i);
+            var code = 0;
+            for (var k = 0; k < length; k++) code = (code << byteBits) | bytes[i + k];
+            sb.Append(map.TryGetValue(code, out var mapped) ? mapped : UnmappedCompositeCode(fontDict, reader, code));
+            i += length;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>A composite font's code its ToUnicode map does not name: the character the font program
+    /// gives its glyph, else the code read as a UTF-16 unit (producers commonly make CID = Unicode), else -
+    /// a code that would be a control character among them - the replacement character.</summary>
+    private static string UnmappedCompositeCode(PdfDictionary? fontDict, PdfReader? reader, int code)
+    {
+        if (UnmappedCidText(fontDict, reader, code) is { } programText) return programText;
+        return code is >= ' ' and < 0xD800 or > 0xDFFF and <= 0xFFFF ? ((char)code).ToString() : UnknownCharacter.ToString();
+    }
+
+    /// <summary>What a glyph reads as that neither the file nor its font gives a character for.</summary>
+    internal const char UnknownCharacter = '\uFFFD';
+
+    /// <summary>What a one-byte code reads as through the ToUnicode map; null when the map does not name
+    /// it. A U+FFFF/U+FFFE destination is the producer saying "unicode unknown" (pdfTeX writes it for
+    /// ligature glyphs), not a mapping: such a code falls through to its /Differences glyph name, which
+    /// does resolve (/f_i is U+FB01).</summary>
+    private static string? MappedOneByteCode(Dictionary<int, string> map, int code,
+        Dictionary<int, string>? differences, bool isCid)
+    {
+        if (!map.TryGetValue(code, out var mapped)
+            || (IsUnknownToUnicodeDst(mapped) && differences is not null && differences.ContainsKey(code)))
+            return null;
+        // A LIGATURE keeps its own character. When the CMap spells the glyph out
+        // as the letters it is made of (a producer writing "ij" so the text can be
+        // copied as separate letters) but the encoding names the glyph as a real
+        // ligature character, the named one wins — that single character is what
+        // the page draws and reads as. The test is deliberately narrow: only a
+        // NAMED ligature qualifies, so a code whose CMap value merely carries a
+        // trailing line break, or whose subset name resolves through a numeric
+        // convention, keeps every character the CMap gave it. A CMap that gives only
+        // the ligature's FIRST letter (a producer mapping the fi glyph to "f") loses
+        // the rest of it, so the named ligature wins there too.
+        if (!isCid && mapped.Length > 0 && !char.IsSurrogate(mapped[0])
+            && differences is not null && differences.TryGetValue(code, out var ligature)
+            && ligature.Length == 1 && IsLigatureChar(ligature[0])
+            && (mapped.Length > 1 || IsTruncatedLigature(mapped[0], ligature[0])))
+            return ligature;
+        return mapped;
     }
 
     /// <summary>
@@ -716,6 +780,8 @@ public sealed partial class TextAbsorber
                     foreach (var kv in gidToUni) map[kv.Key] = kv.Value;
                 }
             }
+            // No character map anywhere: the standard order of a face's first glyphs, where the widths bear it out.
+            else if (descendant is not null) AddStandardOrderCids(descendant, reader, map);
         }
         catch { /* best-effort: leave the map empty so the caller falls back */ }
 
@@ -816,7 +882,7 @@ public sealed partial class TextAbsorber
     /// <summary>
     /// Decode a PDF text string (handles BOM for UTF-16BE, otherwise Latin1).
     /// </summary>
-    private static string DecodeTextString(byte[] bytes)
+    internal static string DecodeTextString(byte[] bytes)
     {
         if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
             return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);

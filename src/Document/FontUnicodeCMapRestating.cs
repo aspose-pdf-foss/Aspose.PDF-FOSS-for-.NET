@@ -100,7 +100,7 @@ public sealed partial class Document
     private PdfIndirectRef NewStream(byte[] data)
     {
         var number = AllocateObjectNumber();
-        AddNewObject(number, new PdfStream(new PdfDictionary(), data));
+        AddNewObject(number, new PdfStream(new PdfDictionary(), data), registerOverlay: true);
         return new PdfIndirectRef(number, 0);
     }
 

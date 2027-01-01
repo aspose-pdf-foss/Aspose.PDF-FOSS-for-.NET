@@ -371,6 +371,7 @@ internal static partial class HtmlToPdfConverter
     private static void EmitComboBox(ConvertState cv, Block c, Page page, Rectangle rect)
     {
         var combo = NewComboBox(page, rect, c.SelectOptions ?? new List<string>(), c.InputName);
+        if (c.InputLabel is { } label) combo.AlternateName = label;
         cv.doc.Form.Add(combo, page.Number);
         if (!string.IsNullOrEmpty(c.InputValue)) combo.Value = c.InputValue;
     }

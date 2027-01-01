@@ -19,13 +19,7 @@ public sealed partial class XmpMetadata
         // the subject words an unordered one, the title and description a language alternative. A plain-text value
         // there is not the property the schema defines, and PDF/A (ISO 19005-1 6.7.9) rejects it.
         var stated = _arrays.TryGetValue(key, out var read);
-        var kind = stated ? read.Kind : key switch
-        {
-            "dc:creator" => "Seq",
-            "dc:subject" => "Bag",
-            "dc:title" or "dc:description" => "Alt",
-            _ => null,
-        };
+        var kind = stated ? read.Kind : XmpPropertyTypes.ContainerOf(key);
         if (kind is null)
         {
             xb.sb.AppendLine($"   <{key}>{EscapeXml(value)}</{key}>");
@@ -35,7 +29,9 @@ public sealed partial class XmpMetadata
         xb.sb.AppendLine($"    <rdf:{kind}>");
         foreach (var (text, lang) in stated && read.Joined == value ? read.Items : ArrayItemsOf(kind, value))
         {
-            var langAttribute = lang is null ? string.Empty : $" xml:lang=\"{EscapeXml(lang)}\"";
+            // every item of a language alternative names its language
+            var language = lang ?? (kind == "Alt" ? "x-default" : null);
+            var langAttribute = language is null ? string.Empty : $" xml:lang=\"{EscapeXml(language)}\"";
             xb.sb.AppendLine($"     <rdf:li{langAttribute}>{EscapeXml(text)}</rdf:li>");
         }
         xb.sb.AppendLine($"    </rdf:{kind}>");

@@ -11,8 +11,9 @@ public sealed partial class TextFragmentAbsorber
     private bool EmitMatch(SearchFragmentState sf, Match match)
     {
         var em = new EmitMatchState();
-        if (SkipsMatch(sf, em, match)) return true;
+        if (sf.statedReading && match.Length == 0 || SkipsMatch(sf, em, match)) return true;
         ResolveMatchRuns(sf, em, match);
+        if (!TakesStatedMatch(sf, em)) return true;
         em.fragment = new TextFragment(em.absorbedText, em.rect, em.textState)
         {
             PageIndex = sf.pageIndex,
@@ -34,6 +35,7 @@ public sealed partial class TextFragmentAbsorber
         // Underline off must splice out all of them.
         TryUnderlineFromSource(sf, em);
         _fragments.Add(em.fragment);
+        sf.matchOrder[em.fragment] = em.matchOrder;
         return true;
     }
 

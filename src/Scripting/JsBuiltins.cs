@@ -20,6 +20,7 @@ internal sealed partial class JsEngine
     {
         InstallObject();
         InstallFunction();
+        InstallSymbol();
         InstallErrors();
         InstallArray();
         InstallString();
@@ -30,6 +31,8 @@ internal sealed partial class JsEngine
         InstallRegExp();
         InstallDate();
         InstallJson();
+        InstallCollections();
+        InstallTypedArrays();
     }
 
     /// <summary>A built-in constructor: its prototype linked both ways, and a global of its name.</summary>
@@ -51,6 +54,9 @@ internal sealed partial class JsEngine
         Method(ctor, "values", 1, (_, a) => ObjectValues(Arg(a, 0), entries: false));
         Method(ctor, "entries", 1, (_, a) => ObjectValues(Arg(a, 0), entries: true));
         Method(ctor, "getOwnPropertyNames", 1, (_, a) => NewArray(ToObject(Arg(a, 0)).OwnKeys(includeHidden: true).Cast<object?>()));
+        Method(ctor, "getOwnPropertySymbols", 1, (_, a) => NewArray(ToObject(Arg(a, 0)).OwnSymbolKeys().Select(key => (object?)_symbols[key])));
+        Method(ctor, "getOwnPropertyDescriptor", 2, (_, a) => OwnPropertyDescriptor(ToObject(Arg(a, 0)), ToPropertyKey(Arg(a, 1))));
+        Method(ctor, "getOwnPropertyDescriptors", 1, ObjectOwnPropertyDescriptors);
         Method(ctor, "create", 2, ObjectCreate);
         Method(ctor, "defineProperty", 3, ObjectDefineProperty);
         Method(ctor, "defineProperties", 2, ObjectDefineProperties);
@@ -59,6 +65,14 @@ internal sealed partial class JsEngine
         Method(ctor, "assign", 2, ObjectAssign);
         Method(ctor, "freeze", 1, (_, a) => Freeze(Arg(a, 0)));
         Method(ctor, "isFrozen", 1, (_, a) => Arg(a, 0) is not JsObject o || o.Frozen);
+        Method(ctor, "isExtensible", 1, (_, a) => Arg(a, 0) is JsObject { Frozen: false, NotExtensible: false });
+        Method(ctor, "preventExtensions", 1, (_, a) =>
+        {
+            if (Arg(a, 0) is JsObject o) o.NotExtensible = true;
+            return Arg(a, 0);
+        });
+        // (no prototype of its own: a proxy is an object of its target's kind)
+        Global.DefineHidden("Proxy", new JsNativeFunction(this, "Proxy", 2, (_, _) => throw TypeError("Constructor Proxy requires 'new'"), ProxyConstruct));
         var p = ObjectPrototype;
         Method(p, "hasOwnProperty", 1, (t, a) => ToObject(t).HasOwn(ToPropertyKey(Arg(a, 0))));
         Method(p, "propertyIsEnumerable", 1, ObjectPropertyIsEnumerable);
@@ -66,6 +80,13 @@ internal sealed partial class JsEngine
         Method(p, "toString", 0, (t, _) => ObjectToString(t));
         Method(p, "toLocaleString", 0, (t, _) => ToString(t));
         Method(p, "valueOf", 0, (t, _) => ToObject(t));
+    }
+
+    private object? ProxyConstruct(object?[] args)
+    {
+        if (Arg(args, 0) is not JsObject target || Arg(args, 1) is not JsObject handler)
+            throw TypeError("Cannot create proxy with a non-object as target or handler");
+        return new JsProxy(target, handler);
     }
 
     private JsObject ObjectOf(object? value) => value is null or JsUndefined ? NewObject() : ToObject(value);
@@ -121,6 +142,35 @@ internal sealed partial class JsEngine
         else o.DefineHidden(key, value);
     }
 
+    /// <summary>An own property as its descriptor - its value, or its getter and setter, with what it allows -
+    /// or undefined for a key the object does not hold itself. An accessor is described, not run.</summary>
+    private object? OwnPropertyDescriptor(JsObject o, string key)
+    {
+        if (!o.TryGetOwn(key, out var value)) return JsUndefined.Value;
+        var descriptor = NewObject();
+        if (value is JsAccessor accessor)
+        {
+            descriptor.SetOwn("get", (object?)accessor.Getter ?? JsUndefined.Value);
+            descriptor.SetOwn("set", (object?)accessor.Setter ?? JsUndefined.Value);
+        }
+        else
+        {
+            descriptor.SetOwn("value", value);
+            descriptor.SetOwn("writable", !o.Frozen);
+        }
+        descriptor.SetOwn("enumerable", o.IsEnumerable(key));
+        descriptor.SetOwn("configurable", !o.Frozen);
+        return descriptor;
+    }
+
+    private object? ObjectOwnPropertyDescriptors(object? thisValue, object?[] args)
+    {
+        var o = ToObject(Arg(args, 0));
+        var all = NewObject();
+        foreach (var key in o.OwnKeys(includeHidden: true).ToList()) all.SetOwn(key, OwnPropertyDescriptor(o, key));
+        return all;
+    }
+
     private static object? ObjectSetPrototypeOf(object? thisValue, object?[] args)
     {
         var target = Arg(args, 0);
@@ -162,7 +212,7 @@ internal sealed partial class JsEngine
     {
         JsUndefined => "[object Undefined]",
         null => "[object Null]",
-        _ => "[object " + ToObject(thisValue).ClassName + "]",
+        _ => "[object " + TagOf(ToObject(thisValue)) + "]",
     };
 
     // ---- Function ----
@@ -185,7 +235,7 @@ internal sealed partial class JsEngine
         var list = Arg(args, 1) switch
         {
             null or JsUndefined => Array.Empty<object?>(),
-            JsArray array => array.Items.ToArray(),
+            JsArray array => IterateArray(array).ToArray(),
             JsObject o => ArrayLikeItems(o),
             _ => throw TypeError("CreateListFromArrayLike called on non-object"),
         };

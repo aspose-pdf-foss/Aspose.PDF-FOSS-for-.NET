@@ -125,6 +125,8 @@ public sealed partial class SoftwarePageRenderer
         int dstX, int dstY, int dstW, int dstH, byte[]? alpha = null, int alphaW = 0, int alphaH = 0,
         double fillAlpha = 1.0, bool flipY = false, bool flipX = false, bool overprint = false)
     {
+        if (TryDrawImageOnCanvas(ctx, src, 3, srcW, srcH, dstX, dstY, dstW, dstH, alpha, alphaW, alphaH, fillAlpha, flipY, flipX, overprint))
+            return;
         // /CA /ca via the gs ExtGState arrives on state.FillAlpha; multiplied with
         // any SMask per-pixel opacity to yield the final alpha. fillAlpha=1 keeps
         // the old behaviour for callers that don't pass it.
@@ -199,6 +201,8 @@ public sealed partial class SoftwarePageRenderer
         int dstX, int dstY, int dstW, int dstH, byte[]? alpha = null, int alphaW = 0, int alphaH = 0,
         double fillAlpha = 1.0, bool flipY = false, bool flipX = false, bool overprint = false)
     {
+        if (TryDrawImageOnCanvas(ctx, src, 1, srcW, srcH, dstX, dstY, dstW, dstH, alpha, alphaW, alphaH, fillAlpha, flipY, flipX, overprint))
+            return;
         // Same rule as BlitRGB: a minified image is AVERAGED over the source pixels each
         // destination pixel covers, not point-sampled down to one of them.
         var minify = srcW > dstW || srcH > dstH;
@@ -328,11 +332,13 @@ public sealed partial class SoftwarePageRenderer
     /// scanner’s own dark background.</summary>
     private static void BlitCMYK(RenderContext ctx, byte[] src, int srcW, int srcH,
         int dstX, int dstY, int dstW, int dstH, byte[]? alpha = null, int alphaW = 0, int alphaH = 0,
-        double fillAlpha = 1.0, bool flipY = false, bool flipX = false, bool overprint = false)
+        double fillAlpha = 1.0, bool flipY = false, bool flipX = false, bool overprint = false, CmykTable? cmyk = null)
     {
+        if (TryDrawImageOnCanvas(ctx, src, 4, srcW, srcH, dstX, dstY, dstW, dstH, alpha, alphaW, alphaH, fillAlpha, flipY, flipX, overprint))
+            return;
         var fa = (int)Math.Round(fillAlpha * 255);
         if (fa < 0) fa = 0; else if (fa > 255) fa = 255;
-        var colours = new CmykToRgbLut.Memo();
+        var colours = new CmykTable.Memo(cmyk);
 
         for (int y = 0; y < dstH; y++)
         {
@@ -472,7 +478,7 @@ public sealed partial class SoftwarePageRenderer
         if (csInfo.BaseName == "DeviceCMYK" && comps == CmykComponents)
         {
             // Each ink entry converted once, not once for every pixel that uses it.
-            palette = CmykPaletteToRgb(palette);
+            palette = CmykPaletteToRgb(palette, csInfo.Cmyk);
             comps = RgbComponents;
         }
         var isGray = comps == 1;
@@ -517,12 +523,13 @@ public sealed partial class SoftwarePageRenderer
     private const int RgbComponents = 3;
 
     /// <summary>A CMYK palette's entries as RGB, converted as CMYK fills are.</summary>
-    private static byte[] CmykPaletteToRgb(byte[] palette)
+    private static byte[] CmykPaletteToRgb(byte[] palette, CmykTable? cmyk)
     {
+        var table = cmyk ?? CmykToRgbLut.Generic;
         var entries = palette.Length / CmykComponents;
         var rgb = new byte[entries * RgbComponents];
         for (int i = 0, s = 0, d = 0; i < entries; i++, s += CmykComponents, d += RgbComponents)
-            (rgb[d], rgb[d + 1], rgb[d + 2]) = CmykToRgbLut.ConvertBytes(palette[s], palette[s + 1], palette[s + 2], palette[s + 3]);
+            (rgb[d], rgb[d + 1], rgb[d + 2]) = table.ConvertBytes(palette[s], palette[s + 1], palette[s + 2], palette[s + 3]);
         return rgb;
     }
 

@@ -99,7 +99,8 @@ public sealed partial class PdfToHtmlConverter
                         authoredPathShape: ct.authoredPathShape, perGlyphDivs: ct.perGlyphDivs,
                         model: ct.model, initialClipD: boxClipD, initialClipId: boxClipId,
                         ocLayers: FormOcLayers(ct, formRes),
-                        initialFillAlpha: ct.fillAlpha, frameWidth: ct.frameWidth);
+                        initialFillAlpha: ct.fillAlpha, frameWidth: ct.frameWidth,
+                        drawnThroughSomething: PaintsThroughSomething(ct));
                 }
                 ct.visitedForms.Remove(formStream);
             }

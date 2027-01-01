@@ -31,13 +31,7 @@ internal static partial class HtmlToPdfConverter
         }
         if (!co.ps.alignSet && cd.TryGetValue("text-align", out var cta))
         {
-            var ca = cta.Trim().ToLowerInvariant() switch
-            {
-                "right" => HorizontalAlignment.Right,
-                "center" => HorizontalAlignment.Center,
-                "left" => HorizontalAlignment.Left,
-                _ => (HorizontalAlignment?)null,
-            };
+            var ca = ParseAlignAttr(cta);
             if (ca is { } cav) { co.ps.alignSet = true; co.ps.cellAlign = cav; }
         }
     }

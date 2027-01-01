@@ -68,7 +68,7 @@ public sealed partial class SvgDevice
     }
 
     /// <summary>The text object, its positioning and the strings it shows.</summary>
-    private static bool RenderSvgTextShowOperator(SvgRenderState sv, StringBuilder sb, PdfReader reader, List<LinkRect>? links, string op)
+    private bool RenderSvgTextShowOperator(SvgRenderState sv, StringBuilder sb, PdfReader reader, List<LinkRect>? links, string op)
     {
         switch (op)
         {
@@ -76,6 +76,9 @@ public sealed partial class SvgDevice
             case "BT":
                 Array.Copy(Identity, sv.tm, 6);
                 Array.Copy(Identity, sv.tlm, 6);
+                break;
+            case "ET":
+                EndTextObject(sv);
                 break;
 
             // --- Text positioning (operate on the text line matrix) ---
@@ -112,17 +115,17 @@ public sealed partial class SvgDevice
                 sv.tlm = MulAffine(new[] { 1.0, 0, 0, 1, 0, -sv.gs.TextLeading }, sv.tlm);
                 Array.Copy(sv.tlm, sv.tm, 6);
                 if (sv.operands.Count >= 1 && sv.operands[0] is PdfString qs)
-                    ShowText(sb, sv.gs, sv.tm, new PdfObject[] { qs }, reader, links);
+                    ShowText(sv, sb, new PdfObject[] { qs }, reader, links);
                 break;
 
             // --- Text show ---
             case "Tj":
                 if (sv.operands.Count >= 1 && sv.operands[0] is PdfString s)
-                    ShowText(sb, sv.gs, sv.tm, new PdfObject[] { s }, reader, links);
+                    ShowText(sv, sb, new PdfObject[] { s }, reader, links);
                 break;
             case "TJ":
                 if (sv.operands.Count >= 1 && sv.operands[0] is PdfArray tja)
-                    ShowText(sb, sv.gs, sv.tm, tja.ToArray(), reader, links);
+                    ShowText(sv, sb, tja.ToArray(), reader, links);
                 break;
 
         }

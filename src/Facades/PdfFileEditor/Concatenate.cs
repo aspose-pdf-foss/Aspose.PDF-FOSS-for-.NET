@@ -281,7 +281,7 @@ public sealed partial class PdfFileEditor
             {
                 if (s is null) continue;
                 var pagesBefore = dest.Pages.Count;
-                dest.Pages.Add(s.Pages);
+                dest.Pages.Add(s.Pages, carryStructure: false);
                 if (!ReferenceEquals(s, dest)) AppendOutlines(s, dest, pagesBefore);
                 // The pages bring their structure with them, or name none of it.
                 if (CopyLogicalStructure) dest.MergeLogicalStructure(s, pagesBefore);

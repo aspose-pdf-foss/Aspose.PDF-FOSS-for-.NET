@@ -24,13 +24,25 @@ internal static partial class HtmlToPdfConverter
     private static double MetricTableBaseFontPt(TableBlockState tb, Block block, HtmlDocProfile profile)
     {
         if (profile.printGrid) return profile.printGridBase;
+        if (profile.uaStdSerif || (profile.ptReportDoc && profile.ptTableFontPt > 0)) return MetricGridBaseFontPt(profile, block.HostFontPt);
+        return tb.quirksRunTable ? UaDefaultFontPt : LegacyCellFontPt;
+    }
+
+    /// <summary>The size a UA grid's cells type at when they state none, under a wrapper of <paramref name="hostFontPt"/>
+    /// (0 when its rule states no size): what the grid is drawn at and what a sheet grown for it is measured at.</summary>
+    private static double MetricGridBaseFontPt(HtmlDocProfile profile, double hostFontPt)
+    {
         if (profile.ptReportDoc && profile.ptTableFontPt > 0) return profile.ptTableFontPt;
         // (…and at the size the wrapper's rule states)
-        if (profile.uaStdSerif && block.HostFontPt > 0) return block.HostFontPt;
+        if (hostFontPt > 0) return hostFontPt;
         // (…or the body's own size where its tag or class states one: a standards
         //  document's cells inherit it - the change-control page's 9.5 pt th/td)
-        if (profile.uaStdSerif && profile.bodyOwnFontPt > 0) return profile.bodyOwnFontPt;
-        return profile.uaStdSerif || tb.quirksRunTable ? 12 : 11;
+        if (profile.bodyOwnFontPt > 0) return profile.bodyOwnFontPt;
+        // (…or the size the body's rule states, the one the sheet was measured at: only a quirks table
+        //  resets it - drawn at the UA base beside paragraphs of the body's size, the grid outgrew the
+        //  sheet sized for it and its last columns stood off the page)
+        if (!_quirksRowStrut && profile.bodyCssFontPt > 0) return profile.bodyCssFontPt;
+        return UaDefaultFontPt;
     }
 
     private static void LayoutMetricTableBlock(TableBlockState tb, Block block, HtmlFlowCursor flow, HtmlDocProfile profile, Document doc, Core.PdfDictionary docFontDict, Dictionary<string, Dictionary<string, string>> css, HtmlLoadOptions? options, double marginLeft, double marginTop, double marginBottom, double pageWidth, double pageHeight, bool tableAfterText, bool tableAfterSpacer, (double asc, double sum) tfm)
@@ -72,12 +84,15 @@ internal static partial class HtmlToPdfConverter
             // the flat merge and keep it. A zero body margin has no
             // symmetric body inset for the grid either.
             wrapperStacks: (profile.uaStdSerif && !profile.deadExternalCss) || profile.ptReportDoc,
+            // (a grid of the sheet's own face paints its classes' fills and inks: a data grid's header band and striped rows)
+            classPaint: tb.quirksRunTable,
             // (...and a sheet sized to an in-cell declared box keeps no body inset on the right of
             //  its grids either: the content box already spans the overflow)
             // (...nor do the grids of a page laid out in its centred wrapper box: they span that box)
             symInsetPt: profile.bodyZeroMargin || profile.inCellSheet || profile.wrapperBoxDoc ? 0.0 : UaBodyMarginPt,
             // (on a sheet a min-floor grid grew, an auto-width table keeps the inset on its right)
             keepRightInset: profile.minFloorSheet,
+            boxEndsAtBodyMargin: profile.bodyBoxBothSides,
             ptFormCells: profile.ptFormDoc,
             rtl: profile.rtlDoc,
             // the SSRS report export drives the serif flow's cells

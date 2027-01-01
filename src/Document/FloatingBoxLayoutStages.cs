@@ -369,7 +369,7 @@ public sealed partial class Document
                 dryPage.Footer = fx.page.Footer;
                 var dryFlow = fx.flow.CreateDryRun(dryPage);
                 dryFlow.ApplyDissolvedPlan(candidate);
-                var dryCounters = new Dictionary<int, int>(fx.headingAutoCounters);
+                var dryCounters = new HeadingSequence(fx.headingAutoCounters);
                 fx.pl.fontName = dryFontName;
                 LayoutDissolvedFloatingBox(fx.fbox, dryFlow, dryPage, fx.tocEntries, fx.pl, dryCounters,
                     new List<(byte[] content, double width, double height)>(),
@@ -391,7 +391,7 @@ public sealed partial class Document
             dryPage.Footer = fx.page.Footer;
             var dryFlow = fx.flow.CreateDryRun(dryPage);
             LayoutDissolvedFloatingBox(fx.fbox, dryFlow, dryPage, fx.tocEntries, fx.pl,
-                new Dictionary<int, int>(fx.headingAutoCounters),
+                new HeadingSequence(fx.headingAutoCounters),
                 new List<(byte[] content, double width, double height)>(),
                 fx.marginLeft, fx.marginRight, fx.marginBottom, padded);
             fx.pl.fontName = dryFontName;

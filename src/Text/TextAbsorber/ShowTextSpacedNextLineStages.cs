@@ -12,19 +12,23 @@ public sealed partial class TextAbsorber
     {
         if (xs.actualText is not null)
         {
+            var statedAt = _text.Length;
             if (!xs.actualTextUsed)
             {
                 AppendShowText(xs.actualText);
                 xs.actualTextUsed = true;
             }
             // Advance the pen over the replaced glyphs (see the Tj note).
-            xs.tx += (xs.currentMetrics?.MeasureString(qStr.Value, xs.fontSize)
+            var advance = (xs.currentMetrics?.MeasureString(qStr.Value, xs.fontSize)
                    ?? xs.fontSize * 0.5 * qStr.Value.Length) * xs.horizScale;
+            RecordStatedSpan(xs, statedAt, xs.tx, advance);
+            xs.tx += advance;
         }
         else
         {
-            var fullDecoded = ApplyRtlIfPureRtl(NormalizeDecoded(
-                DecodeString(qStr.Value, xs.currentToUnicode, xs.currentFontDict, xs.reader), foldNbsp: xs.searchRect is null));
+            var mapped = NormalizeDecoded(
+                DecodeString(qStr.Value, xs.currentToUnicode, xs.currentFontDict, xs.reader), foldNbsp: xs.searchRect is null);
+            var fullDecoded = ReadRun(mapped, InDrawnOrder(mapped, qStr.Value, xs.currentToUnicode, xs.currentFontDict, xs.reader, foldNbsp: xs.searchRect is null));
             // When a search rectangle is active, clip the run to the
             // glyphs whose advance box falls inside it (page space).
             var clipping = xs.clipRect is not null && xs.tmD > 0 && xs.currentMetrics is not null;
@@ -40,6 +44,8 @@ public sealed partial class TextAbsorber
             }
             if (!clipping || decoded.Length > 0)
             {
+                // The line starts where this run does, as one a show operator draws.
+                TrackRunLineStart(xs, xs.tx);
                 TrackRowX(xs.tmRotated
                     ? RotatedRunX(xs)
                     : (xs.tmOriginX + (xs.tx - xs.tmOriginX) * xs.tmA) * xs.cmLa + xs.cmLe);

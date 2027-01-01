@@ -489,12 +489,26 @@ public sealed class ContentStreamBuilder
     /// <summary>Show text using a hex-encoded string (for CIDFont glyph IDs).</summary>
     public ContentStreamBuilder ShowTextHex(byte[] glyphIds)
     {
+        var named = OpenActualText(glyphIds);
         _sb.Append('<');
         foreach (var b in glyphIds)
             _sb.Append(b.ToString("X2"));
         _sb.Append("> Tj\n");
+        if (named) _sb.Append("EMC\n");
         RecordShow(glyphIds.Length > 0);
         return this;
+    }
+
+    /// <summary>Opens a span that names the text a glyph run is to be read as, for a run whose glyphs are
+    /// drawn in another order than its characters are written (see Type0FontEmbedder.LogicalTextOf); the
+    /// caller closes it after the show. False for any other run.</summary>
+    private bool OpenActualText(byte[] glyphIds)
+    {
+        if (Text.Type0FontEmbedder.LogicalTextOf(glyphIds) is not { } text) return false;
+        _sb.Append("/Span <</ActualText <FEFF");
+        foreach (var ch in text) _sb.Append(((int)ch).ToString("X4"));
+        _sb.Append(">>> BDC\n");
+        return true;
     }
 
     /// <summary>Show hex-encoded 2-byte glyph ids as a TJ array with inter-glyph
@@ -505,6 +519,7 @@ public sealed class ContentStreamBuilder
     public ContentStreamBuilder ShowTextHexKerned(byte[] glyphIds, double[] adjustments)
     {
         var n = glyphIds.Length / 2;
+        var named = OpenActualText(glyphIds);
         _sb.Append('[');
         var seg = 0;
         void Flush(int endExcl)
@@ -525,6 +540,7 @@ public sealed class ContentStreamBuilder
         if (n > 0 && adjustments.Length >= n && adjustments[n - 1] != 0)
             _sb.Append(adjustments[n - 1].ToString("0.######", CultureInfo.InvariantCulture));
         _sb.Append("] TJ\n");
+        if (named) _sb.Append("EMC\n");
         RecordShow(glyphIds.Length > 0);
         return this;
     }

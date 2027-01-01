@@ -18,6 +18,11 @@ private sealed class TfNameRangeState
     public int lastTfNameEnd;
     public double lastTfSize;
     public Dictionary<int, string>? currentToUnicode;
+    /// <summary>How the current font's show strings are cut into codes; null when the font is not resolved.</summary>
+    public ShowCodespace? currentCodes;
+    // The last TJ array's decoded text, kept as a string: the operand's byte form is that text as cp1252,
+    // not the shown codes, and is not decoded a second time.
+    public string? arrayDecoded;
     // A simple (single-byte) font is swapped for our simple WinAnsi embedded font by
     // repointing Tf alone: the shown bytes are reinterpreted under the new font's
     // encoding. A Type0/CID font shows 2-byte codes that a simple font cannot

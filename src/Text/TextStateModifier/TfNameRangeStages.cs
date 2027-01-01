@@ -44,9 +44,10 @@ internal sealed partial class TextStateModifier
                     {
                         var strBytes = t.BytesValue;
                         if (strBytes is not null)
-                            arrTexts.Append(DecodeTextString(strBytes, tn.currentToUnicode));
+                            arrTexts.Append(DecodeTextString(strBytes, tn.currentToUnicode, tn.currentCodes));
                     }
                 }
+                tn.arrayDecoded = arrTexts.ToString();
                 tn.operands.Add((TokenKind.ArrayStart, new PdfString(
                     Cp1252.GetBytes(arrTexts.ToString())), startPos, (int)tn.lexer.Position));
                 break;
@@ -100,7 +101,9 @@ internal sealed partial class TextStateModifier
     {
         if (tn.operands.Count >= 1 && tn.operands[^1].obj is PdfString showStr)
         {
-            var decoded = DecodeTextString(showStr.Value, tn.currentToUnicode);
+            var decoded = tn.operands[^1].kind == TokenKind.ArrayStart && tn.arrayDecoded is not null
+                ? tn.arrayDecoded
+                : DecodeTextString(showStr.Value, tn.currentToUnicode, tn.currentCodes);
             var alreadyDone = tn.alreadyReplacedRes is not null
                 && string.Equals(tn.currentFontRes, tn.alreadyReplacedRes, StringComparison.Ordinal);
             if (decoded.Contains(tn.text) && tn.lastTfNameStart >= 0 && tn.currentFontResolved
@@ -181,12 +184,14 @@ internal sealed partial class TextStateModifier
             if (tn.fonts.TryGetValue(fn.Value, out var fontDict))
             {
                 tn.currentToUnicode = TextAbsorber.ParseToUnicodeFromDict(fontDict, tn.reader);
+                tn.currentCodes = ShowCodespace.OfFont(fontDict, tn.reader);
                 tn.currentFontIsSimple = fontDict.GetName("Subtype") != "Type0";
                 tn.currentFontResolved = true;
             }
             else
             {
                 tn.currentToUnicode = null;
+                tn.currentCodes = null;
                 tn.currentFontIsSimple = false;
                 tn.currentFontResolved = false;
             }

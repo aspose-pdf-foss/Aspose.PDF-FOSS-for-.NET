@@ -309,6 +309,9 @@ internal static partial class HtmlToPdfConverter
         /// read only by the float flow, where a block keeps the box it declares even when
         /// that box overflows the content frame.</summary>
         public double DeclaredWidthPt;
+        /// <summary>A declared `height`, in points (not a min-height): the height a percentage side of
+        /// the drawing inside the element is a share of.</summary>
+        public double DeclaredHeightPt;
         /// <summary>A width declared as a PERCENTAGE, as a fraction. Kept apart from the point
         /// width because it resolves against a box that is not known until the sheet is final.</summary>
         public double DeclaredWidthFrac;

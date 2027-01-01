@@ -131,6 +131,7 @@ internal static partial class HtmlToPdfConverter
             return;
         }
         ps.rowOrdinal++;
+        ps.padRowElem = ChainTokElem("tr", tok.Attributes);
         // A hidden row (`<tr style="display:none">` — the empty-state
         // tfoot band of a data grid) is out of the layout entirely: no
         // cells, no height, no column measures. The in-cell hidden check

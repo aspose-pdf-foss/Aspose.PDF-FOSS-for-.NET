@@ -17,7 +17,7 @@ public sealed partial class TextFragmentAbsorber
         {
             var text = DecodeBytes(s.Value, xr.toUnicode, xr.fontDict, xr.reader);
             var rawWidth = xr.metrics?.MeasureStringExact(s.Value, xr.fontSize) ?? 0;
-            var numChars = text.Length;
+            var numChars = SpacedGlyphs(s.Value, text, xr);
             var numSpaces = text.Count(c => c == ' ');
             var unscaledWidth = rawWidth + xr.charSpacing * numChars + xr.wordSpacing * numSpaces;
             var scaledWidth = unscaledWidth * xr.hScaling;
@@ -84,7 +84,8 @@ public sealed partial class TextFragmentAbsorber
                 HScaling: xr.hScaling,
                 TextRise: xr.textRise,
                 FillColor: xr.currentFillColor, StrokingColor: xr.currentStrokeColor,
-                ClipRect: xr.currentClip, CharSpacing: xr.charSpacing, WordSpacing: xr.wordSpacing, TmBaseY: xr.tmBaseTy));
+                ClipRect: xr.currentClip, CharSpacing: xr.charSpacing, WordSpacing: xr.wordSpacing, TmBaseY: xr.tmBaseTy,
+                Drawn: DrawnBytes(s.Value, text, xr)));
             xr.lastEmittedY = xr.ty;
             (_, xr.lastEmittedPageY) = ApplyCtm(xr.tx, xr.ty, xr.ctm);
             xr.lastEmittedFs = xr.fontSize;
@@ -130,7 +131,8 @@ public sealed partial class TextFragmentAbsorber
                 TmA: xr.tmA, TmB: xr.tmB, TmC: xr.tmC, TmD: xr.tmD, RenderingMode: xr.renderMode, LineWidth: xr.currentLineWidth,
                 IsBold: xr.currentIsBold, IsItalic: xr.currentIsItalic, FontInfoObj: xr.currentFontInfo,
                 HScaling: xr.hScaling, TextRise: xr.textRise, FillColor: xr.currentFillColor, StrokingColor: xr.currentStrokeColor,
-                ClipRect: xr.currentClip, CharSpacing: xr.charSpacing, WordSpacing: xr.wordSpacing, TmBaseY: xr.tmBaseTy));
+                ClipRect: xr.currentClip, CharSpacing: xr.charSpacing, WordSpacing: xr.wordSpacing, TmBaseY: xr.tmBaseTy,
+                Drawn: DrawnBytes(s2.Value, text2, xr)));
             xr.tx += xr.tmA * w2;
             xr.ty += xr.tmB * w2;
         }
@@ -163,7 +165,8 @@ public sealed partial class TextFragmentAbsorber
                 TmA: xr.tmA, TmB: xr.tmB, TmC: xr.tmC, TmD: xr.tmD, RenderingMode: xr.renderMode, LineWidth: xr.currentLineWidth,
                 IsBold: xr.currentIsBold, IsItalic: xr.currentIsItalic, FontInfoObj: xr.currentFontInfo,
                 HScaling: xr.hScaling, TextRise: xr.textRise, FillColor: xr.currentFillColor, StrokingColor: xr.currentStrokeColor,
-                ClipRect: xr.currentClip, CharSpacing: xr.charSpacing, WordSpacing: xr.wordSpacing, TmBaseY: xr.tmBaseTy));
+                ClipRect: xr.currentClip, CharSpacing: xr.charSpacing, WordSpacing: xr.wordSpacing, TmBaseY: xr.tmBaseTy,
+                Drawn: DrawnBytes(s3.Value, text3, xr)));
             xr.tx += xr.tmA * w3;
             xr.ty += xr.tmB * w3;
         }

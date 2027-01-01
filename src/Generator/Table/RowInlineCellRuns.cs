@@ -51,6 +51,17 @@ public partial class Table
         return true;
     }
 
+    /// <summary>True when the line being filled may end before a token of <paramref name="coreWidth"/>: it
+    /// shows something, and the token either fits a line of its own or follows a space.</summary>
+    private static bool RowBreaksBefore(InlineCellLayoutState il, double coreWidth)
+    {
+        InlineItem? last = null;
+        foreach (var item in il.current)
+            if (!item.Empty) last = item;
+        if (last is null) return false;
+        return coreWidth <= il.contentW || last.Text is null || last.Text.EndsWith(' ');
+    }
+
     /// <summary>One token of a segment piece: its script runs measured with their faces, wrapped to a new row when the core does not fit, and booked run by run.</summary>
     private bool PlaceSegmentToken(InlineCellLayoutState il, string token, HorizontalAlignment cellAlign)
     {
@@ -79,7 +90,10 @@ public partial class Table
         var lastRun = runs[^1];
         var lastCore = lastRun.text.TrimEnd(' ');
         var coreW = tw - W(lastRun.text, lastRun.ttf) + W(lastCore, lastRun.ttf);
-        if (il.current.Count > 0 && il.x + coreW > il.contentW) { FlushInlineRow(il, cellAlign); il.x += il.marginL; }
+        // A token that does not fit moves to the next line -- from a line that shows something, and at a
+        // space: a token wider than the cell that touches the text before it (two segments with no space
+        // between them are one word) goes on from the pen, filled character by character below.
+        if (il.x + coreW > il.contentW && RowBreaksBefore(il, coreW)) { FlushInlineRow(il, cellAlign); il.x += il.marginL; }
         if (coreW <= il.contentW)
         {
             var keepSpace = il.x + tw <= il.contentW;

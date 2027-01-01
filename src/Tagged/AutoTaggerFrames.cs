@@ -22,7 +22,8 @@ internal static partial class AutoTagger
     private const double FrameRuleReach = 3.0;
 
     /// <summary>The frames the page's rules draw: each band of a ruled grid of one column that is no table, holding
-    /// text or a picture, is a box of its own. An edge two boxes share is drawn once, as the lower box's top.</summary>
+    /// text or a picture, is a box of its own - the bands parted by the rules that run from side to side of it. An edge two
+    /// boxes share is drawn once, as the lower box's top.</summary>
     private static List<Frame> FindFrames(PageWork pw, List<(Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY)> ruled,
         List<Line> content)
     {
@@ -30,11 +31,14 @@ internal static partial class AutoTagger
         foreach (var t in ruled.Where(t => t.cols == 1 && t.rowY.Count == t.rows + 1
                                            && !pw.Tables.Any(x => Overlap(x.region, t.region) > 0)))
         {
-            // rowY runs up the page: band k lies between rowY[k] and rowY[k + 1].
-            var framed = new bool[t.rows];
-            for (var k = 0; k < t.rows; k++)
+            // rowY runs up the page: band k lies between rowY[k] and rowY[k + 1]. A rule ending short of the box's sides parts
+            // no bands: it underlines a line of the box's text (an entry of a list of links, the box's heading).
+            var rowY = t.rowY.Where((y, k) => k == 0 || k == t.rows || pw.Rules.Any(r => r.Horizontal && Math.Abs(r.At - y) <= FrameRuleReach
+                && r.From <= t.region.LLX + FrameRuleReach && r.To >= t.region.URX - FrameRuleReach)).ToList();
+            var framed = new bool[rowY.Count - 1];
+            for (var k = 0; k < framed.Length; k++)
             {
-                var box = new Aspose.Pdf.Rectangle(t.region.LLX, t.rowY[k], t.region.URX, t.rowY[k + 1]);
+                var box = new Aspose.Pdf.Rectangle(t.region.LLX, rowY[k], t.region.URX, rowY[k + 1]);
                 framed[k] = content.Any(l => l.Frags.Count > 0 && InsideBox(l, box.LLX, box.LLY, box.URX, box.URY))
                             || pw.Figures.Any(f => InsideFrame(f, box));
                 if (!framed[k]) continue;

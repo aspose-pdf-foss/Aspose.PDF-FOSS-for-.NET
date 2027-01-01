@@ -162,11 +162,40 @@ internal static partial class HtmlToPdfConverter
         return MetricSolvedInkRightPt(mt, boxW) - mt.tableX;
     }
 
+    /// <summary>A cell's min-content on the sheet: a cell that may not wrap is its whole line.</summary>
+    private static double MetricCellSheetMinPt(MetricTableState mt, MetricCell mc)
+    {
+        var min = MetricCellMinContentPt(mt, mc);
+        return mc.NoWrap && mc.Text is { Length: > 0 } line
+            ? Math.Max(min, MeasureFaceText(mc.Bold ? mt.boldFace : mt.face, line.Replace('\u0001', ' '), mc.FontSize ?? mt.mps.fontSize))
+            : min;
+    }
+
+    /// <summary>What a grid's box takes past its columns, padding and spacing: the cell rules of a bordered grid
+    /// (one a boundary when collapsed, two a column otherwise) and its frame; an unframed grid's padding and
+    /// spacing past its last column are no ink, and come off.</summary>
+    private static double MetricGridRulesAndTrailPt(MetricTableState mt)
+    {
+        var rules = (mt.mps.bordered, mt.mps.attrCollapse) switch { (false, _) => 0, (_, true) => (mt.nCols + 1) * mt.bw, _ => mt.nCols * 2 * mt.bw };
+        var frame = Math.Max(mt.frameW, mt.mps.bordered ? mt.bw : 0);
+        return rules + 2 * frame - (frame > 0 ? 0 : mt.s + mt.p);
+    }
+
+    /// <summary>The size a min-content measure types its cells at: the one its caller draws them at, else the body's own or the UA's.</summary>
+    private static double MinContentBaseFontPt(HtmlDocProfile profile, double baseFontPt)
+    {
+        if (baseFontPt > 0) return baseFontPt;
+        return profile.bodyOwnFontPt > 0 ? profile.bodyOwnFontPt : UaDefaultFontPt;
+    }
+
     /// <summary>The min-content width of a top-level grid on the UA flow: the sum over its columns of the
     /// widest unbreakable content any non-spanning cell holds with that cell's paddings and side rules,
     /// plus the border spacing (MEASURED, the change-control page's 11-column grid: 580.252 = per-column
     /// widest kerned run + th 5.5 / td 4.55 chrome, the th-md floors at 71.25). 0 when nothing can be measured.</summary>
-    private static double MetricTableMinContentPt(ConvertState cv, HtmlLoadOptions? options, string tableHtml, double boxW)
+    /// <param name="sheetInk">The measure a grown sheet holds, at the size its caller draws the grid at: with the rules
+    /// and the frame the table's border attribute and style draw, a cell that may not wrap at its whole line, and
+    /// without the padding and spacing past the last column of an unframed grid, which are no ink.</param>
+    private static double MetricTableMinContentPt(ConvertState cv, HtmlLoadOptions? options, string tableHtml, double boxW, double baseFontPt = 0, bool sheetInk = false)
     {
         var profile = cv.profile;
         if (!profile.uaStdSerif) return 0;
@@ -177,7 +206,7 @@ internal static partial class HtmlToPdfConverter
         {
             mt = ParseMetricTable(cv.doc ?? Document.Create(), tableHtml, cv.css, 0, boxW, cv.pageWidth, cv.pageHeight,
                 cv.marginTop, cv.marginBottom, face, fm, new Core.PdfDictionary(), stdSerif: true,
-                baseFontSize: profile.bodyOwnFontPt > 0 ? profile.bodyOwnFontPt : UaDefaultFontPt,
+                baseFontSize: MinContentBaseFontPt(profile, baseFontPt),
                 wrapperStacks: !profile.deadExternalCss, symInsetPt: profile.bodyZeroMargin ? 0.0 : UaBodyMarginPt,
                 rtl: profile.rtlDoc, paragraphCells: profile.uaBlockCells, serifReportCells: profile.uaBlockCells,
                 loadOptions: options, siblingCellRules: profile.docSiblingCellRules,
@@ -189,15 +218,19 @@ internal static partial class HtmlToPdfConverter
             CountMetricColumns(mt);
         }
         catch { return 0; }
+        // (a grid that states its own width - a length or a share of its box - is laid out in that box, its columns
+        // yielding and spreading inside it: the sheet grown for it is the one its declared box was probed at)
+        if (sheetInk && (mt.tablePct > 0 || mt.tableWpt > 0)) return 0;
         var total = (mt.nCols + 1) * mt.s;
         for (var c = 0; c < mt.nCols; c++)
         {
             var colBox = 0.0;
             foreach (var r in mt.rows)
                 if (c < r.Count && r[c].ColSpan <= 1 && !r[c].Phantom)
-                    colBox = Math.Max(colBox, MetricCellMinContentPt(mt, r[c]) + 2 * mt.p + r[c].BorderLeftW + r[c].BorderRightW);
+                    colBox = Math.Max(colBox, (sheetInk ? MetricCellSheetMinPt(mt, r[c]) : MetricCellMinContentPt(mt, r[c])) + 2 * mt.p + r[c].BorderLeftW + r[c].BorderRightW);
             total += colBox;
         }
+        if (sheetInk) total += MetricGridRulesAndTrailPt(mt);
         if (Environment.GetEnvironmentVariable("ASPOSE_TRACE_PAGEW") == "1")
             Console.Error.WriteLine($"[tablemin] cols={mt.nCols} s={mt.s} p={mt.p} min={total:0.###}");
         return total;

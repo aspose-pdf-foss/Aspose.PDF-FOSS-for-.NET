@@ -61,14 +61,10 @@ public sealed partial class PdfSigner
             sg.catalogDict.Set("Perms", perms);
         }
 
-        // LTV: embed the signer certificate in a /DSS (Document Security Store)
-        // so the signature stays verifiable after the certificate expires.
-        if (sg.options.UseLtv)
-        {
-            sg.offsets[sg.dssCertObjNum] = sg.ms.Position;
-            WriteStreamObject(sg.ms, sg.dssCertObjNum, BuildCertStreamDict(sg.certificate.CertificateDer));
-            sg.catalogDict.Set("DSS", BuildDssDict(sg.dssCertObjNum));
-        }
+        // LTV: the signer's chain and its revocation standing go into a /DSS (Document Security
+        // Store), so the signature stays verifiable after the certificates expire.
+        if (sg.ltv is { } ltv)
+            sg.catalogDict.Set("DSS", WriteDss(sg.ms, sg.offsets, sg.dssFirstObjNum, ltv, sg.reader.ResolveDict(sg.catalogDict.Get("DSS"))));
 
         sg.offsets[sg.catalogObjNum] = sg.ms.Position;
         WriteIndirectObject(sg.ms, sg.catalogObjNum, sg.catalogDict);
@@ -211,7 +207,9 @@ public sealed partial class PdfSigner
             ? sg.existingFieldRef.ObjectNumber
             : sg.nextObj++;
         sg.acroFormObjNum = sg.nextObj++;
-        sg.dssCertObjNum = sg.options.UseLtv ? sg.nextObj++ : 0;
+        sg.ltv = sg.options.UseLtv ? LtvEvidence.Collect(sg.certificate.CertificateDer, sg.certificate.ChainDer, sg.options.RevocationTimeoutMs) : null;
+        sg.dssFirstObjNum = sg.nextObj;
+        sg.nextObj += sg.ltv?.Count ?? 0;
 
         sg.banner = sg.existingFieldDict is not null
             ? BuildBannerObjects(sg.existingFieldDict, sg.reader, sg.options, sg.certificate, sg.nextObj, sg.pageRef)

@@ -17,6 +17,10 @@ public sealed class GraphicsState
     /// </remarks>
     public double[] Ctm { get; internal set; } = { 1, 0, 0, 1, 0, 0 };
 
+    /// <summary>The rendering intent (the <c>ri</c> operator, an ExtGState's /RI): how colours of a
+    /// space with its own profile are shown. Default: RelativeColorimetric.</summary>
+    public string RenderingIntent { get; set; } = "RelativeColorimetric";
+
     /// <summary>Fill color (RGB). Default: black.</summary>
     public double FillR { get; set; }
     public double FillG { get; set; }
@@ -153,6 +157,16 @@ public sealed class GraphicsState
 
     // ── State stack operations ──────────────────────────────────────
 
+    /// <summary>Whether this state or one saved under it clips by the mask: one neither holds is
+    /// out of the content's reach, since a restore brings back saved masks only.</summary>
+    internal bool HoldsClip(byte[] mask)
+    {
+        if (ReferenceEquals(ClipMask, mask)) return true;
+        foreach (var saved in _stack)
+            if (ReferenceEquals(saved.ClipMask, mask)) return true;
+        return false;
+    }
+
     /// <summary>Push the current state onto the stack (q operator).</summary>
     public void Save()
     {
@@ -175,6 +189,7 @@ public sealed class GraphicsState
             RenderingMode = RenderingMode, Rise = Rise,
             ClipMask = ClipMask,
             SoftMask = SoftMask,
+            RenderingIntent = RenderingIntent,
         });
     }
 
@@ -200,6 +215,7 @@ public sealed class GraphicsState
         RenderingMode = s.RenderingMode; Rise = s.Rise;
         ClipMask = s.ClipMask;
         SoftMask = s.SoftMask;
+        RenderingIntent = s.RenderingIntent;
     }
 
     // ── Matrix operations ───────────────────────────────────────────
@@ -287,6 +303,7 @@ public sealed class GraphicsState
 
     private struct GraphicsStateSnapshot
     {
+        public string RenderingIntent;
         public double[] Ctm;
         public double FillR, FillG, FillB;
         public double StrokeR, StrokeG, StrokeB;

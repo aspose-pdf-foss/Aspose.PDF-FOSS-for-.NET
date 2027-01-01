@@ -426,10 +426,28 @@ public sealed partial class PdfFileEditor
             // /P) takes the number that page is written at, so it names a page of the tree.
             var pageNumbers = new HashSet<int>(pageSrcNums.Where(n => n >= 0));
             var writtenPages = new HashSet<int>();
+            var sharedResources = SharedDirectResources(pages);
 
             for (var pi = 0; pi < pages.Count; pi++)
             {
                 var pageDict = pages[pi];
+                // A /Resources dictionary a page tree node holds directly is written once, as an object
+                // of its own, for every page that inherits it - not copied into each of them.
+                PdfIndirectRef? resources = null;
+                if (pageDict.Get("Resources") is PdfDictionary direct && sharedResources.TryGetValue(direct, out var resourcesNum))
+                {
+                    if (resourcesNum == 0)
+                    {
+                        resourcesNum = cc.writer.AllocateObjectNumber();
+                        sharedResources[direct] = resourcesNum;
+                        cc.writer.WriteIndirectObject(resourcesNum, RemapObject(direct, reader, objRemap, cc.writer,
+                            structParentShift: structParentShift, pageNumbers: pageNumbers));
+                    }
+                    resources = new PdfIndirectRef(resourcesNum, 0);
+                    var withoutResources = new PdfDictionary();
+                    foreach (var key in pageDict.Keys.Where(k => k != "Resources")) withoutResources.Set(key, pageDict.Get(key)!);
+                    pageDict = withoutResources;
+                }
                 // Remap the page dict: each source indirect ref is assigned a new
                 // output obj num and the referenced object is written once.
                 // RemapObject uses writer.AllocateObjectNumber() so it stays in sync
@@ -437,6 +455,7 @@ public sealed partial class PdfFileEditor
                 var cloned = (PdfDictionary)RemapObject(pageDict, reader, objRemap, cc.writer,
                     structParentShift: structParentShift, pageNumbers: pageNumbers);
                 cloned.Set("Parent", new PdfIndirectRef(2, 0));
+                if (resources is not null) cloned.Set("Resources", resources);
 
                 // A page referenced before it was reached already has its number; one the
                 // tree lists twice is written twice.
@@ -454,5 +473,18 @@ public sealed partial class PdfFileEditor
             // and the structure tree remap through it onto the pages of the tree.
             cc.inputOutlineSeeds.Add(new Dictionary<int, int>(objRemap));
         }
+    }
+
+    /// <summary>The direct /Resources dictionaries more than one of <paramref name="pages"/> carries - the
+    /// one a page tree node holds, which every page under it inherits - each with the object number it is
+    /// written at (0 until it is).</summary>
+    private static Dictionary<PdfDictionary, int> SharedDirectResources(List<PdfDictionary> pages)
+    {
+        var seen = new HashSet<PdfDictionary>(ReferenceEqualityComparer.Instance);
+        var shared = new Dictionary<PdfDictionary, int>(ReferenceEqualityComparer.Instance);
+        foreach (var page in pages)
+            if (page.Get("Resources") is PdfDictionary direct && !seen.Add(direct))
+                shared[direct] = 0;
+        return shared;
     }
 }

@@ -79,11 +79,16 @@ public sealed class DocumentPrivilege : IComparable<object>
     }
 
     /// <summary>Allow degraded (low-resolution) printing. True when printing is
-    /// permitted (bit 3) but high-quality printing (bit 12) is not.</summary>
+    /// permitted (bit 3) but high-quality printing (bit 12) is not. Set, it permits printing and takes the high
+    /// quality away - on a privilege that forbade printing it used to change nothing, the print bit left clear.</summary>
     public bool AllowDegradedPrinting
     {
         get => (_flags & (1 << 2)) != 0 && (_flags & (1 << 11)) == 0;
-        set => SetBit(11, !value);
+        set
+        {
+            if (value) SetBit(2, true);
+            SetBit(11, !value);
+        }
     }
 
     /// <summary>Raw high-quality-printing permission (PDF bit 12), used when
@@ -169,8 +174,8 @@ public sealed class DocumentPrivilege : IComparable<object>
     public static DocumentPrivilege AllowAll => new(-1);
     /// <summary>No permissions (most restrictive).</summary>
     public static DocumentPrivilege ForbidAll => new(0);
-    /// <summary>Allows printing only.</summary>
-    public static DocumentPrivilege Print => new(1 << 2);
+    /// <summary>Allows printing only, at full quality (bits 3 and 12).</summary>
+    public static DocumentPrivilege Print => new((1 << 2) | (1 << 11));
     /// <summary>Allows modifying contents only.</summary>
     public static DocumentPrivilege ModifyContents => new(1 << 3);
     /// <summary>Allows copying only.</summary>
@@ -183,8 +188,9 @@ public sealed class DocumentPrivilege : IComparable<object>
     public static DocumentPrivilege ScreenReaders => new(1 << 9);
     /// <summary>Allows document assembly only.</summary>
     public static DocumentPrivilege Assembly => new(1 << 10);
-    /// <summary>Allows degraded printing only.</summary>
-    public static DocumentPrivilege DegradedPrinting => new(1 << 11);
+    /// <summary>Allows degraded printing only: printing (bit 3) without the high quality (bit 12) - the
+    /// quality bit alone, which this used to be, permits no printing at all.</summary>
+    public static DocumentPrivilege DegradedPrinting => new(1 << 2);
 
     /// <summary>The raw permission flags value.</summary>
     internal int Flags => _flags;

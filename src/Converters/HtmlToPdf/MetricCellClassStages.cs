@@ -8,6 +8,7 @@ internal static partial class HtmlToPdfConverter
     /// <summary>One declaration of a cell-box class rule, by property: the box, its borders, its padding and the typography it states.</summary>
     private static void ApplyCellBoxClassProperty(MetricParseState mps, MetricCell mc, string prop, string bProp, string bVal)
     {
+        bVal = StripImportant(bVal);
         switch (prop)
         {
             case "text-align":
@@ -50,6 +51,9 @@ internal static partial class HtmlToPdfConverter
                 if (bph.Success) mc.HeightPt = DtpNum(bph.Groups[1].Value) * PxPt;
                 // (a UA form cell's class height is its CONTENT box, banding the row like an
                 // inline one - measured: 26 px rows pitch 22.5 = 19.5 + the pads + the spacing)
+                // (…and on a grid whose sheet boxes its cells, a browser's content box: the padding and the rule stand
+                //  on top - Chrome: `td.day { height: 44px }` under cellpadding=4 in a collapsed grid bands 53 px)
+                if (bph.Success && mps.sheetBoxCells) mc.HeightIsContentBox = true;
                 if (bph.Success && mps.uaFormCells) mc.HeightStylePt = Math.Max(mc.HeightStylePt, DtpNum(bph.Groups[1].Value) * PxPt);
                 // (...and in centimetres, millimetres, inches or points: the height of the cell's content box,
                 //  its padding and rule on top - Chrome: `.note { height: 2.8cm }` under 4 px pads bands 86 pt)
@@ -83,7 +87,8 @@ internal static partial class HtmlToPdfConverter
             _ => DtpNum(bp.Groups[1].Value),
         };
         // (a ruled grid whose padding was read off the sheet's cell rule already pads its rows by it)
-        var pastGridPad = mps.ptFormCells || (mps.cellPadFromSheet && (mps.collapsedGrid || mps.bordered));
+        // (...and so does one that pads its cells by the browser's default alone: the class's padding stands in its place)
+        var pastGridPad = mps.ptFormCells || ((mps.cellPadFromSheet || mps.cellPadIsDefault) && (mps.collapsedGrid || mps.bordered));
         switch (prop)
         {
             // th { padding-top: 1em } grows the row above its text.

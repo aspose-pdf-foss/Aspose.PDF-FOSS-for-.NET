@@ -56,7 +56,7 @@ internal sealed partial class ContentStreamParser
     {
         switch (op)
         {
-            case "q": case "Q": case "gs": case "cm": case "w": case "J": case "j": case "M": case "i": case "d": case "BMC": case "BDC": case "EMC":
+            case "q": case "Q": case "gs": case "cm": case "w": case "J": case "j": case "M": case "i": case "ri": case "d": case "BMC": case "BDC": case "EMC":
                 ProcessStateOperator(operands, extGStates, op);
                 if (op == "Q") FollowRestoredFont(fonts);
                 break;
@@ -85,6 +85,8 @@ internal sealed partial class ContentStreamParser
 
         if (extGStates is null || !extGStates.TryGetValue(name, out var gsDict))
             return;
+
+        if (gsDict.Get("RI") is PdfName intent) _state.RenderingIntent = intent.Value;
 
         // Fill opacity (ca)
         var ca = gsDict.Get("ca");
@@ -253,7 +255,14 @@ internal sealed partial class ContentStreamParser
             if (Environment.GetEnvironmentVariable("ASPOSE_FOSS_CSDEBUG") == "1")
                 Console.Error.WriteLine($"[scn] cs={cs} tint inputs=[{string.Join(",", inputs)}] alt={(altComponents is null ? "NULL" : string.Join(",", altComponents))} space={tintInfo.altSpace}");
             if (altComponents is null) return;
-            ApplyAltSpaceComponents(altComponents, tintInfo.altSpace, isFill);
+            ApplyAltSpaceComponents(altComponents, tintInfo.altSpace, isFill, ProfileTable(tintInfo.cmykProfile));
+            return;
+        }
+        if (cs is not null && _iccCmykColorSpaces.TryGetValue(cs, out var profile) && operands.Count >= 4
+            && operands[0] is not PdfName
+            && Devices.IccCmykProfile.For(profile, _reader, _state.RenderingIntent) is { } profileTable)
+        {
+            ApplyAltSpaceComponents([Num(operands[0]), Num(operands[1]), Num(operands[2]), Num(operands[3])], "DeviceCMYK", isFill, profileTable);
             return;
         }
         if (Environment.GetEnvironmentVariable("ASPOSE_FOSS_CSDEBUG") == "1")
@@ -273,7 +282,7 @@ internal sealed partial class ContentStreamParser
     }
 
     /// <summary>An index into an /Indexed space's table: the entry it names, read in the base space.</summary>
-    private void ApplyIndexedComponent((byte[] lookup, int components, string baseSpace) indexed, int index, bool isFill)
+    private void ApplyIndexedComponent((byte[] lookup, int components, string baseSpace, PdfStream? cmykProfile) indexed, int index, bool isFill)
     {
         var at = Math.Max(0, index) * indexed.components;
         if (at + indexed.components > indexed.lookup.Length) return;
@@ -289,8 +298,12 @@ internal sealed partial class ContentStreamParser
         // A Lab entry's bytes span the space's ranges: L over 0..100, a and b over -128..127.
         if (indexed.baseSpace == "Lab" && entry.Length >= 3)
             entry = [entry[0] * 100, entry[1] * 255 - 128, entry[2] * 255 - 128];
-        ApplyAltSpaceComponents(entry, indexed.baseSpace, isFill);
+        ApplyAltSpaceComponents(entry, indexed.baseSpace, isFill, ProfileTable(indexed.cmykProfile));
     }
+
+    /// <summary>The CMYK table of a space's own profile under the rendering intent in force; null: the generic table.</summary>
+    private Devices.CmykTable? ProfileTable(PdfStream? profile) =>
+        profile is null ? null : Devices.IccCmykProfile.For(profile, _reader, _state.RenderingIntent);
 
     // True when the named pattern resolves to a pattern the renderer can rasterise:
     // a shading pattern (PatternType 2), or a coloured tiling pattern (PatternType 1)
@@ -394,13 +407,13 @@ internal sealed partial class ContentStreamParser
     // /DeviceGray covers the few one-component cases. ICCBased alternates
     // fall through to whatever component count the caller passes — best-
     // effort, since we don't run the ICC profile.
-    private void ApplyAltSpaceComponents(double[] comp, string altSpace, bool isFill)
+    private void ApplyAltSpaceComponents(double[] comp, string altSpace, bool isFill, Devices.CmykTable? cmyk = null)
     {
         double r, g, b;
         switch (altSpace)
         {
             case "DeviceCMYK" when comp.Length >= 4:
-                (r, g, b) = CmykToRgb(comp[0], comp[1], comp[2], comp[3]);
+                (r, g, b) = CmykToRgb(comp[0], comp[1], comp[2], comp[3], cmyk);
                 break;
             case "DeviceRGB" when comp.Length >= 3:
                 r = comp[0]; g = comp[1]; b = comp[2];
@@ -502,7 +515,7 @@ internal sealed partial class ContentStreamParser
         }
     }
 
-    private static (double r, double g, double b) CmykToRgb(double c, double m, double y, double k)
+    private static (double r, double g, double b) CmykToRgb(double c, double m, double y, double k, Devices.CmykTable? table = null)
     {
         double r = default;
         double g = default;
@@ -510,7 +523,7 @@ internal sealed partial class ContentStreamParser
         // ICC-style conversion (see CmykToRgbLut): the spec's algebraic formula lands
         // far from the profile-based colours real-world rasterisers emit — pure K black,
         // for instance, converts to a dark grey near (30, 30, 30), not (0, 0, 0).
-        var (rb, gb, bb) = Aspose.Pdf.Devices.CmykToRgbLut.Convert(c, m, y, k);
+        var (rb, gb, bb) = (table ?? Aspose.Pdf.Devices.CmykToRgbLut.Generic).Convert(c, m, y, k);
         r = rb / 255.0;
         g = gb / 255.0;
         b = bb / 255.0;

@@ -101,6 +101,7 @@ public sealed partial class TextFragmentAbsorber
                 rx.pieces.Add(rx.run with
                 {
                     Text = rx.run.Text.Substring(rx.start, len),
+                    Drawn = rx.run.Drawn?.Substring(rx.start, len),
                     X = rx.run.X + rx.run.TmA * baseAdv,
                     Y = rx.run.Y + rx.run.TmB * baseAdv,
                     Width = pieceWidth,

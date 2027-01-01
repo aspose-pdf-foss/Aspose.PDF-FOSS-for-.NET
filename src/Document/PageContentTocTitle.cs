@@ -119,7 +119,7 @@ public sealed partial class Document : IDisposable
             byte[]? glyphIds = null;
             if (titleFace.Program is { } program && tl.Length > 0)
                 (lineFont, glyphIds) = Text.Type0FontEmbedder.Embed(Table.ResolvePageFontDict(page), program,
-                    titleFace.Name, tl, stripSpacesInBaseFont: true);
+                    titleFace.Name, Text.BidiReorderer.HebrewToVisual(tl), stripSpacesInBaseFont: true);
             builder.BeginText()
                 .SetFont(lineFont, titleSize)
                 .SetFillColor(titleColor.R / 255.0, titleColor.G / 255.0, titleColor.B / 255.0)

@@ -12,8 +12,8 @@ namespace Aspose.Pdf.Tests.Text;
 /// itself, it reads once.</summary>
 public sealed class BackDrawnRunTests
 {
-    private const string Before = "All work has been done using accepted standard protocols, practices and methods.";
-    private const string After = "test methods may vary";
+    private const string Before = "The boats have been built with seasoned northern timber, copper nails and methods.";
+    private const string After = "boat sizes may vary";
     private const string Run = "the lab";
     private const double Size = 7;
     private const double RunSize = 5.95;
@@ -29,7 +29,7 @@ public sealed class BackDrawnRunTests
     public void ARunDrawnIntoItsLinesGapReadsInPlace()
     {
         var line = Line(Extracted(Page(runs: 1)));
-        Assert.True(System.Text.RegularExpressions.Regex.IsMatch(line, $@"methods\.\s+{Run}\s+test methods may"), line);
+        Assert.True(System.Text.RegularExpressions.Regex.IsMatch(line, $@"methods\.\s+{Run}\s+boat sizes may"), line);
         Assert.EndsWith(After, line.TrimEnd());
     }
 
@@ -50,8 +50,8 @@ public sealed class BackDrawnRunTests
         const string narrow = "ill will fill till lilt" + " ill will fill till lilt ill will fill methods.";
         var lineEnd = GapStart(narrow);
         var content = FormattableString.Invariant($"BT /F1 {Size} Tf 1 0 0 1 72 {Baseline} Tm ({narrow}) Tj ") +
-                      FormattableString.Invariant($"0 -{NextLine} Td (from the specified reference methods.) Tj ET\n") +
-                      FormattableString.Invariant($"BT /F2 {RunSize} Tf 1 0 0 1 300 {Footer} Tm (Accredited to applicable standards) Tj ET\n") +
+                      FormattableString.Invariant($"0 -{NextLine} Td (from the drawings the yard keeps.) Tj ET\n") +
+                      FormattableString.Invariant($"BT /F2 {RunSize} Tf 1 0 0 1 300 {Footer} Tm (Built to the drawings of the yard) Tj ET\n") +
                       FormattableString.Invariant($"BT /F2 {RunSize} Tf 1 0 0 1 {lineEnd + 6:R} {Baseline + RunRise:R} Tm (Email: sales) Tj ET\n");
         var line = Line(Extracted(RawPage.Build(content, Fonts)));
         Assert.True(System.Text.RegularExpressions.Regex.IsMatch(line, @"methods\.\s+Email: sales\s*$"), line);
@@ -64,8 +64,8 @@ public sealed class BackDrawnRunTests
     {
         var gapStart = GapStart();
         var content = FormattableString.Invariant($"BT /F1 {Size} Tf 1 0 0 1 72 {Baseline} Tm [({Before}) -{Gap} ({After})] TJ ") +
-                      FormattableString.Invariant($"0 -{NextLine} Td (from the specified reference methods.) Tj ET\n") +
-                      FormattableString.Invariant($"BT /F2 {RunSize} Tf 1 0 0 1 300 {Footer} Tm (Accredited to applicable standards) Tj ET\n");
+                      FormattableString.Invariant($"0 -{NextLine} Td (from the drawings the yard keeps.) Tj ET\n") +
+                      FormattableString.Invariant($"BT /F2 {RunSize} Tf 1 0 0 1 300 {Footer} Tm (Built to the drawings of the yard) Tj ET\n");
         for (var i = 0; i < runs; i++)
             content += FormattableString.Invariant($"BT /F2 {RunSize} Tf 1 0 0 1 {gapStart:R} {Baseline + RunRise:R} Tm ({Run}) Tj ET\n");
         return RawPage.Build(content, Fonts);

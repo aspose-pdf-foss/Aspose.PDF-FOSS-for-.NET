@@ -57,43 +57,21 @@ public sealed partial class Document : IDisposable
     private void ApplyPageHeaderFooterBands(Page page)
     {
         page.HeaderFooterApplied = true;
-        // Header paragraphs — text, HTML and Table alike — render on every
+        // Header and footer paragraphs - text, HTML and Table alike - render on every
         // page that references them, whether laid out by the generator or
         // imported with its own content (their cells stay text-extractable
-        // and any widgets/links bind to the page they land on).
-        //
-        // A FOOTER table is the one case that is gated: one HeaderFooter
-        // instance shared across the already-inked static pages of an
-        // imported document draws no footer table (a footer table stamped
-        // onto every page of a loaded document is dropped). It still draws
-        // on a generator-laid-out page, and a footer owned by a single page
-        // draws normally; text/HTML footer fragments always render.
-        bool FooterDrawsTables()
-        {
-            if (page.Paragraphs.Count > 0 || page.TocInfo is not null
-                || (page.GetContentStreamBytes()?.Length ?? 0) == 0)
-                return true;
-            var footer = page.Footer;
-            var refs = 0;
-            for (var pi2 = 1; pi2 <= Pages.Count; pi2++)
-            {
-                if (ReferenceEquals(Pages[pi2].Footer, footer)) refs++;
-                if (refs > 1) return false;
-            }
-            return true;
-        }
+        // and any widgets/links bind to the page they land on): one footer
+        // set on every page of a loaded document draws its table on each.
         // A band that prints its own page number waits until every page exists: laying out
         // this page may still insert one before it, and the number stamped now would be the
-        // one it is about to stop having. The footer-table decision belongs to the layout
-        // pass, so it is carried across rather than recomputed later.
+        // one it is about to stop having.
         if (BandNamesItsPageNumber(page.Header) || BandNamesItsPageNumber(page.Footer))
         {
             page.HeaderFooterApplied = false;
-            _deferredNumberBands[page] = FooterDrawsTables();
+            _deferredNumberBands[page] = true;
             return;
         }
         page.Header?.RenderToPage(page, isHeader: true, page.Number, this);
-        page.Footer?.RenderToPage(page, isHeader: false, page.Number, this,
-            FooterDrawsTables());
+        page.Footer?.RenderToPage(page, isHeader: false, page.Number, this);
     }
 }

@@ -162,7 +162,7 @@ public sealed partial class SvgDevice
     /// Null when the pattern is no tiling pattern with content, or its steps are empty.
     /// </summary>
     private string? TilingPatternPaint(string name, PdfDictionary? resources, PdfReader reader, GState gs,
-        List<PdfObject> operands, int depth, ISet<string> usedBlendModes)
+        List<PdfObject> operands, int depth)
     {
         if (depth >= MaxXObjectDepth) return null;
         var patterns = reader.ResolveDict(resources?.Get("Pattern"));
@@ -184,7 +184,7 @@ public sealed partial class SvgDevice
         }
         var cell = new StringBuilder();
         var cellResources = reader.ResolveDict(stream.Dict.Get("Resources")) ?? resources;
-        RenderToSvg(cellBytes, cellResources, reader, cell, depth + 1, cellGs, usedBlendModes, null);
+        RenderToSvg(cellBytes, cellResources, reader, cell, depth + 1, cellGs, null);
 
         var toPage = tiling.Matrix is { Length: >= 6 } ? MulAffine(tiling.Matrix, gs.PatternBase) : gs.PatternBase;
         var id = $"tp{++_gradientCounter}";
@@ -192,10 +192,14 @@ public sealed partial class SvgDevice
         _gradientDefs.AppendLine($"<clipPath id=\"{id}c\"><path d=\"M{F(b[0])} {F(b[1])} L{F(b[2])} {F(b[1])} L{F(b[2])} {F(b[3])} L{F(b[0])} {F(b[3])} Z\" /></clipPath>");
         // The tile's window starts at the cell's lower-left corner: a cell drawn below or left of the pattern
         // origin (a bounding box from -262 to 2.6) fell outside a window at 0 and the pattern painted nothing.
-        // The window only picks what one tile holds; the repeats stay at the steps from the origin.
+        // The window only picks what one tile holds; the repeats stay at the steps from the origin. A pattern's content
+        // is drawn from its tile's corner, so a window away from the origin is stated as the viewBox too: the cell
+        // keeps the pattern's own coordinates, where a viewer drew it the window's offset away and a cell below the
+        // origin - a picture filling a box - showed nothing.
         var tileX = Math.Min(b[0], b[2]);
         var tileY = Math.Min(b[1], b[3]);
-        _gradientDefs.Append($"<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" x=\"{F(tileX)}\" y=\"{F(tileY)}\" width=\"{F(xStep)}\" height=\"{F(yStep)}\" " +
+        var viewBox = tileX != 0 || tileY != 0 ? $" viewBox=\"{F(tileX)} {F(tileY)} {F(xStep)} {F(yStep)}\"" : "";
+        _gradientDefs.Append($"<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" x=\"{F(tileX)}\" y=\"{F(tileY)}\" width=\"{F(xStep)}\" height=\"{F(yStep)}\"{viewBox} " +
             $"patternTransform=\"matrix({F(toPage[0])} {F(toPage[1])} {F(toPage[2])} {F(toPage[3])} {F(toPage[4])} {F(toPage[5])})\">");
         _gradientDefs.Append($"<g clip-path=\"url(#{id}c)\">").Append(cell).AppendLine("</g></pattern>");
         return $"url(#{id})";

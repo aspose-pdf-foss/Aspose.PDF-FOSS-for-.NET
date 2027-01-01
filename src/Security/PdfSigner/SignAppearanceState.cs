@@ -27,7 +27,8 @@ private sealed class SignAppearanceState
     public int sigFieldObjNum;
     public int acroFormObjNum;
     public int appearanceStreamObjNum;
-    public int dssCertObjNum;
+    public LtvEvidence? ltv;
+    public int dssFirstObjNum;
     public Aspose.Pdf.Core.PdfDictionary sigValDict = null!;
     // The visible banner rides the same nested forms and embedded face as the
     // invisible one; only the box comes from the caller's rectangle here.

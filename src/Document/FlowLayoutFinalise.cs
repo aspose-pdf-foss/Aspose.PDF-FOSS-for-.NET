@@ -91,18 +91,51 @@ public sealed partial class Document
         /// region the flow is in: on the start page directly, else queued against
         /// the current slot and bound when that slot becomes a page. The caller
         /// has settled the rectangle and moves the cursor itself.</summary>
-        public void PlaceImageFrame(byte[] data, Rectangle rect, byte[] paint, bool blackWhite)
+        /// <param name="vector">For a picture that has vector content of its own - an SVG - the page that
+        /// holds it and the box it is drawn into: that is drawn, and the raster only where it cannot be.</param>
+        public void PlaceImageFrame(byte[] data, Rectangle rect, byte[] paint, bool blackWhite,
+            (Page Art, Rectangle Box)? vector = null)
         {
             if (_overflowBuffer is null)
             {
                 if (paint.Length > 0) _startPage.AddContentStream(paint);
-                _startPage.AddLayoutImage(data, rect, blackWhite);
+                if (vector is not { } drawn || !DrawVectorArtwork(_startPage, drawn.Art, drawn.Box))
+                    _startPage.AddLayoutImage(data, rect, blackWhite);
                 return;
             }
             // A queued image is not content; the paint (or an empty block) keeps
             // the slot's buffer non-empty so the slot becomes a page.
             _overflowBuffer.Add(paint);
-            _pendingImages.Add((_currentSlot, data, rect, blackWhite));
+            if (vector is { } queued) _pendingVectors.Add((_currentSlot, queued.Art, queued.Box, data, rect, blackWhite));
+            else _pendingImages.Add((_currentSlot, data, rect, blackWhite));
+        }
+
+        /// <summary>Draws a page of vector artwork into <paramref name="box"/> on <paramref name="page"/>, as
+        /// content of that page: a form of its own, with its own resources, clipped to its own page. False,
+        /// with nothing drawn, when the artwork cannot be brought over.</summary>
+        private static bool DrawVectorArtwork(Page page, Page art, Rectangle box)
+        {
+            if (box.Width <= 0 || box.Height <= 0) return false;
+            try
+            {
+                var stamp = new PdfPageStamp(art)
+                {
+                    XIndent = box.LLX,
+                    YIndent = box.LLY,
+                    Width = box.Width,
+                    Height = box.Height,
+                    CarryAnnotations = false,
+                    DrawnAsPageContent = true,
+                };
+                var drawn = stamp.BuildContentStream(page);
+                if (drawn.Length == 0) return false;
+                page.AddContentStream(drawn);
+                return true;
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or NotSupportedException)
+            {
+                return false;
+            }
         }
 
         /// <summary>Reserve a w×h block at the cursor for an annotation added
@@ -134,6 +167,40 @@ public sealed partial class Document
             _lastBodyBaseline = null;
             _colDeepestY = Math.Min(_colDeepestY, _curY);
             RecordSlotBottom(_colLefts is not null ? _colDeepestY : _curY);
+        }
+
+        private readonly List<(int slot, Forms.RadioButtonOptionField option, Rectangle rect)> _pendingOptionBlocks = new();
+        // The line the last option block opened: where the next inline option continues it, and the cursor
+        // the flow was left at - anything placed since has moved the cursor, and ends the line.
+        private (int slot, double top, double right, double cursorAfter)? _optionLine;
+
+        /// <summary>The room between an option's caption and the option that follows it on the line.</summary>
+        private const double OptionGapPt = 12;
+
+        /// <summary>Reserve a radio option's widget - its own Width x Height - with room for its caption beside
+        /// it, and queue the widget for its page. An inline option stands on the line of the option placed
+        /// just before it, after that option's caption; any other starts a line at the flow's left edge.</summary>
+        public void PlaceOptionBlock(Forms.RadioButtonOptionField option)
+        {
+            var (w, h) = (option.Width, option.Height);
+            if (w <= 0 || h <= 0) return;
+            double x, top;
+            if (option.IsInLineParagraph && _optionLine is { } line && line.slot == _currentSlot
+                && line.cursorAfter.Equals(_curY))
+            {
+                (x, top) = (line.right + OptionGapPt, line.top);
+            }
+            else
+            {
+                EnsureRoom(h);
+                (x, top) = (CurLeft, _curY);
+                _curY -= h;
+                _lastBodyBaseline = null;
+                _colDeepestY = Math.Min(_colDeepestY, _curY);
+                RecordSlotBottom(_colLefts is not null ? _colDeepestY : _curY);
+            }
+            _pendingOptionBlocks.Add((_currentSlot, option, new Rectangle(x, top - h, x + w, top)));
+            _optionLine = (_currentSlot, top, x + w + Forms.RadioButtonField.CaptionExtent(option), _curY);
         }
 
         /// <summary>Append each queued rule/graphics op-run to its materialised
@@ -196,6 +263,15 @@ public sealed partial class Document
                 if (fpg is null) continue;
                 field.PlaceGeneratorWidget(fpg, rect);
             }
+            foreach (var (slot, option, rect) in _pendingOptionBlocks)
+            {
+                if (SlotPage(slot, overflowPageRefs) is not { } page) continue;
+                option.SeatInFlow(rect);
+                Forms.RadioButtonField.PlaceOptionWidget(option, page, rect, laidOut: false);
+                if (option.OwnerRadio is not { } group) continue;
+                page.RegisterOptionCaptions(group);
+                group.LeaveAnnotationsWhenItsOptionsAreItsWidgets(page);
+            }
             Page? PageOf(int slot) =>
                 SlotPage(slot, overflowPageRefs);
 
@@ -204,6 +280,8 @@ public sealed partial class Document
                 var pg = PageOf(slot);
                 if (pg is null) continue;
                 var checkbox = new Aspose.Pdf.Forms.CheckboxField(pg, rect) { Checked = checkedState };
+                // A checkbox of an HTML fragment shows its box as a browser draws it, ticked or not.
+                checkbox.Characteristics.Border = System.Drawing.Color.Black;
                 doc.Form.Add(checkbox, pg.Number);
             }
             FinaliseInlineRadios(overflowPageRefs, doc);
@@ -446,6 +524,13 @@ public sealed partial class Document
                 if (target is null) continue;
                 try { target.AddLayoutImage(data, rect, blackWhite); }
                 catch (ArgumentException) { /* an image the page cannot take is left out - the layout carries on */ }
+            }
+            foreach (var (slot, art, box, data, rect, blackWhite) in _pendingVectors)
+            {
+                var target = SlotPage(slot, overflowPageRefs);
+                if (target is null || DrawVectorArtwork(target, art, box)) continue;
+                try { target.AddLayoutImage(data, rect, blackWhite); }
+                catch (ArgumentException) { /* as above */ }
             }
         }
 

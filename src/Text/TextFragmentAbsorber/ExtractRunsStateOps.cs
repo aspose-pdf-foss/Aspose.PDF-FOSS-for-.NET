@@ -15,6 +15,8 @@ public sealed partial class TextFragmentAbsorber
             xr.ctm = xr.ctmStack.Pop();
         if (xr.clipStack.Count > 0)
             xr.currentClip = xr.clipStack.Pop();
+        if (xr.spotStack.Count > 0)
+            (xr.fillSpot, xr.strokeSpot) = xr.spotStack.Pop();
         if (xr.gsStack.Count > 0)
         {
             var saved = xr.gsStack.Pop();

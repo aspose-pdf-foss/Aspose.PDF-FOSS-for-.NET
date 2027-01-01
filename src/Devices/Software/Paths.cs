@@ -82,20 +82,128 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         }
 
         var edgeTable = BuildPathEdgeTable(segments, state.Ctm, ctx, guard);
-        var mask = new byte[ctx.PixelW * ctx.PixelH];
-        ScanlineFiller.BuildMask(edgeTable, mask, ctx.PixelW, ctx.PixelH, evenOdd);
-        WidenThinClip(ctx, segments, state.Ctm, mask);
+        ReturnDroppedPathClips(ctx, state);
+        var mask = RentClipMask(ctx);
+        if (ctx.ClipMasks is not null) ctx.PathClips.Add(mask);
+        var rows = ScanlineFiller.BuildMask(edgeTable, mask, ctx.PixelW, ctx.PixelH, evenOdd);
+        var thinRows = WidenThinClip(ctx, segments, state.Ctm, mask);
+        if (thinRows.rowEnd > thinRows.rowStart)
+            rows = rows.rowEnd > rows.rowStart
+                ? (Math.Min(rows.rowStart, thinRows.rowStart), Math.Max(rows.rowEnd, thinRows.rowEnd))
+                : thinRows;
 
         // Intersect with any existing clip so nested W / W* keeps tightening rather
         // than replacing the outer clip wholesale.
-        if (state.ClipMask is { } outer)
-        {
-            for (var i = 0; i < mask.Length; i++)
-                mask[i] = (byte)(mask[i] & outer[i]);
-        }
+        if (state.ClipMask is { } outer) IntersectMask(mask, outer, ctx.PixelW, rows);
+        RememberPaintedRows(mask, rows);
 
         state.ClipMask = mask;
         ctx.ClipMask = mask;
+    }
+
+    /// <summary>The rows a clip mask was painted in, from the first up to the one past the last.</summary>
+    private sealed class PaintedRows
+    {
+        public PaintedRows(int start, int end) { Start = start; End = end; }
+        public int Start { get; }
+        public int End { get; }
+    }
+
+    /// <summary>
+    /// The rows each clip mask was painted in, kept for as long as the mask lives. A mask is a
+    /// page of bytes and as a rule holds a small figure; whoever needs its extent - a group for
+    /// its band, a shading for its box - would otherwise search the whole page for it, and a page
+    /// of hundreds of groups or shadings does so hundreds of times.
+    /// </summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], PaintedRows> MaskRows = new();
+
+    /// <summary>Notes the rows a mask just built was painted in (see <see cref="MaskRows"/>).</summary>
+    private static void RememberPaintedRows(byte[] mask, (int rowStart, int rowEnd) rows)
+        => MaskRows.Add(mask, new PaintedRows(rows.rowStart, rows.rowEnd));
+
+    /// <summary>A clear clip mask of the context's canvas: one a finished form of the render handed
+    /// back, or a new one. A page of a thousand forms and clip paths otherwise takes a mask of the
+    /// canvas's size for each, kept until the collector comes by.</summary>
+    private static byte[] RentClipMask(RenderContext ctx)
+    {
+        var size = ctx.PixelW * ctx.PixelH;
+        if (ctx.ClipMasks is { } masks)
+        {
+            for (var i = masks.Count - 1; i >= 0; i--)
+            {
+                if (masks[i].Length != size) continue;
+                var mask = masks[i];
+                masks.RemoveAt(i);
+                return mask;
+            }
+        }
+        return new byte[size];
+    }
+
+    /// <summary>Hands a clip mask nothing refers to any more back for the render's next clip,
+    /// cleared over the rows it was painted in.</summary>
+    private static void ReturnClipMask(RenderContext ctx, byte[] mask)
+    {
+        if (ctx.ClipMasks is not { } masks) return;
+        var (from, to) = PaintedStretch(mask, ctx.PixelW);
+        Array.Clear(mask, from, to - from);
+        MaskRows.Remove(mask);
+        masks.Add(mask);
+    }
+
+    /// <summary>Hands back the clip masks of a context's paths that its graphics state and the
+    /// states saved under it hold no longer - each <c>q W n ... Q</c> of the content leaves one.
+    /// Kept until the content's end, the masks of a page of a thousand clipped figures are a
+    /// thousand canvases of bytes alive at once.</summary>
+    private static void ReturnDroppedPathClips(RenderContext ctx, GraphicsState state)
+    {
+        var clips = ctx.PathClips;
+        for (var i = clips.Count - 1; i >= 0; i--)
+        {
+            if (state.HoldsClip(clips[i])) continue;
+            ReturnClipMask(ctx, clips[i]);
+            clips.RemoveAt(i);
+        }
+    }
+
+    /// <summary>Hands back the clip masks the paths of a context's content took, once that content
+    /// is drawn: its graphics states, the only holders of them, are gone with it.</summary>
+    private static void ReturnPathClips(RenderContext ctx)
+    {
+        foreach (var mask in ctx.PathClips) ReturnClipMask(ctx, mask);
+        ctx.PathClips.Clear();
+    }
+
+    /// <summary>The stretch of a mask outside which it is known to hold nothing, as byte offsets:
+    /// the rows it was painted in where they were noted, and the whole of it otherwise.</summary>
+    private static (int from, int to) PaintedStretch(byte[] mask, int pixelW)
+        => MaskRows.TryGetValue(mask, out var rows) ? (rows.Start * pixelW, rows.End * pixelW) : (0, mask.Length);
+
+    /// <summary>
+    /// Narrows a mask just built to what an outer mask also lets through. Only the stretch from
+    /// the mask's first set byte to its last is visited: the rest is zero already and stays so,
+    /// and a clip is as a rule a small part of the page - a page of five hundred clipped text
+    /// blocks walked its eight million pixels five hundred times. That stretch is looked for in
+    /// the rows the mask was painted in, which its builder names.
+    /// </summary>
+    private static void IntersectMask(byte[] mask, byte[] outer, int pixelW, (int rowStart, int rowEnd) rows)
+    {
+        int from = rows.rowStart * pixelW, to = rows.rowEnd * pixelW;
+        var first = Compat.IndexOfNonZero(mask, from, to);
+        if (first < 0) return;
+        Compat.IntersectBytes(mask, outer, first, Compat.LastIndexOfNonZero(mask, from, to) + 1);
+    }
+
+    /// <summary>Clears a mask just built wherever an outer mask lets nothing through, over the
+    /// stretch of the mask that holds anything (see <see cref="IntersectMask"/>).</summary>
+    private static void ClearMaskOutside(byte[] mask, byte[] outer, int pixelW, (int rowStart, int rowEnd) rows)
+    {
+        int from = rows.rowStart * pixelW, to = rows.rowEnd * pixelW;
+        var first = Compat.IndexOfNonZero(mask, from, to);
+        if (first < 0) return;
+        var last = Compat.LastIndexOfNonZero(mask, from, to);
+        for (var i = first; i <= last; i++)
+            if (outer[i] == 0) mask[i] = 0;
     }
 
     /// <summary>The most corners a rectangle drawn as `m l l l l h` names.</summary>

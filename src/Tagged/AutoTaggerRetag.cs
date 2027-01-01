@@ -94,9 +94,10 @@ internal static partial class AutoTagger
     private static IReadOnlyDictionary<string, PdfString>? CarriedFor(
         ContentOp op, PdfDictionary page, CarriedProperties carried)
     {
-        if (op.MarkMcid < 0) return null;
+        // (a mark with a property list of its own speaks for itself, whether or not a tree numbered it)
+        if (op.MarkMcid < 0 && op.MarkProps is null) return null;
         Dictionary<string, PdfString>? result = null;
-        if (carried.Find(page, op.MarkMcid) is { } fromTree)
+        if (op.MarkMcid >= 0 && carried.Find(page, op.MarkMcid) is { } fromTree)
             result = new Dictionary<string, PdfString>(fromTree, StringComparer.Ordinal);
         if (op.MarkProps is { } own)
             foreach (var key in new[] { "ActualText", "Alt", "E", "Lang" })

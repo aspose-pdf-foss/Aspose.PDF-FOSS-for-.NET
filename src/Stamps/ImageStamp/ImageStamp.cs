@@ -14,6 +14,19 @@ public partial class ImageStamp : BaseParagraph
     private string _filter;
     private int _bitsPerComponent;
     private byte[]? _originalImageBytes;
+
+    /// <summary>The bytes the picture was decoded from, when a conversion may have stated what they show (an
+    /// image's `alt`, see <see cref="ImageDescriptions"/>): each drawing of the stamp asks for its description
+    /// and writes it into the page with the picture, as its alternate description.</summary>
+    internal byte[]? DescribedSource { get; set; }
+
+    /// <summary>A text as a PDF string of UTF-16 with its byte order mark, in hexadecimal.</summary>
+    private static string PdfTextString(string text)
+    {
+        var hex = new System.Text.StringBuilder("<FEFF", 6 + text.Length * 4);
+        foreach (var unit in text) hex.Append(((int)unit).ToString("X4", System.Globalization.CultureInfo.InvariantCulture));
+        return hex.Append('>').ToString();
+    }
     // FlateDecode'd DeviceGray alpha channel for a transparent source (GIF/PNG); emitted
     // as the image's /SMask so transparent pixels show the page behind.
     private byte[]? _smaskData;

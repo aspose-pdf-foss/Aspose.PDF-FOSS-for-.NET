@@ -65,16 +65,6 @@ public sealed partial class PageCollection
     /// destination-only slots that are referenced but never written).</summary>
     internal int ImportSlotHighWater => _maxSlotObjNum;
 
-    /// <summary>Replace an unresolved-placeholder page's slot with null after a merge
-    /// consumed the collection — enumerators and the indexer then report null for it
-    /// while <see cref="Count"/> keeps the declared page-tree count.</summary>
-    private void PoisonUnresolvedSlot(Page page)
-    {
-        if (_pages is null) return;
-        var i = _pages.IndexOf(page);
-        if (i >= 0) _pages[i] = null!;
-    }
-
     /// <summary>
     /// Get or create the clone cache for a given source reader.
     /// This ensures that shared resources (images, fonts) referenced by indirect object number

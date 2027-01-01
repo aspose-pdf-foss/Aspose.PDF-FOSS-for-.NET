@@ -42,7 +42,7 @@ internal static partial class HtmlToPdfConverter
                     if (c < r.Count && r[c].Text.Length > 0)
                         fb.colW[c] = Math.Max(fb.colW[c], MeasureFaceText(
                             CellFaceName(fb.face, fb.boldFace, r[c]), r[c].Text.Replace('\u0001', ' '),
-                            r[c].FontSize ?? fb.mps.fontSize));
+                            r[c].FontSize ?? fb.mps.fontSize) + CellSidePads(r[c], fb.p));
             fb.colFixed[c] = true;
         }
         // Excel-fragment grid with a declared table box: row-1 cells split
@@ -59,7 +59,7 @@ internal static partial class HtmlToPdfConverter
     /// deficit comes back off the columns in proportion to their slack above min-content, floored
     /// there (CSS automatic layout; measured on the kit-lot grid: 84.1/49.05/54.55/77.1/55 pt
     /// content widths padded 5.4 pt a side inside a 319.8 pt table land every column at its widest
-    /// word - `Manufacturing` keeps its column wider than declared, `SeCore Group` wraps).</summary>
+    /// word - `Manufacturing` keeps its column wider than declared, `Stone Group` wraps).</summary>
     private static void ShrinkPaddedDeclaredColumns(FitBorderedState fb, double cap)
     {
         var pad = new double[fb.nCols];
@@ -89,6 +89,10 @@ internal static partial class HtmlToPdfConverter
             fb.colW[c] = Math.Max(minB[c], fb.colW[c]
                 - (slack > 0 ? deficit * Math.Max(0, fb.colW[c] - minB[c]) / slack : 0));
     }
+
+    /// <summary>What a cell's own side paddings take of its column beyond the table's padding: its text wraps in
+    /// what is left, so the column is as wide as the text and these.</summary>
+    private static double CellSidePads(MetricCell mc, double p) => CellPadLeftExtra(mc, p) + CellPadRightExtra(mc, p);
 
     /// <summary>The widest own side padding (left + right, beyond the table's) any plain cell of the column declares.</summary>
     private static double ColumnSidePads(FitBorderedState fb, int c)
@@ -203,7 +207,7 @@ internal static partial class HtmlToPdfConverter
     /// <summary>A separated column's floor: its widest word, and the min-content of any grid nested in
     /// its cells - a nested grid squeezed below that overflows its column onto the next one.</summary>
     private static double SeparatedColumnMinContent(FitBorderedState fb, int c)
-        => Math.Max(MetricColumnMinContentWithSegs(fb, c), NestedGridsMinContent(fb, c));
+        => Math.Max(MetricColumnMinContentWithSegs(fb, c) + ColumnSidePads(fb, c), NestedGridsMinContent(fb, c));
 
     /// <summary>The widest min-content of the grids nested in a column's own cells (0 where none).</summary>
     private static double NestedGridsMinContent(FitBorderedState fb, int c)

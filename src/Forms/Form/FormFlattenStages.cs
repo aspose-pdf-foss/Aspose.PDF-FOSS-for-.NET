@@ -17,12 +17,14 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
         {
             if (af is null || !af.ContainsKey("Fields")) continue;
             var keptFields = new PdfArray();
-            if (fl.keepAcroFormDict && fl.document.Reader.Resolve(af.Get("Fields")) is PdfArray oldFields)
+            if ((fl.keepAcroFormDict || fl.keepSignedSignatures) && fl.document.Reader.Resolve(af.Get("Fields")) is PdfArray oldFields)
             {
                 foreach (var fRef in oldFields)
                 {
                     var fd = fl.document.Reader.ResolveDict(fRef);
-                    if (fd?.GetName("FT") == "Sig" && HasVisibleWidget(fd, fl.document.Reader))
+                    if (fd is null) continue;
+                    if ((fl.keepAcroFormDict && fd.GetName("FT") == "Sig" && HasVisibleWidget(fd, fl.document.Reader))
+                        || (fl.keepSignedSignatures && IsSignedSignature(fd, fl.document.Reader)))
                         keptFields.Add(fRef);
                 }
             }
@@ -71,7 +73,7 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
                 catch { /* an unsynthesisable appearance leaves the annotation to drop below */ }
             }
         FlattenFieldsOnPage(page, fl.hideButtons, fl.frmStartIndex, fl.flattenNonWidgets, fl.skipInvisible,
-            fl.fieldWidgets, dropUnstamped: fl.flattenNonWidgets);
+            fl.fieldWidgets, dropUnstamped: fl.flattenNonWidgets, keepSignedSignatures: fl.keepSignedSignatures);
         return true;
     }
 }

@@ -122,7 +122,14 @@ public sealed partial class Page
 
     /// <summary>The box content placed in shown coordinates lays out in: the media box of an unturned
     /// page, the shown <see cref="Width"/> x <see cref="Height"/> from the origin of a turned one.</summary>
-    internal Rectangle ShownFrame => RotationQuarter == 0 ? MediaBox : new Rectangle(0, 0, Width, Height);
+    internal Rectangle ShownFrame => RotationQuarter != 0 ? new Rectangle(0, 0, Width, Height)
+        : _frameUnit == 1 ? MediaBox
+        : new Rectangle(MediaBox.LLX * _frameUnit, MediaBox.LLY * _frameUnit, MediaBox.URX * _frameUnit, MediaBox.URY * _frameUnit);
+
+    /// <summary>While a stamp is built in points on a page whose unit is larger than a point, the size of
+    /// that unit: the frame the stamp lays out in is then the page in points. 1 at any other time.</summary>
+    private double _frameUnit = 1;
+
 
     /// <summary>
     /// Get the page rectangle, optionally considering the CropBox.

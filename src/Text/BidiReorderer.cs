@@ -65,6 +65,38 @@ internal static class BidiReorderer
     /// </summary>
     public static string ToVisualIfRtl(string text) => ReorderIfNeeded(text);
 
+    /// <summary>The lines of a generated run, logical text, in the order they are drawn in when they hold Hebrew:
+    /// each line on its own, so a paragraph is wrapped first, and on a right-to-left base whatever it starts with
+    /// (or on the base of its first strong character, <paramref name="baseOfFirstLetter"/>). The spaces a line ends
+    /// in stay at its end, where they part it from the run after it. Text without Hebrew, and text of another
+    /// right-to-left script - Arabic is shaped and ordered by its shaper - is returned as it is.</summary>
+    public static string HebrewToVisual(string text, bool baseOfFirstLetter = false)
+    {
+        if (string.IsNullOrEmpty(text) || !ContainsHebrew(text) || text.Any(c => IsRtlChar(c) && !IsHebrew(c))) return text;
+        var drawn = new System.Text.StringBuilder(text.Length);
+        var start = 0;
+        while (start < text.Length)
+        {
+            var end = text.IndexOfAny(LineBreaks, start);
+            if (end < 0) end = text.Length;
+            var ink = end;
+            while (ink > start && text[ink - 1] == ' ') ink--;
+            var line = text[start..ink];
+            if (ContainsHebrew(line)) line = baseOfFirstLetter ? ReorderIfNeeded(line) : ToVisualOnRtlParagraph(line).text;
+            drawn.Append(line).Append(text, ink, end - ink);
+            if (end < text.Length) drawn.Append(text[end]);
+            start = end + 1;
+        }
+        return drawn.ToString();
+    }
+
+    private static readonly char[] LineBreaks = ['\r', '\n'];
+
+    /// <summary>Whether the text holds a Hebrew letter or point.</summary>
+    internal static bool ContainsHebrew(string text) => text.Any(IsHebrew);
+
+    private static bool IsHebrew(char c) => c is >= (char)0x0590 and <= (char)0x05FF or >= (char)0xFB1D and <= (char)0xFB4F;
+
     /// <summary>
     /// Check if a string contains any RTL characters (Hebrew, Arabic, etc.).
     /// </summary>

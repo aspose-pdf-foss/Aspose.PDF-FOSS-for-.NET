@@ -728,6 +728,9 @@ public sealed partial class Document : IDisposable
         // progressive JPEG silently vanished from a generated document off Windows. On
         // Windows the platform codec keeps the job - it is what the expected renders were
         // measured against, and the two decoders do not agree pixel for pixel.
+        // A metafile that is one bitmap in a wrapper is read as that bitmap; one that draws is the
+        // platform codec's alone.
+        if (!Compat.IsWindows() && WrappedBitmapFrames(data) is { } wrapped) return wrapped;
         if (!Compat.IsWindows())
             return JpegFrameAsPng(data) is { } managedPng
                 ? new System.Collections.Generic.List<byte[]> { managedPng }
@@ -779,10 +782,16 @@ public sealed partial class Document : IDisposable
                     // a later frame that does not decode is dropped - the frames before it stand
                 }
             }
-            return frames.Count > 0 ? frames : null;
+            return frames.Count > 0 ? frames : WrappedBitmapFrames(data);
         }
-        catch { return null; }
+        catch { return WrappedBitmapFrames(data); }
     }
+
+    /// <summary>The one frame of a metafile that is a bitmap in a wrapper; null for any other bytes.</summary>
+    private static System.Collections.Generic.List<byte[]>? WrappedBitmapFrames(byte[] data) =>
+        IO.WmfBitmapReader.TryReadAsBmp(data) is { } bmp && IO.BmpDecoder.DecodeAsPng(bmp) is { } png
+            ? new System.Collections.Generic.List<byte[]> { png }
+            : null;
 
     /// <summary>The dots to the inch of the screen: what a picture that states no resolution has, and what a
     /// metafile is rasterised at.</summary>

@@ -114,7 +114,7 @@ internal static partial class HtmlToPdfConverter
                     var word = it.Text.Substring(p, wordEnd - p);
                     p = wordEnd;
                     // A hyphen inside a word is a break opportunity too —
-                    // 'Perfetto-Tullo' wraps after the hyphen.
+                    // 'Alderton-Combe' wraps after the hyphen.
                     var segStart = 0;
                     while (segStart < word.Length)
                     {

@@ -351,18 +351,7 @@ public class Artifact : System.IDisposable
     /// marked-content block. Called by <see cref="ArtifactCollection.Add(Artifact)"/>.</summary>
     internal void RenderToPage(Page page)
     {
-        byte[]? imageBytes = RawImageBytes;
-#pragma warning disable S3060 // the type test is the rule itself; moving it into the subclasses would scatter it
-        if (imageBytes is null && this is BackgroundArtifact { BackgroundImage: { } bgImg })
-#pragma warning restore S3060
-        {
-            using var ms = new MemoryStream();
-            if (bgImg.CanSeek) bgImg.Position = 0;
-            bgImg.CopyTo(ms);
-            imageBytes = ms.ToArray();
-        }
-
-        if (imageBytes is not null) { EmitImage(page, imageBytes); return; }
+        if (ImageStampOf() is { } stamp) { EmitImage(page, stamp); return; }
         if (BackgroundColor is { } bg) { EmitBackgroundColor(page, bg); return; }
         if (!string.IsNullOrEmpty(Text) || FormattedText is not null) { EmitText(page); return; }
         if (SourcePage is not null) { EmitPageSource(page); return; }
@@ -400,9 +389,35 @@ public class Artifact : System.IDisposable
         Flush(page, sb);
     }
 
-    private void EmitImage(Page page, byte[] imageBytes)
+    // The image the artifact draws, as it was last read: its source - the bytes set, or the background's stream - and
+    // the stamp that embeds it.
+    private (object Source, ImageStamp Stamp)? _image;
+
+    /// <summary>The stamp of the artifact's image, null when it draws none. It is read once for as long as the artifact
+    /// keeps its source: the artifact added to page after page draws the one image its stamp embedded in the document,
+    /// where an image read anew for every page stood in the document - and in memory - once per page.</summary>
+    private ImageStamp? ImageStampOf()
     {
-        var stamp = new ImageStamp(new MemoryStream(imageBytes));
+#pragma warning disable S3060 // the type test is the rule itself; moving it into the subclasses would scatter it
+        object? source = RawImageBytes ?? (object?)(this as BackgroundArtifact)?.BackgroundImage;
+#pragma warning restore S3060
+        if (source is null) return null;
+        if (_image is { } read && ReferenceEquals(read.Source, source)) return read.Stamp;
+        var bytes = source as byte[];
+        if (source is Stream stream)
+        {
+            using var copy = new MemoryStream();
+            if (stream.CanSeek) stream.Position = 0;
+            stream.CopyTo(copy);
+            bytes = copy.ToArray();
+        }
+        var stamp = new ImageStamp(new MemoryStream(bytes!));
+        _image = (source, stamp);
+        return stamp;
+    }
+
+    private void EmitImage(Page page, ImageStamp stamp)
+    {
         int iw = stamp.PixelWidth, ih = stamp.PixelHeight;
         var imgName = stamp.RegisterXObject(page);
 

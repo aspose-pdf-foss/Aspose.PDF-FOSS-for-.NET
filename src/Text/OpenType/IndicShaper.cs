@@ -2,7 +2,8 @@ namespace Aspose.Pdf.Text.OpenType;
 
 /// <summary>
 /// The Indic shaping model, for the scripts that need it (Devanagari, Bengali, Gurmukhi,
-/// Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam).
+/// Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam), and the categories of Khmer, whose
+/// syllables <see cref="TextShaper"/> orders by a model of their own.
 /// <para>
 /// Indic text cannot be drawn by mapping each character through the cmap in order: the
 /// script writes some marks BEFORE the consonant they follow in memory (the pre-base
@@ -60,7 +61,34 @@ internal static class IndicShaper
         >= 0x0A80 and <= 0x0AFF => "gujr",
         >= 0x0B00 and <= 0x0B7F => "orya",
         >= SinhalaFirst and <= SinhalaLast => "sinh",
+        >= KhmerFirst and <= KhmerLast => KhmerScriptTag,
         _ => null,
+    };
+
+    internal const string KhmerScriptTag = "khmr";
+    private const int KhmerFirst = 0x1780;
+    private const int KhmerLast = 0x17FF;
+
+    /// <summary>
+    /// Khmer by name. A syllable is its first consonant and what is joined under, beside or before it: a
+    /// COENG and the consonant it subjoins, the vowel signs (three of them drawn before the base, five more
+    /// in two parts with the first before it), and the signs above. The coeng is the block's virama, and RO
+    /// its ra: under a coeng it is drawn before the base, where every other subjoined consonant goes below
+    /// or after it.
+    /// </summary>
+    private static int KhmerCategory(int cp) => cp switch
+    {
+        0x179A => CatRa,
+        >= 0x1780 and <= 0x17A2 => CatConsonant,
+        >= 0x17A3 and <= 0x17B3 => CatVowel,
+        0x17B6 or 0x17BF or 0x17C0 or 0x17C4 or 0x17C5 => CatMatraPost,
+        >= 0x17B7 and <= 0x17BA or 0x17BE => CatMatraAbove,
+        >= 0x17BB and <= 0x17BD => CatMatraBelow,
+        >= 0x17C1 and <= 0x17C3 => CatMatraPre,
+        >= 0x17C6 and <= 0x17C8 => CatBindu,
+        >= 0x17C9 and <= 0x17D1 or 0x17D3 or 0x17DD => CatMatraAbove,
+        0x17D2 => CatVirama,
+        _ => CatOther,
     };
 
     private const int SinhalaFirst = 0x0D80;
@@ -88,6 +116,12 @@ internal static class IndicShaper
     /// signs drawn after it (Unicode's canonical decomposition); null for any other character.</summary>
     internal static string? SplitVowelSign(int cp) => cp switch
     {
+        // Khmer: the sign E drawn before the base, then the sign itself, which the face draws as its other part
+        0x17BE => "\u17C1\u17BE",
+        0x17BF => "\u17C1\u17BF",
+        0x17C0 => "\u17C1\u17C0",
+        0x17C4 => "\u17C1\u17C4",
+        0x17C5 => "\u17C1\u17C5",
         0x0DDA => "ේ",
         0x0DDC => "ො",
         0x0DDD => "ෝ",
@@ -119,6 +153,7 @@ internal static class IndicShaper
         if (cp == 0x200D) return CatZwj;
         if (cp == 0x200C) return CatZwnj;
         if (cp is >= SinhalaFirst and <= SinhalaLast) return SinhalaCategory(cp);
+        if (cp is >= KhmerFirst and <= KhmerLast) return KhmerCategory(cp);
         var b = BlockBase(cp);
         if (b < 0) return CatOther;
         var o = cp - b;

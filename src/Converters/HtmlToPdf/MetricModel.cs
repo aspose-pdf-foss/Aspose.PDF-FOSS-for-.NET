@@ -44,6 +44,7 @@ internal static partial class HtmlToPdfConverter
         public int TrailingBreakLines;
         public int ParaBlocks;           // <p> blocks closed inside the cell (the UA grid seats their block margins)
         public bool Italic;              // inline font-style: italic
+        public bool Underline;           // a UA cell's ink is wholly underlined (a `u`, or a span stating the decoration)
         // An <hr> in the cell: the browser's 3-D groove, drawn across the cell's
         // content box and occupying one line box of its own.
         public bool HrRule;
@@ -166,6 +167,10 @@ internal static partial class HtmlToPdfConverter
         public double AbsPngLeftFrac;
         public bool InkInFloat;          // some text of the cell sits in a float:left/right span
         public bool InkOutsideFloat;     // some text of the cell sits in the cell's own line
+        /// <summary>The text of a span the sheet floats left ahead of the cell's own ink (null = none).</summary>
+        public string? LeadFloat;
+        /// <summary>Text hidden in place (`visibility: hidden`) after the cell's last ink: it keeps its width on the line (null = none).</summary>
+        public string? TrailHidden;
         public bool AltTextOnly;         // cell text is a broken image's alt — wraps in ImgWPt
         public bool ImgPlaceholder;      // a missing image without alt: the 34 pt broken-image frame
         public string? ImgAltText;       // …a remote one with alt and a stated width: the icon and this alt in its box
@@ -246,6 +251,7 @@ internal static partial class HtmlToPdfConverter
         public bool AlignCenter;         // the block's own `text-align: center` (or a `<p align=center>`)
         public double PadRight;          // the block's own right inset (margin-right / padding-right), the enclosing blocks' included
         public bool Italic;              // the block's ink is italic (an open <i>, or `font-style: italic`)
+        public bool Underline;           // the block's ink is wholly underlined (a `u`, or a span stating the decoration)
         public List<(int pos, MetricRunStyle st)>? Runs;   // the block's runs when its ink is in more than one style
         public bool FloatRight;
         public List<(bool Bold, double? Fs)> LineTypo = new();

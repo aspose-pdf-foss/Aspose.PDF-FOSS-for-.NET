@@ -18,6 +18,11 @@ internal static partial class HtmlToPdfConverter
         }
 
         BreakMetricRowPage(mr);
+        if (TrySplitMetricRowByLines(mr, ri, overTall: true))
+        {
+            MeasureMetricRowContent(mr, ri);
+            MeasureMetricRowBox(mr, ri);
+        }
 
         FillMetricRowBand(mr, ri);
 

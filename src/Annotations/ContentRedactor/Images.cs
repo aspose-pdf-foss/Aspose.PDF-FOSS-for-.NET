@@ -118,10 +118,16 @@ internal sealed partial class ContentRedactor
     private static IEnumerable<(int Row, int First, int Last)> CoveredPixels(int width, int height,
         List<(double X, double Y)> area)
     {
+        double lowest = area.Min(p => p.Y), highest = area.Max(p => p.Y);
+        double InsideEdge(double y, double from, double to) =>
+            y < from && from - y <= PixelSlack / height ? from : y > to && y - to <= PixelSlack / height ? to : y;
         for (var row = 0; row < height; row++)
         {
             double bottom = (double)(height - 1 - row) / height, top = (double)(height - row) / height;
-            if (Span(area, bottom) is not { } low || Span(area, top) is not { } high) continue;
+            // A row that ends on the area's own edge lies in it: the edge comes back from the image's
+            // matrix a rounding error to either side.
+            if (Span(area, InsideEdge(bottom, lowest, highest)) is not { } low
+                || Span(area, InsideEdge(top, lowest, highest)) is not { } high) continue;
             var first = Math.Max(0, (int)Math.Ceiling(Math.Max(low.From, high.From) * width - PixelSlack));
             var last = Math.Min(width - 1, (int)Math.Floor(Math.Min(low.To, high.To) * width + PixelSlack) - 1);
             if (first <= last) yield return (row, first, last);

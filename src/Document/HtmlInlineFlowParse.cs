@@ -548,11 +548,19 @@ public sealed partial class Document
     {
         var src = InlineAttr(tagStr, "src");
         if (string.IsNullOrEmpty(src)) return;
-        var bytes = LoadInlineImageBytes(src, hl.html.HtmlLoadOptions?.BasePath);
+        // (an inline drawing stands as its placeholder picture, the drawing itself kept aside)
+        var bytes = InlineDrawingBytes(src, hl) ?? LoadInlineImageBytes(src, hl.html.HtmlLoadOptions?.BasePath);
         var dataUri = src.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
         if (bytes is null && !dataUri) return;
         double natW = 0, natH = 0;
-        if (bytes is not null && TryGetImageNaturalSizePt(bytes, applyResolution: false) is (var pw, var ph)) { natW = pw * CssPxToPt; natH = ph * CssPxToPt; }
+        // A drawing is drawn as its raster, at the size its viewport states.
+        if (bytes is not null && Converters.HtmlToPdfConverter.IsSvgBytes(bytes))
+        {
+            var (raster, vw, vh) = ImageRasterizer.RasterizeSvgWithSize(bytes);
+            if (raster is null) return;
+            (bytes, natW, natH) = (raster, vw * CssPxToPt, vh * CssPxToPt);
+        }
+        else if (bytes is not null && TryGetImageNaturalSizePt(bytes, applyResolution: false) is (var pw, var ph)) { natW = pw * CssPxToPt; natH = ph * CssPxToPt; }
         // A data URI whose payload decodes to no picture (empty, not base64, a placeholder string) is a broken
         // image: the browser's 34 x 34 box stands on the line for it (probed: one image counted).
         else if (dataUri && (bytes is null || !Converters.HtmlToPdfConverter.IsSvgBytes(bytes)))
@@ -573,6 +581,14 @@ public sealed partial class Document
             Kind = HtmlInlineKind.Image, ImageData = bytes, ImageW = w, ImageH = h, Href = st.Href,
             ImageMiddle = SafeRegex.IsMatch(style, @"vertical-align\s*:\s*middle", RegexOptions.IgnoreCase),
         });
+    }
+
+    /// <summary>The drawing an inline-svg:i placeholder stands for; null for any other source.</summary>
+    private static byte[]? InlineDrawingBytes(string src, HtmlFragmentLayoutState hl)
+    {
+        const string scheme = "inline-svg:";
+        return src.StartsWith(scheme, StringComparison.Ordinal) && hl.inlineSvgs is { } svgs
+            && int.TryParse(src.Substring(scheme.Length), out var index) && index >= 0 && index < svgs.Count ? svgs[index] : null;
     }
 
     private static byte[]? LoadInlineImageBytes(string src, string? basePath)

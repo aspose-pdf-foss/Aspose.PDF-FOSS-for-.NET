@@ -6,6 +6,9 @@ namespace Aspose.Pdf.Text;
 
 public sealed partial class TextFragmentAbsorber
 {
+    /// <summary>True while a phrase is searched over a whole document (<see cref="Visit(Document)"/>).</summary>
+    private bool _documentPhraseSearch;
+
     /// <summary>
     /// Visit all pages of a document.
     /// </summary>
@@ -51,9 +54,19 @@ public sealed partial class TextFragmentAbsorber
             allPageRuns.Add((page, rawFragments, pageFills));
         }
 
-        // Try per-page search first (most common case)
-        foreach (var (page, runs, fills) in allPageRuns)
-            BuildSearchFragments(runs, page.Index, page, fillRects: fills);
+        // Try per-page search first (most common case). A phrase looked for over the whole document
+        // reports a rule under its match as an underline only when the edit options ask for the
+        // source's underline; the same phrase looked for on a page reports it by default.
+        _documentPhraseSearch = true;
+        try
+        {
+            foreach (var (page, runs, fills) in allPageRuns)
+                BuildSearchFragments(runs, page.Index, page, fillRects: fills);
+        }
+        finally
+        {
+            _documentPhraseSearch = false;
+        }
 
         ApplySearchRectFilter();
 
@@ -68,6 +81,7 @@ public sealed partial class TextFragmentAbsorber
     private (string text, List<int> charToRun, int[] runStartChar, int[]? bidiPerm, int[]? foldMap)
         BuildConcatenatedText(List<RawTextRun> rawFragments)
     {
+        rawFragments = WithoutStrayBlanks(rawFragments);
         var fullText = new StringBuilder();
         var charToRun = new List<int>();
         var runStartChar = new int[rawFragments.Count];
@@ -89,6 +103,7 @@ public sealed partial class TextFragmentAbsorber
         // Mark the runs that begin part-way through their predecessor's advance in a way
         // that reads as a token boundary rather than as how the line was set.
         var squeezedGap = ComputeSqueezedGaps(rawFragments);
+        var lastLine = new LastLineOfSearchText();
 
         for (var i = 0; i < rawFragments.Count; i++)
         {
@@ -98,11 +113,11 @@ public sealed partial class TextFragmentAbsorber
                 // copy — they only separated a glyph from its own shadow (each glyph is its
                 // own BT/ET), not real content. Otherwise an orphan \r\n can survive inside a
                 // word (e.g. "Constructio\r\nn") and break the match.
-                DropLineSentinels(fullText, charToRun);
+                DropLineSentinels(fullText, charToRun, lastLine);
                 runStartChar[i] = charToRun.Count; // shadow duplicate — emit no characters
                 continue;
             }
-            if (InsertSeparatorSpaceBetweenRuns(rawFragments, i, fullText, charToRun, runStartChar, ignoreShadow, ref lastKeptText, ref lastKeptX, ref lastKeptY, letterTracked, squeezedGap)) continue;
+            if (InsertSeparatorSpaceBetweenRuns(rawFragments, i, fullText, charToRun, runStartChar, ignoreShadow, ref lastKeptText, ref lastKeptX, ref lastKeptY, letterTracked, squeezedGap, lastLine)) continue;
 
             runStartChar[i] = charToRun.Count;
             var text = rawFragments[i].Text;
@@ -118,7 +133,7 @@ public sealed partial class TextFragmentAbsorber
 
             foreach (var _ in text)
                 charToRun.Add(i);
-            fullText.Append(text);
+            fullText.Append(rawFragments[i].DrawnText);
 
             // Track the last kept (appended) non-sentinel run for shadow de-duplication.
             if (ignoreShadow && text != "\r\n")

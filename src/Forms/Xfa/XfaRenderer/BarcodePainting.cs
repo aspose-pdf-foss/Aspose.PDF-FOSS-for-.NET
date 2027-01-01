@@ -20,6 +20,13 @@ internal static partial class XfaRenderer
     /// <summary>The most of a barcode field's height its readable text line may take.</summary>
     private const double BarcodeTextShare = 0.3;
     private const double BarcodeTextLineEm = 1.15;
+    private const string QrCodeType = "QRCode", DataMatrixType = "dataMatrix";
+    private const int MaxQrLevel = 3;
+    private const string Pdf417Type = "pdf417";
+    private const int MaxPdf417Level = 8, MaxPdf417Columns = 30;
+    /// <summary>A PDF417 symbol's pixel: the 300 dpi grid a viewer sets it on, in points; and its quiet zone, in modules.</summary>
+    private const double Pdf417Pixel = 72.0 / 300;
+    private const int Pdf417QuietModules = 2;
 
     /// <summary>Paints a barcode field as its bars: Code 128 in the set its type names, Code 39, or EAN-13, EAN-8 or UPC-A.
     /// The symbol starts at the field's left edge with the module the barcode declares, narrowed
@@ -34,6 +41,8 @@ internal static partial class XfaRenderer
         double total;
         double? code39Module = null;
         var data = pf.val?.Trim() ?? "";
+        if (barcode is not null && type is QrCodeType or DataMatrixType) return PaintMatrixBarcode(pf, barcode!, type);
+        if (barcode is not null && type == Pdf417Type) return PaintPdf417Barcode(pf, barcode);
         if (barcode is not null && type.StartsWith(Code128TypePrefix, StringComparison.Ordinal))
         {
             var values = Code128Symbol.Encode(data, type.Length > Code128TypePrefix.Length ? type[Code128TypePrefix.Length] : ' ');
@@ -90,6 +99,83 @@ internal static partial class XfaRenderer
             double baseline = code39Module is not null ? textTop + textH - textMargin : textTop + fs;
             pf.ctx.Items.Add(new Item { Kind = "text", X = textX, Y = pf.ctx.PageH - baseline, W = over, Text = data, FontSize = fs });
         }
+        return true;
+    }
+
+    /// <summary>Paints a QR Code or Data Matrix field as its symbol: the smallest symbol that holds the field's
+    /// value (a QR Code at the error-correction level the barcode declares), square modules of the declared
+    /// module width - narrowed when the field cannot hold the symbol at it - centred in the field.
+    /// The value is encoded as the field holds it, its tabs and line ends included; an empty value, or one no
+    /// symbol holds, draws nothing.</summary>
+    private static bool PaintMatrixBarcode(PaintFieldState pf, XmlElement barcode, string type)
+    {
+        var data = pf.val ?? "";
+        if (data.Trim().Length == 0) return true;
+        var level = int.TryParse(barcode.GetAttribute("errorCorrectionLevel"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var l)
+            ? Math.Min(Math.Max(l, 0), MaxQrLevel) : 0;
+        var symbol = type == QrCodeType ? QrEncoder.Encode(data, level) : DataMatrixEncoder.Encode(data);
+        if (symbol is null) return true;
+        int side = symbol.Length;
+        double fitting = Math.Min(pf.w, pf.h) / side;
+        double module = Math.Min(LenN(barcode.GetAttribute("moduleWidth")) ?? DefaultBarcodeModule, fitting);
+        // (the symbol stands in the middle of its field - probed in a viewer of the form: equal margins left and right, above and below)
+        double left = pf.x + (pf.w - side * module) / 2, top = pf.y + (pf.h - side * module) / 2;
+        double[] black = { 0, 0, 0 };
+        for (int row = 0; row < side; row++)
+        {
+            // One fill for each run of dark modules in the row.
+            for (int col = 0; col < symbol[row].Length; col++)
+            {
+                if (!symbol[row][col]) continue;
+                int start = col;
+                while (col + 1 < symbol[row].Length && symbol[row][col + 1]) col++;
+                pf.ctx.Items.Add(new Item
+                {
+                    Kind = "fill", X = left + start * module, Y = pf.ctx.PageH - (top + (row + 1) * module),
+                    W = (col - start + 1) * module, H = module, Color = black,
+                });
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Paints a PDF417 field as its symbol, as a viewer of the form draws it (probed on a form with the
+    /// barcode's attributes varied): on a 300 dpi grid, modules of the declared width in whole pixels, as many data
+    /// columns as fit the field's width inside a two-module quiet zone, the rows the value needs at the declared
+    /// error-correction level stretched to the height inside the same zone, the symbol centred in the field. The
+    /// declared module height and the declared counts of rows and columns change nothing. An empty value, or one
+    /// no symbol in the field holds, draws nothing.</summary>
+    private static bool PaintPdf417Barcode(PaintFieldState pf, XmlElement barcode)
+    {
+        var data = pf.val ?? "";
+        if (data.Trim().Length == 0) return true;
+        var level = int.TryParse(barcode.GetAttribute("errorCorrectionLevel"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var l)
+            ? Math.Min(Math.Max(l, 0), MaxPdf417Level) : 0;
+        int module = Math.Max(1, (int)Math.Round((LenN(barcode.GetAttribute("moduleWidth")) ?? DefaultBarcodeModule) / Pdf417Pixel));
+        int quiet = Pdf417QuietModules * module;
+        int widthPx = (int)(pf.w / Pdf417Pixel), heightPx = (int)(pf.h / Pdf417Pixel);
+        int columns = 1;
+        while (columns < MaxPdf417Columns && Pdf417Encoder.ModulesAcross(columns + 1) * module <= widthPx - 2 * quiet) columns++;
+        var symbol = Pdf417Encoder.Encode(data, columns, level);
+        if (symbol is null) return true;
+        int rowPx = (heightPx - 2 * quiet) / symbol.Length;
+        if (rowPx < 1 || Pdf417Encoder.ModulesAcross(columns) * module > widthPx) return true;
+        double moduleW = module * Pdf417Pixel, rowH = rowPx * Pdf417Pixel;
+        double left = pf.x + (pf.w - Pdf417Encoder.ModulesAcross(columns) * moduleW) / 2;
+        double top = pf.y + (pf.h - symbol.Length * rowH) / 2;
+        double[] black = { 0, 0, 0 };
+        for (int row = 0; row < symbol.Length; row++)
+            for (int col = 0; col < symbol[row].Length; col++)
+            {
+                if (!symbol[row][col]) continue;
+                int start = col;
+                while (col + 1 < symbol[row].Length && symbol[row][col + 1]) col++;
+                pf.ctx.Items.Add(new Item
+                {
+                    Kind = "fill", X = left + start * moduleW, Y = pf.ctx.PageH - (top + (row + 1) * rowH),
+                    W = (col - start + 1) * moduleW, H = rowH, Color = black,
+                });
+            }
         return true;
     }
 

@@ -39,10 +39,14 @@ internal static partial class SvgToPdfConverter
         ApplyClipPath(sx.style, sx.ctx);
         ApplyMask(sx.style, sx.ctx);
 
-        sx.curX = GetFirstLen(sx.elem, "x", sx.ctx.VpW);
-        sx.curY = GetFirstLen(sx.elem, "y", sx.ctx.VpH);
+        sx.curX = GetFirstTextLen(sx.elem, "x", sx.ctx.VpW, sx.style);
+        sx.curY = GetFirstTextLen(sx.elem, "y", sx.ctx.VpH, sx.style);
+        sx.glyphXs = StatedGlyphXs(sx, sx.elem);
+        sx.collapsed = CollapsedTextNodes(sx.elem);
 
+        StartSvgTextChunk(sx);
         WalkSvgTspans(sx, sx.elem, sx.style);
+        EndSvgTextChunk(sx);
         sx.sb.Append("Q\n");
     }
 

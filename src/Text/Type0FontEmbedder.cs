@@ -278,8 +278,10 @@ internal static class Type0FontEmbedder
         // conjuncts and its reph are glyphs the FONT substitutes in, and some marks are
         // drawn before the consonant they follow in memory. Shape the run first when the
         // font carries rules for it; every other script keeps the straight cmap walk.
-        if (ShapeRun(st, text) is { } shaped)
+        if (ShapeRun(st, text) is { } clustered)
         {
+            var shaped = clustered.Select(g => g.Glyph).ToArray();
+            if (NoteKhmerClusterText(st, text, clustered)) added = true;
             foreach (var gid in shaped)
             {
                 if (st.ShapedGlyphs.Add(gid)) added = true;
@@ -293,7 +295,9 @@ internal static class Type0FontEmbedder
                     && st.UsedGlyphs.TryAdd(ch, own))
                     added = true;
             if (added) Grew(st);
-            return hex.ToArray();
+            var shown = hex.ToArray();
+            if (IsKhmerDrawnOutOfOrder(text, clustered)) LogicalText.Add(shown, text);
+            return shown;
         }
         for (var i = 0; i < text.Length; i++)
         {
@@ -365,6 +369,12 @@ internal static class Type0FontEmbedder
     internal static bool IsEmbedded(PdfDictionary fontDict, byte[] ttfData) =>
         _cache.TryGetValue(fontDict, out var pageFonts) && pageFonts.ByTtf.ContainsKey(ttfData);
 
+    /// <summary>Whether the face seated in <paramref name="fontDict"/> has a glyph for the code point - its own
+    /// or a look-alike's - and not the missing-glyph box alone.</summary>
+    internal static bool HasGlyph(PdfDictionary fontDict, byte[] ttfData, string fontName, int codePoint,
+        bool stripSpacesInBaseFont = false, string? resNameHint = null) =>
+        Seat(fontDict, ttfData, fontName, stripSpacesInBaseFont, resNameHint, null).St.Parser.GlyphIdOrLookAlike(codePoint) != 0;
+
     /// <summary>
     /// Measure <paramref name="text"/> at <paramref name="fontSize"/> using the same
     /// 1000-unit advances the embedded font's /W array declares, so stamp layout
@@ -386,7 +396,7 @@ internal static class Type0FontEmbedder
         // font carries rules for it; every other script keeps the straight cmap walk.
         if (ShapeRun(st, text) is { } shaped)
         {
-            foreach (var gid in shaped)
+            foreach (var (gid, _) in shaped)
                 total += WholeUnitAdvances.PerMille(st.Parser.GetAdvanceWidth(gid), st.Upm, st.WholeUnits);
             return total * fontSize / 1000.0;
         }
@@ -450,6 +460,8 @@ internal static class Type0FontEmbedder
         // §9.9, Table 126). Written as a /FontFile2 under a CIDFontType2, the descendant
         // font disagrees with the program it carries, and a reader that checks says so.
         var openTypeCff = FontProgramFlavour.IsOpenTypeCff(ttfData);
+        // (the text is written in glyph ids: a CID-keyed program is embedded answering to them, see CffIdentityCharset)
+        if (openTypeCff) ttfData = CffIdentityCharset.Apply(ttfData);
         var fontFileStream = new PdfStream(new PdfDictionary(), ttfData);
         if (openTypeCff)
         {
@@ -557,11 +569,56 @@ internal static class Type0FontEmbedder
     /// needs no shaping (every script but the Indic ones) or the font carries no layout
     /// rules for it. Both the writer and the measurer go through here so a line is
     /// measured as the glyphs it will actually be written as.</summary>
-    private static ushort[]? ShapeRun(FontState st, string text)
+    /// <summary>What a Khmer run's substituted glyphs stand for: a glyph the face put in for several
+    /// characters - a base with its vowel drawn as one, a coeng and its consonant drawn as the form below -
+    /// reads back as the text from its cluster to the next one. Only the first glyph of a cluster carries
+    /// it, and a glyph that is some character's own keeps reading as that character. True when a glyph
+    /// gained its text.</summary>
+    private static bool NoteKhmerClusterText(FontState st, string text, (ushort Glyph, int Cluster)[] shaped)
+    {
+        if (!text.Any(ch => OpenType.IndicShaper.ScriptTagOf(ch) == OpenType.IndicShaper.KhmerScriptTag)) return false;
+        var starts = shaped.Select(g => g.Cluster).Where(c => c >= 0 && c < text.Length).Distinct().OrderBy(c => c).ToArray();
+        var own = new HashSet<int>(text.Select(ch => st.Parser.GlyphIdOrLookAlike(ch))) { st.Parser.GlyphIdOrLookAlike(KhmerSignE) };
+        var told = new HashSet<int>();
+        var added = false;
+        foreach (var (gid, cluster) in shaped)
+        {
+            var at = Array.BinarySearch(starts, cluster);
+            if (at < 0 || !told.Add(cluster) || own.Contains(gid) || st.GlyphText.ContainsKey(gid)) continue;
+            st.GlyphText[gid] = text[cluster..(at + 1 < starts.Length ? starts[at + 1] : text.Length)];
+            added = true;
+        }
+        return added;
+    }
+
+    /// <summary>The text of the glyph runs whose glyphs are not in the order of their characters, by the
+    /// run's own bytes: the writer of the show operator names it as the run's actual text, so the page reads
+    /// in the order it was written however it is drawn.</summary>
+    private static readonly ConditionalWeakTable<byte[], string> LogicalText = new();
+
+    /// <summary>The text a glyph run returned by <see cref="Embed"/> is to be read as, when its glyphs alone
+    /// would read otherwise; null for any other run.</summary>
+    internal static string? LogicalTextOf(byte[] hexGlyphIds) =>
+        LogicalText.TryGetValue(hexGlyphIds, out var text) ? text : null;
+
+    /// <summary>Whether a Khmer run is drawn in another order than it is written - a vowel sign or a joined
+    /// RO before its base - or draws one character as two glyphs: read glyph by glyph it gives other text.</summary>
+    private static bool IsKhmerDrawnOutOfOrder(string text, (ushort Glyph, int Cluster)[] shaped)
+    {
+        if (!text.Any(ch => OpenType.IndicShaper.ScriptTagOf(ch) == OpenType.IndicShaper.KhmerScriptTag)) return false;
+        for (var i = 1; i < shaped.Length; i++)
+            if (shaped[i].Cluster <= shaped[i - 1].Cluster) return true;
+        return false;
+    }
+
+    /// <summary>The Khmer vowel sign E: the part drawn before the base of the vowel signs written in two.</summary>
+    private const char KhmerSignE = '\u17C1';
+
+    private static (ushort Glyph, int Cluster)[]? ShapeRun(FontState st, string text)
     {
         try
         {
-            return OpenType.TextShaper.Shape(st.Ttf, text,
+            return OpenType.TextShaper.ShapeClusters(st.Ttf, text,
                 cp => (ushort)st.Parser.GlyphIdOrLookAlike(cp));
         }
         catch

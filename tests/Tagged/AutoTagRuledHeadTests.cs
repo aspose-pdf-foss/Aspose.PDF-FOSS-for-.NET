@@ -582,4 +582,57 @@ public class AutoTagRuledHeadTests
         Assert.All(rows, row => Assert.Equal(4, row.Sum(c => (int)(c.Attributes.GetAttributes(AttributeOwnerStandard.Table).GetAttribute(AttributeKey.ColSpan)?.GetNumberValue() ?? 1))));
         Assert.Equal("", Text(rows[^1][^1]));
     }
+
+    /// <summary>A table of text in three-line style: a title centred over it, a rule over its headings, one under them and
+    /// one under its last row 4 pt under the foot of its text, within the row its text's pitch sets - each rule drawn a piece per column, end to end; a group heading
+    /// over the middle columns, a short rule under it, the names of its columns under that.</summary>
+    private static string PiecedRulesTable()
+    {
+        static string Rule(double y) => string.Concat(Enumerable.Range(0, 5).Select(c => FormattableString.Invariant($"0.5 w {Edges[c]} {y} m {Edges[c + 1]} {y} l S\n")));
+        var s = new System.Text.StringBuilder(Text(306 - 18 * 3, 660, "Measures of the trial in one table"));
+        s.Append(Rule(654)).Append(Rule(616)).Append(Rule(547.5));
+        s.Append(FormattableString.Invariant($"0.5 w {Edges[2]} 639 m {Edges[4]} 639 l S\n"));
+        s.Append(Text(Edges[3] - 6 * 3, 642, "Serum"));
+        s.Append(Text(72, 632, "Code") + Text(Edges[1] + 10, 632, "Group") + Text(Edges[5] - 10 - 36, 632, "Change"));
+        s.Append(Text(Edges[3] - 10 - 36, 622, "Before") + Text(Edges[4] - 10 - 30, 622, "After"));
+        var rows = new[] { "01", "02", "03", "04" };
+        for (var r = 0; r < rows.Length; r++)
+        {
+            s.Append(Text(72, 603 - 17.5 * r, rows[r], 9) + Text(Edges[1] + 10, 603 - 17.5 * r, r % 2 == 0 ? "A" : "B", 9));
+            for (var c = 2; c < 5; c++) s.Append(Text(Edges[c + 1] - 10 - 24, 603 - 17.5 * r, $"{r + 1}{c}.{r}", 9));
+        }
+        return s.ToString();
+    }
+
+    [Fact]
+    public void RulesDrawnAPiecePerColumnOpenAndCloseATableAsRulesDrawnWholeDo()
+    {
+        using var doc = Tag(Build(PiecedRulesTable()));
+        var table = Assert.Single(Elements(doc), e => e.S.Name == "Table");
+        var box = Layout(table).GetAttribute(AttributeKey.BBox)!.GetArrayNumberValue()!;
+        Assert.Equal(547.5, box[1]!.Value, 0.2);
+        Assert.Equal(654, box[3]!.Value, 0.5);
+    }
+
+    [Fact]
+    public void TheLowerEdgeOfABoxOfCellsOverATableIsNoTopOfTheTable()
+    {
+        // The table without its top rule; 6 pt over its top a box of two cells holding a caption, its lower edge drawn a piece a cell.
+        var content = PiecedRulesTable().Replace(Text(306 - 18 * 3, 660, "Measures of the trial in one table"), "")
+            .Replace(string.Concat(Enumerable.Range(0, 5).Select(c => FormattableString.Invariant($"0.5 w {Edges[c]} 654 m {Edges[c + 1]} 654 l S\n"))), "")
+            + "0.5 w 72 655 234 20 re S\n0.5 w 306 655 234 20 re S\n" + Text(72, 661, "Site of the trial");
+        using var doc = Tag(Build(content));
+        var table = Elements(doc).Last(e => e.S.Name == "Table");
+        // (the box is a table of its own)
+        Assert.True(Layout(table).GetAttribute(AttributeKey.BBox)!.GetArrayNumberValue()![3]!.Value < 654);
+    }
+
+    [Fact]
+    public void ATitleOverTheRuleOverATablesHeadingsIsNoHeadingOfIt()
+    {
+        using var doc = Tag(Build(PiecedRulesTable()));
+        var rows = Rows(doc);
+        Assert.DoesNotContain(rows.SelectMany(r => r), c => Text(c).Contains("Measures"));
+        Assert.Contains(rows[0], c => Text(c) == "Serum");
+    }
 }

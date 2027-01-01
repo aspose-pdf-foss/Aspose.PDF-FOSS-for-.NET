@@ -3,21 +3,33 @@ using System.Text;
 
 namespace Aspose.Pdf.Scripting;
 
-internal enum JsTokenKind { Identifier, Number, String, Template, Regex, Punctuator, Eof }
+internal enum JsTokenKind : byte { Identifier, Number, String, Template, Regex, Punctuator, Eof }
 
 /// <summary>One token of a script. A template literal arrives as one Template token per piece of
-/// text, with the tokens of each <c>${...}</c> expression between them.</summary>
-internal sealed class JsToken
+/// text, with the tokens of each <c>${...}</c> expression between them. A value: the tokens the parser has
+/// ahead of it stand side by side in the lexer's window.</summary>
+internal struct JsToken
 {
+    private string? _text;
+    private string? _flags;
+
     public JsTokenKind Kind;
 
     /// <summary>The identifier, punctuator, string value, regular-expression pattern or template text.</summary>
-    public string Text = "";
+    public string Text
+    {
+        readonly get => _text ?? "";
+        set => _text = value;
+    }
 
     public double Number;
 
     /// <summary>A regular expression's flags.</summary>
-    public string Flags = "";
+    public string Flags
+    {
+        readonly get => _flags ?? "";
+        set => _flags = value;
+    }
 
     /// <summary>A line break stands between this token and the one before (automatic semicolons).</summary>
     public bool NewlineBefore;
@@ -30,14 +42,15 @@ internal sealed class JsToken
     /// <summary>A template piece that closes the literal (ends at the backquote).</summary>
     public bool TemplateTail;
 
-    public bool IsPunct(string p) => Kind == JsTokenKind.Punctuator && Text == p;
+    public readonly bool IsPunct(string p) => Kind == JsTokenKind.Punctuator && _text == p;
 
-    public bool IsWord(string w) => Kind == JsTokenKind.Identifier && Text == w;
+    public readonly bool IsWord(string w) => Kind == JsTokenKind.Identifier && _text == w;
 
-    public override string ToString() => Kind == JsTokenKind.Eof ? "end of input" : Text;
+    public override readonly string ToString() => Kind == JsTokenKind.Eof ? "end of input" : Text;
 }
 
-/// <summary>Cuts script source into tokens.</summary>
+/// <summary>Cuts script source into tokens, as the parser asks for them: it keeps the tokens from the parser's
+/// current one to the farthest one looked at, and no others.</summary>
 internal sealed class JsLexer
 {
     private static readonly string[] Punctuators =
@@ -49,49 +62,105 @@ internal sealed class JsLexer
         "?", ":", "=", ".",
     };
 
+    /// <summary>The punctuators by their first character (all are ASCII), the longer ones first.</summary>
+    private static readonly string[]?[] PunctuatorsByFirst = ByFirst();
+
+    private static string[]?[] ByFirst()
+    {
+        var table = new string[]?[AsciiEnd];
+        foreach (var group in Punctuators.GroupBy(p => p[0])) table[group.Key] = group.ToArray();
+        return table;
+    }
+
     /// <summary>The words after which a slash starts a regular expression rather than dividing.</summary>
     private static readonly HashSet<string> WordsBeforeExpression = new(StringComparer.Ordinal)
     {
         "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await",
     };
 
+    /// <summary>The room a name with an escape in it is given past what was read of it.</summary>
+    private const int NameSlack = 16;
+
+    /// <summary>The characters below this one are ASCII: a name's are its letters, digits, $ and _.</summary>
+    private const char AsciiEnd = '\u0080';
+
+    /// <summary>The tokens the window has room for at first: more than a look ahead needs, but for a long
+    /// parenthesised expression.</summary>
+    private const int FirstWindow = 1024;
+
+    /// <summary>How many names the lexer keeps to hand out again (a power of two).</summary>
+    private const int NameSeats = 4096;
+
+    private const int HashStep = 31;
+
     private readonly string _s;
-    private readonly List<JsToken> _tokens = new();
+    /// <summary>The names read so far, each at the seat its characters hash to: a name the source writes again
+    /// (compact code writes a few names thousands of times) is the same string, not a new one.</summary>
+    private readonly string?[] _names = new string?[NameSeats];
+    private JsToken[] _window = new JsToken[FirstWindow];
+
+    /// <summary>Where the parser's current token stands in the window, and how many tokens the window holds.</summary>
+    private int _head;
+    private int _filled;
+
+    /// <summary>The token read last, if any (what may follow depends on it), and whether it was the end of input.</summary>
+    private JsToken _last;
+    private bool _any;
+    private bool _ended;
     private readonly Stack<int> _templateDepths = new();
     private int _i;
     private int _line;
     private int _braceDepth;
     private bool _newline;
 
-    private JsLexer(string source, int firstLine)
+    public JsLexer(string source, int firstLine = 1)
     {
         _s = source;
         _line = firstLine;
     }
 
-    public static List<JsToken> Tokenize(string source, int firstLine = 1) => new JsLexer(source, firstLine).Run();
-
-    private List<JsToken> Run()
+    /// <summary>The token <paramref name="ahead"/> places past the current one (the current one at 0); the
+    /// end-of-input token stands for every place past the end.</summary>
+    public JsToken Ahead(int ahead)
     {
-        while (true)
-        {
-            SkipSpaceAndComments();
-            int line = _line;
-            if (_i >= _s.Length)
-            {
-                Add(new JsToken { Kind = JsTokenKind.Eof }, line);
-                return _tokens;
-            }
-            Add(ReadToken(), line);
-        }
+        while (_head + ahead >= _filled && !_ended) Read();
+        return _window[Math.Min(_head + ahead, _filled - 1)];
     }
 
-    private void Add(JsToken token, int line)
+    /// <summary>Moves on to the next token; the end-of-input token stays the current one.</summary>
+    public void Advance()
     {
+        if (Ahead(0).Kind != JsTokenKind.Eof) _head++;
+    }
+
+    private void Read()
+    {
+        SkipSpaceAndComments();
+        int line = _line;
+        var token = _i >= _s.Length ? new JsToken { Kind = JsTokenKind.Eof } : ReadToken();
         token.NewlineBefore = _newline;
         token.Line = line;
         _newline = false;
-        _tokens.Add(token);
+        if (_filled == _window.Length) MakeRoom();
+        _window[_filled++] = token;
+        _last = token;
+        _any = true;
+        _ended = token.Kind == JsTokenKind.Eof;
+    }
+
+    /// <summary>A full window lets go of the tokens the parser has passed; if those are less than half of it, the
+    /// look ahead is a long one and the window doubles.</summary>
+    private void MakeRoom()
+    {
+        if (_head * 2 < _window.Length)
+        {
+            Array.Resize(ref _window, _window.Length * 2);
+            return;
+        }
+        Array.Copy(_window, _head, _window, 0, _filled - _head);
+        Array.Clear(_window, _filled - _head, _head);
+        _filled -= _head;
+        _head = 0;
     }
 
     private JsSyntaxException Error(string message) => new(message, _line);
@@ -109,7 +178,7 @@ internal sealed class JsLexer
             if (c == '/' && Peek(1) == '*') { SkipBlockComment(); continue; }
             // A page script may still wrap itself in an HTML comment: both markers read as line comments.
             if (c == '<' && string.CompareOrdinal(_s, _i, "<!--", 0, 4) == 0) { SkipLine(); continue; }
-            if (c == '-' && (_newline || _tokens.Count == 0) && string.CompareOrdinal(_s, _i, "-->", 0, 3) == 0) { SkipLine(); continue; }
+            if (c == '-' && (_newline || !_any) && string.CompareOrdinal(_s, _i, "-->", 0, 3) == 0) { SkipLine(); continue; }
             return;
         }
     }
@@ -153,15 +222,28 @@ internal sealed class JsLexer
 
     private JsToken ReadPunctuator()
     {
-        foreach (var p in Punctuators)
+        var candidates = _s[_i] < AsciiEnd ? PunctuatorsByFirst[_s[_i]] : null;
+        if (candidates is null) throw Error("Unexpected character '" + _s[_i] + "'");
+        foreach (var p in candidates)
         {
-            if (string.CompareOrdinal(_s, _i, p, 0, p.Length) != 0) continue;
+            if (!RestStandsHere(p)) continue;
             // a?.5:1 is a conditional, not an optional chain
             if (p == "?." && char.IsDigit(Peek(2))) continue;
             _i += p.Length;
             return Punctuator(p);
         }
         throw Error("Unexpected character '" + _s[_i] + "'");
+    }
+
+    /// <summary>The source goes on with the punctuator's characters after its first.</summary>
+    private bool RestStandsHere(string p)
+    {
+        if (_i + p.Length > _s.Length) return false;
+        for (int k = 1; k < p.Length; k++)
+        {
+            if (_s[_i + k] != p[k]) return false;
+        }
+        return true;
     }
 
     private JsToken Punctuator(string p)
@@ -181,12 +263,19 @@ internal sealed class JsLexer
 
     private static bool IsIdentifierStart(char c) => char.IsLetter(c) || c is '$' or '_' or '\\';
 
-    private static bool IsIdentifierPart(char c) => char.IsLetterOrDigit(c) || c is '$' or '_' or '\u200C' or '\u200D'
+    private static bool IsIdentifierPart(char c) => c < AsciiEnd
+        ? c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '$' or '_'
+        : char.IsLetterOrDigit(c) || c is '\u200C' or '\u200D'
         || char.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.ConnectorPunctuation;
 
     private JsToken ReadIdentifier()
     {
-        var sb = new StringBuilder();
+        // (a name written without an escape is a piece of the source)
+        int start = _i;
+        while (_i < _s.Length && _s[_i] != '\\' && IsIdentifierPart(_s[_i])) _i++;
+        if (_i > start && (_i >= _s.Length || _s[_i] != '\\'))
+            return new JsToken { Kind = JsTokenKind.Identifier, Text = Name(start, _i - start) };
+        var sb = new StringBuilder(_s, start, _i - start, _i - start + NameSlack);
         while (_i < _s.Length)
         {
             char c = _s[_i];
@@ -197,6 +286,15 @@ internal sealed class JsLexer
         }
         if (sb.Length == 0) throw Error("Unexpected character '\\'");
         return new JsToken { Kind = JsTokenKind.Identifier, Text = sb.ToString() };
+    }
+
+    private string Name(int start, int length)
+    {
+        int hash = length;
+        for (int i = start; i < start + length; i++) hash = unchecked(hash * HashStep + _s[i]);
+        ref string? seat = ref _names[hash & (NameSeats - 1)];
+        if (seat is null || seat.Length != length || string.CompareOrdinal(_s, start, seat, 0, length) != 0) seat = _s.Substring(start, length);
+        return seat;
     }
 
     private JsToken ReadNumber()
@@ -367,8 +465,8 @@ internal sealed class JsLexer
     /// operator, an opening bracket or a keyword that takes an expression - not after a value.</summary>
     private bool RegexMayStart()
     {
-        if (_tokens.Count == 0) return true;
-        var last = _tokens[_tokens.Count - 1];
+        if (!_any) return true;
+        var last = _last;
         return last.Kind switch
         {
             JsTokenKind.Punctuator => last.Text is not (")" or "]" or "}" or "++" or "--"),

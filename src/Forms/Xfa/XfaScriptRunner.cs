@@ -331,6 +331,9 @@ internal sealed partial class XfaScriptRunner
             return new BoundMethod(XfaLayout, name);          // page/pageCount/… → callable
         if (o is DataRef dataNode) return DataMember(dataNode, name);
         if (_render && ValueMember(o, name, _self ?? _root, out var member)) return member;
+        // (a list answers a literal index: its item, or a plain nothing past its end - the second part of a name with no separator in it)
+        if (_render && o is List<object?> items && int.TryParse(name, System.Globalization.NumberStyles.None, CultureInfo.InvariantCulture, out var index))
+            return index < items.Count ? items[index] : null;
         _unknown = true;                                      // a member of nothing, or one the value does not have
         return null;                                          // null / unknown → tolerant
     }
@@ -351,7 +354,7 @@ internal sealed partial class XfaScriptRunner
         {
             if (bm.Target is string or double or List<object?> or XRegex) return ValueMethod(bm, args);
             if (bm.Name == "resolveNodes") return ResolveNodes(bm.Target as XfaNode ?? _root, args.Count > 0 ? ToStr(args[0]) : "");
-            if (_pageNum > 0 && ReferenceEquals(bm.Target, XfaLayout) && LayoutAnswer(bm.Name) is { } answer) return answer;
+            if (_pageNum > 0 && ReferenceEquals(bm.Target, XfaLayout) && LayoutAnswer(bm.Name, args) is { } answer) return answer;
             if (bm.Name == "resolveNode")
             {
                 var som = args.Count > 0 ? ToStr(args[0]) : "";
@@ -479,6 +482,8 @@ internal sealed partial class XfaScriptRunner
     {
         if (string.IsNullOrEmpty(som)) return baseNode;
         som = som.Trim();
+        // "$..name" looks under the node itself.
+        if (som.StartsWith("$..", StringComparison.Ordinal)) som = som.Substring(1);
         // Strip leading engine roots; they all mean "the form root".
         var prefix = new[] { "xfa.form.", "xfa.record.", "xfa.datasets.", "xfa.data.", "$form.", "$record.", "$." }
             .FirstOrDefault(prefix => som.StartsWith(prefix, StringComparison.Ordinal));

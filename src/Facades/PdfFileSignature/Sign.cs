@@ -288,7 +288,11 @@ public sealed partial class PdfFileSignature
             }
             if (sig.CustomSignHash is not null) opts.CustomSignHash = sig.CustomSignHash;
             opts.Digest = sig.RequestedDigest;
-            if (sig.UseLtv) opts.UseLtv = true;
+            if (sig.UseLtv)
+            {
+                opts.UseLtv = true;
+                if (sig.OcspSettings is { RequestTimeout: > 0 } revocation) opts.RevocationTimeoutMs = revocation.RequestTimeout;
+            }
             // /SubFilter reflects the concrete signature subtype so the reloaded
             // signature round-trips to the same type; the signer shapes /Contents
             // after it (an enveloping PKCS7 CMS, a detached one, a bare PKCS#1 value).

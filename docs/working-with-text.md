@@ -180,6 +180,9 @@ fragment.TextState.FontName = "Helvetica";
 builder.AppendText(fragment);
 ```
 
+Give Hebrew text in its reading order: the library lays each line out from right to
+left itself, so text reversed by the caller comes out mirrored.
+
 ### Multi-line via `TextParagraph`
 
 ```csharp

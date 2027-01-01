@@ -50,7 +50,14 @@ internal sealed class ContentOp
 
     // Text shows: the baseline start and end, the effective size and the decoded text.
     public double X0, X1, Y, Size;
+    /// <summary>For a show of vertical writing: where the pen of its column started, at the column's top, and where it ended, at its foot
+    /// (both 0: a show along a line). The shows of one column state the same two.</summary>
+    public double ColumnTop, ColumnFoot;
+    /// <summary>For a show of vertical writing: how far its own pen fell.</summary>
+    public double Fall;
     public string Text = string.Empty;
+    /// <summary>For a text show, a painted path, a shading or a picture: the box the straight rectangles clipped to leave it to show in; null under no such clip.</summary>
+    public Rectangle? Clip;
 
     // Images and forms: the unit square mapped through the CTM.
     public double Llx, Lly, Urx, Ury;
@@ -84,11 +91,28 @@ internal sealed class ContentOp
     /// <summary>For a path paint: the curves among the segments of the path painted (a shape
     /// outlined - a logo, an emblem; a rule, a frame or a box has none).</summary>
     public int Curves;
+    /// <summary>How many of a painted path's straight edges run aslant (see <see cref="PageContentScan.Slants"/>).</summary>
+    public int Slants;
+    /// <summary>For a path paint: the path is a round outline (see <see cref="PageContentScan.Round"/>).</summary>
+    public bool Round;
     /// <summary>For a path paint that fills: the colour it fills with (red, green, blue, 0-1); null for a stroke alone.</summary>
     public double[]? Fill;
     /// <summary>For a path paint: whether it paints nothing a reader sees - white on the white page, with nothing painted
     /// under it (a text box's white ground and outline).</summary>
     public bool Unseen;
+    /// <summary>For a path paint of the page's own content that fills one rectangle standing straight with opaque paint,
+    /// under no clip but such rectangles: the area it covers - what was painted there before it is not seen.</summary>
+    public Rectangle? Covers;
+    /// <summary>For an image the page's own content draws upright with opaque paint, under no clip but rectangles, the
+    /// image stating no mask: the area it hides - a picture painted there before it is not seen. (kept apart from
+    /// <see cref="Covers"/>: text under a picture is a scan's text layer, read as the page's)</summary>
+    public Rectangle? Hides;
+    /// <summary>For an image: what is painted after it hides the whole of it (see <see cref="AutoTagger"/>'s
+    /// covered pictures) - no figure of the page.</summary>
+    public bool Hidden;
+    /// <summary>For Do of an image the page names by reference: the image's object number - the same picture wherever
+    /// it is drawn; 0 otherwise.</summary>
+    public int Picture;
 }
 
 /// <summary>Reads a page's content into <see cref="ContentOp"/>s over one byte buffer (the
@@ -241,6 +265,17 @@ internal static class PageContentScan
         ContentOp? current = null;
         // The areas filled so far in a colour that shows: the ground white paint shows on.
         var grounds = new List<Rectangle>();
+        // The clip in force: the box the straight rectangles clipped to leave (null: the whole page), and whether a
+        // clip of another shape is in force, and the box every clip leaves, a shape's by its outline's box (null: the
+        // whole page); kept with the graphics state it is part of.
+        (Rectangle? Box, bool Shaped, Rectangle? Bound) clip = (null, false, null);
+        var clips = new Stack<(Rectangle? Box, bool Shaped, Rectangle? Bound)>();
+        parser.OnPathClipped += (_, state, cmds) =>
+        {
+            var ctm = Shown(state.Ctm, shown);
+            var bound = PathBox(ctm, cmds) is { } outline ? Meet(clip.Bound, outline) : clip.Bound;
+            clip = StraightBox(ctm, cmds) is { } to ? (Meet(clip.Box, to), clip.Shaped, bound) : (clip.Box, true, bound);
+        };
 
         ContentOp Current()
         {
@@ -248,6 +283,8 @@ internal static class PageContentScan
             return current ??= new ContentOp { Start = prevEnd };
         }
 
+        // The shows of the column of vertical writing last set.
+        var column = new List<ContentOp>();
         parser.OnTextShown += (text, _, state) =>
         {
             var op = Current();
@@ -283,7 +320,14 @@ internal static class PageContentScan
                 }
                 SetFormBox(op, reader, stream, ctm);
             }
-            else SetUnitSquare(op, ctm);
+            else
+            {
+                SetUnitSquare(op, ctm);
+                op.Clip = clip.Box;
+                if (sub == "Image" && entry is PdfIndirectRef named) op.Picture = named.ObjectNumber;
+                if (sub == "Image" && initialCtm is null && !clip.Shaped && Opaque(state) && Upright(ctm) && Unmasked(stream!))
+                    op.Hides = Meet(clip.Box, new Rectangle(op.Llx, op.Lly, op.Urx, op.Ury));
+            }
         };
         parser.OnMarkedContentBegin += (tag, props) =>
         {
@@ -309,10 +353,15 @@ internal static class PageContentScan
             {
                 var record = Current();
                 record.Llx = box.LLX; record.Lly = box.LLY; record.Urx = box.URX; record.Ury = box.URY;
+                record.Clip = clip.Box;
                 record.Curves = cmds.Count(c => c.Op is PathOp.CurveTo or PathOp.CurveToV or PathOp.CurveToY);
+                record.Slants = Slants(ctm, cmds);
+                record.Round = Round(ctm, cmds);
                 if (op is "f" or "F" or "f*" or "B" or "B*" or "b" or "b*") record.Fill = [state.FillR, state.FillG, state.FillB];
                 record.Unseen = !(op is "S" or "s" or "B" or "B*" or "b" or "b*" && strokeSeen)
                                 && !(op is "f" or "F" or "f*" or "B" or "B*" or "b" or "b*" && (overGround || fillShows));
+                if (initialCtm is null && record.Fill is not null && !clip.Shaped && Opaque(state) && StraightBox(ctm, cmds) is { } covered)
+                    record.Covers = Meet(clip.Box, covered);
             }
         };
         parser.OnInlineImageEnd += () =>
@@ -333,6 +382,19 @@ internal static class PageContentScan
                 // The state has advanced past the shown text: the pen is at its end.
                 var rm = Shown(GraphicsState.MultiplyMatrices(state.TextMatrix, state.Ctm), shown);
                 op.X1 = rm[4];
+                op.Clip = clip.Box;
+                // A show set down the page - vertical writing, the pen falling straight under where it started in an
+                // upright space - is a column of glyphs half a size to either side of the pen, from where the pen started
+                // down to where it ends; a show going on where the one before it ended is a piece of the same column.
+                if (Math.Abs(rm[1]) < SameCorner && Math.Abs(rm[2]) < SameCorner && Math.Abs(rm[4] - op.X0) < SameCorner && op.Y - rm[5] > op.Size / 2)
+                {
+                    var goesOn = column.Count > 0 && Math.Abs(column[^1].X0 - op.X0) < SameCorner && Math.Abs(column[^1].ColumnFoot - op.Y) < op.Size / 2;
+                    if (!goesOn) column.Clear();
+                    op.Fall = op.Y - rm[5];
+                    column.Add(op);
+                    (op.ColumnTop, op.ColumnFoot) = (column[0].Y, rm[5]);
+                    foreach (var piece in column) (piece.ColumnTop, piece.ColumnFoot) = (column[0].Y, rm[5]);
+                }
             }
             else if (op.Kind is ContentOpKind.Other)
             {
@@ -352,7 +414,13 @@ internal static class PageContentScan
                     _ when TextShowOps.Contains(name) => ContentOpKind.TextShow,
                     _ => ContentOpKind.Other,
                 };
+                // A shading through an outline paints the area the outline leaves: an emblem's gradient. (One through
+                // rectangles alone is a band's or a box's ground, which the page's text is set on: it stays unread.)
+                if (op.Kind == ContentOpKind.Shading && clip is { Shaped: true, Bound: { } area })
+                    (op.Llx, op.Lly, op.Urx, op.Ury, op.Clip) = (area.LLX, area.LLY, area.URX, area.URY, clip.Box);
             }
+            if (name == "q") clips.Push(clip);
+            else if (name == "Q" && clips.Count > 0) clip = clips.Pop();
             if (name == "BT") inText = true;
             op.InText = inText && name != "BT";
             if (name == "ET") inText = false;
@@ -511,13 +579,77 @@ internal static class PageContentScan
 
     /// <summary>The box a path's points cover through <paramref name="ctm"/> (a curve's control
     /// points bound it); null for a path with no point.</summary>
+    // An edge runs aslant when it goes at least this far (points) both across and up the page.
+    private const double MinSlant = 6.0;
+
+    /// <summary>How many straight edges of a path run aslant on the page: a triangle's sides, a diagonal of a figure -
+    /// what no rule, frame or box draws.</summary>
+    internal static int Slants(double[] ctm, IReadOnlyList<PathCommand> cmds)
+    {
+        var (slants, x, y, startX, startY) = (0, 0.0, 0.0, 0.0, 0.0);
+        foreach (var c in cmds)
+        {
+            // (the edge closing a subpath runs back to where it started)
+            var (toX, toY) = c.Op switch
+            {
+                PathOp.MoveTo or PathOp.LineTo or PathOp.Rect => (c.X1, c.Y1),
+                PathOp.CurveTo => (c.X3, c.Y3),
+                PathOp.CurveToV or PathOp.CurveToY => (c.X2, c.Y2),
+                _ => (startX, startY),
+            };
+            var (dx, dy) = (toX - x, toY - y);
+            if (c.Op is PathOp.LineTo or PathOp.Close && Math.Abs(ctm[0] * dx + ctm[2] * dy) >= MinSlant && Math.Abs(ctm[1] * dx + ctm[3] * dy) >= MinSlant)
+                slants++;
+            if (c.Op is PathOp.MoveTo or PathOp.Rect) (startX, startY) = (toX, toY);
+            (x, y) = (toX, toY);
+        }
+        return slants;
+    }
+
+    // A round outline turns in at least this many curves or short edges: a circle is drawn in four curves.
+    private const int MinRoundTurns = 4;
+
+    /// <summary>Whether a path is a round outline - a circle, a ring, drawn in curves or in the many short edges a curve
+    /// is flattened to: it turns that often, and no edge of it runs straight along the page or up it for the length a
+    /// slanted edge is told by (a rounded frame has four such sides, a box nothing else).</summary>
+    internal static bool Round(double[] ctm, IReadOnlyList<PathCommand> cmds)
+    {
+        var (turns, x, y, startX, startY) = (0, 0.0, 0.0, 0.0, 0.0);
+        foreach (var c in cmds)
+        {
+            if (c.Op is PathOp.Rect) return false;
+            var (toX, toY) = c.Op switch
+            {
+                PathOp.MoveTo or PathOp.LineTo => (c.X1, c.Y1),
+                PathOp.CurveTo => (c.X3, c.Y3),
+                PathOp.CurveToV or PathOp.CurveToY => (c.X2, c.Y2),
+                _ => (startX, startY),
+            };
+            var (across, up) = (Math.Abs(ctm[0] * (toX - x) + ctm[2] * (toY - y)), Math.Abs(ctm[1] * (toX - x) + ctm[3] * (toY - y)));
+            if (c.Op is PathOp.CurveTo or PathOp.CurveToV or PathOp.CurveToY) turns++;
+            else if (c.Op is PathOp.LineTo or PathOp.Close)
+            {
+                if (Math.Max(across, up) >= MinSlant) return false;
+                if (across > 0 && up > 0) turns++;
+            }
+            if (c.Op is PathOp.MoveTo) (startX, startY) = (toX, toY);
+            (x, y) = (toX, toY);
+        }
+        return turns >= MinRoundTurns;
+    }
+
     internal static Rectangle? PathBox(double[] ctm, IReadOnlyList<PathCommand> cmds)
     {
         var points = new List<(double X, double Y)>();
-        foreach (var c in cmds)
+        for (var i = 0; i < cmds.Count; i++)
         {
+            var c = cmds[i];
             switch (c.Op)
             {
+                // (a point moved to that starts no segment - the path ends there, or moves on - draws nothing: a box closed
+                // and left with a stray move to where the next text starts is as large as the box, not out to that point)
+                case PathOp.MoveTo when i + 1 == cmds.Count || cmds[i + 1].Op is PathOp.MoveTo:
+                    break;
                 case PathOp.MoveTo or PathOp.LineTo:
                     points.Add((c.X1, c.Y1));
                     break;
@@ -533,6 +665,58 @@ internal static class PageContentScan
             }
         }
         return points.Count == 0 ? null : Bounds(ctm, points);
+    }
+
+    /// <summary>Whether what the state fills with hides what lies under it: a plain colour, not see-through, laid
+    /// over and not blended, under no mask.</summary>
+    private static bool Opaque(GraphicsState state)
+        => state.FillAlpha >= 1 && state.BlendMode == "Normal" && state.FillPatternName is null && state.SoftMask is null;
+
+    /// <summary>Whether a matrix sets its unit square straight on the page: neither turned nor sheared.</summary>
+    // A glyph of vertical writing stands this share of its size over the foot of its box.
+    internal const double UprightBaseEms = 0.12;
+
+    private static bool Upright(double[] ctm) => Math.Abs(ctm[1]) < SameCorner && Math.Abs(ctm[2]) < SameCorner;
+
+    /// <summary>Whether an image paints the whole of its box: it states no mask of any kind and is no stencil.</summary>
+    private static bool Unmasked(PdfStream image)
+        => image.Dict.Get("SMask") is null && image.Dict.Get("Mask") is null && image.Dict.Get("ImageMask") is null;
+
+    private static Rectangle Meet(Rectangle? a, Rectangle b)
+        => a is null ? b : new Rectangle(Math.Max(a.LLX, b.LLX), Math.Max(a.LLY, b.LLY), Math.Min(a.URX, b.URX), Math.Min(a.URY, b.URY));
+
+    // Points this near (points) stand at one place: a rectangle's corner and its box's.
+    private const double SameCorner = 0.01;
+
+    /// <summary>The box of a path that is one rectangle standing straight on the shown page - an `re`, or its four sides
+    /// drawn corner to corner; null for any other path (a slanted box, a shape, two boxes).</summary>
+    internal static Rectangle? StraightBox(double[] ctm, IReadOnlyList<PathCommand> cmds)
+    {
+        var points = new List<(double X, double Y)>();
+        foreach (var c in cmds)
+        {
+            if (c.Op == PathOp.Close) continue;
+            if (c.Op is not (PathOp.MoveTo or PathOp.LineTo or PathOp.Rect) || (c.Op != PathOp.LineTo && points.Count > 0)) return null;
+            points.Add((c.X1, c.Y1));
+            if (c.Op != PathOp.Rect) continue;
+            points.Add((c.X1 + c.X2, c.Y1)); points.Add((c.X1 + c.X2, c.Y1 + c.Y2)); points.Add((c.X1, c.Y1 + c.Y2));
+        }
+        // (a fifth point closes the outline where it began)
+        if (points.Count is < 4 or > 5) return null;
+        var at = points.Select(p => (X: ctm[0] * p.X + ctm[2] * p.Y + ctm[4], Y: ctm[1] * p.X + ctm[3] * p.Y + ctm[5])).ToList();
+        var box = new Rectangle(at.Min(p => p.X), at.Min(p => p.Y), at.Max(p => p.X), at.Max(p => p.Y));
+        bool Same(double a, double b) => Math.Abs(a - b) <= SameCorner;
+        // Each point is a corner of the box, and each side runs along one of its edges: to the next corner, across or up.
+        for (var i = 0; i < at.Count; i++)
+        {
+            var (p, next) = (at[i], at[(i + 1) % at.Count]);
+            if (!(Same(p.X, box.LLX) || Same(p.X, box.URX)) || !(Same(p.Y, box.LLY) || Same(p.Y, box.URY))) return null;
+            if (Same(p.X, next.X) == Same(p.Y, next.Y) && !(i == at.Count - 1 && at.Count == 5)) return null;
+        }
+        if (at.Count == 5 && !(Same(at[4].X, at[0].X) && Same(at[4].Y, at[0].Y))) return null;
+        // (four corners, each its own: an outline doubling back along a side fills nothing)
+        if (at.Take(4).Any(p => at.Take(4).Count(o => Same(o.X, p.X) && Same(o.Y, p.Y)) > 1)) return null;
+        return box;
     }
 
     private static Rectangle Bounds(double[] m, IEnumerable<(double X, double Y)> points)

@@ -85,11 +85,10 @@ public sealed partial class SoftwarePageRenderer
         if (pf.patternType is not 1 and not 2) return false;
 
         pf.mask = new byte[pf.ctx.PixelW * pf.ctx.PixelH];
-        ScanlineFiller.BuildMask(pf.edgeTable, pf.mask, pf.ctx.PixelW, pf.ctx.PixelH, pf.evenOdd);
+        var rows = ScanlineFiller.BuildMask(pf.edgeTable, pf.mask, pf.ctx.PixelW, pf.ctx.PixelH, pf.evenOdd);
         if (pf.ctx.ClipMask is { } outer)
         {
-            for (var i = 0; i < pf.mask.Length; i++)
-                if (outer[i] == 0) pf.mask[i] = 0;
+            ClearMaskOutside(pf.mask, outer, pf.ctx.PixelW, rows);
         }
 
         if (pf.patternType == 2)

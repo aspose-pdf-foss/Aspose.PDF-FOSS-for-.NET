@@ -202,15 +202,29 @@ public sealed partial class PdfSigner
         return d;
     }
 
-    /// <summary>Build the catalog /DSS (Document Security Store) dictionary
-    /// referencing the embedded signer certificate stream (ISO 32000-2 §12.8.4.3).</summary>
-    private static PdfDictionary BuildDssDict(int certObjNum)
+    /// <summary>Writes the evidence of a long-term signature as streams numbered from <paramref name="firstObjNum"/>
+    /// and builds the catalog's /DSS (Document Security Store, ISO 32000-2 §12.8.4.3) that lists them: /Certs, and
+    /// /OCSPs and /CRLs where there are any - after whatever the document's store already lists, which an earlier
+    /// signature may rest on.</summary>
+    private static PdfDictionary WriteDss(MemoryStream ms, Dictionary<int, long> offsets, int firstObjNum, LtvEvidence evidence, PdfDictionary? held)
     {
-        var certs = new PdfArray();
-        certs.Add(new PdfIndirectRef(certObjNum, 0));
+        var next = firstObjNum;
         var dss = new PdfDictionary();
         dss.Set("Type", new PdfName("DSS"));
-        dss.Set("Certs", certs);
+        foreach (var (key, streams) in new[] { ("Certs", evidence.Certificates), ("OCSPs", evidence.OcspAnswers), ("CRLs", evidence.Crls) })
+        {
+            var listed = new PdfArray();
+            if (held?.Get(key) is PdfArray before)
+                foreach (var entry in before) listed.Add(entry);
+            foreach (var data in streams)
+            {
+                offsets[next] = ms.Position;
+                WriteStreamObject(ms, next, BuildCertStreamDict(data));
+                listed.Add(new PdfIndirectRef(next++, 0));
+            }
+            if (listed.Count > 0) dss.Set(key, listed);
+        }
+        if (held?.Get("VRI") is { } validationRelated) dss.Set("VRI", validationRelated);
         return dss;
     }
 

@@ -128,11 +128,14 @@ public sealed partial class TextAbsorber
     }
 
     // Per-page span of every appended show-run: [Offset, Offset+Len) in _text, the
-    // run's page-space start X and rendered width, whether ApplyRtlIfPureRtl reversed
+    // run's page-space start X and rendered width, whether ReadRun reversed
     // it at decode time, and (when the code↔char mapping is 1:1) each character's
     // page-space X offset from the run start, in CODE (visual) order. Input to the
     // RTL row re-assembly, which merges rows per character by X.
-    private readonly record struct RunSpan(int Offset, int Len, double X, double Width, bool Reversed, double[]? CharXs);
+    // Drawn: the run's text in drawing order where that is not the text appended (see RtlGlyphText.cs).
+    // Stated: the text is a span's /ActualText, not its glyphs' own (read by the RTL row re-assembly alone).
+    private readonly record struct RunSpan(int Offset, int Len, double X, double Width, bool Reversed, double[]? CharXs,
+        string? Drawn = null, bool Stated = false);
 
     /// <summary>Per-code start offsets (page units, relative to the run's X) for a show
     /// string, in code order. Null when no metrics are available or the decoded length
@@ -383,6 +386,7 @@ public sealed partial class TextAbsorber
     /// overlapping redraw (a shadow or duplicate stack) and right-to-left text keep appending.</summary>
     private void BreakAtBackwardJump(ExtractState xs, double startPageX)
     {
+        if (xs.tmRotated) BreakTurnedLineAtBackwardJump(xs);
         if (_pageCellWidth <= 0 || xs.tmRotated || xs.tmAr <= 0
             || double.IsNaN(xs.lastRunEndPageX) || double.IsNaN(xs.lastRunStartPageX)
             || _text.Length == 0 || _text[^1] == '\n'
@@ -395,6 +399,27 @@ public sealed partial class TextAbsorber
         xs.lastRunEndX = double.NaN; xs.lastRunEndDevX = double.NaN; xs.lastRunEndPageX = double.NaN;
     }
 
+    /// <summary>A turned run on a page read across that starts more than an em before the turned run ahead of it -
+    /// the next label down a form's margin, each read upwards - is a line of its own, not that label going on.</summary>
+    private void BreakTurnedLineAtBackwardJump(ExtractState xs)
+    {
+        var em = Math.Abs(xs.fontSize * xs.tmN);
+        if (_pageCellWidth <= 0 || _pageRotDominant || double.IsNaN(xs.lastRunEndX) || double.IsNaN(xs.lastTurnedStartX)
+            || _text.Length == 0 || _text[^1] == '\n'
+            || xs.tx - xs.lastRunEndX >= -em || xs.tx - xs.lastTurnedStartX >= -em
+            || NearRightToLeftText())
+            return;
+        RecordLineY();
+        AppendStreamBreak();
+        xs.lastRunEndX = double.NaN; xs.lastRunEndDevX = double.NaN; xs.lastRunEndPageX = double.NaN;
+        _currentLineIsRotated = true;
+        _currentLineDevY = TurnedLineY(xs);
+    }
+
+    /// <summary>The height on the page a turned line starts at.</summary>
+    private static double TurnedLineY(ExtractState xs) =>
+        xs.tmF + (xs.tx - xs.tlmX) * xs.tmBr / (Math.Abs(xs.tmA) < 0.001 ? 1.0 : xs.tmA);
+
     /// <summary>Records where the run just shown starts and ends, for the gap to the next run. A run drawn
     /// wholly inside the one before it - an accent or a vowel sign moved back over its letter - leaves the
     /// line's ink ending where that run ends, and the next run's gap is measured from there. A right-to-left line
@@ -405,6 +430,7 @@ public sealed partial class TextAbsorber
         {
             xs.lastRunEndPageX = double.NaN;
             xs.lastRunStartPageX = double.NaN;
+            xs.lastTurnedStartX = xs.tx;
             xs.lastRunEndX = endX;
             return;
         }

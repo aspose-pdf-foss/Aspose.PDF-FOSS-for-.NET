@@ -29,10 +29,16 @@ internal static partial class AutoTagger
         public int Running;     // a running header (ContentMarker.HeaderArtifact) or footer, else 0
         // The line's fragments left to right: start, end and text.
         public List<(double X, double R, string Text, double Y, double Base, double Size, string? Font)> Frags = [];
+        public bool TocAcross; // a row of a table of contents set in columns: it may hold an entry of each (see MarkTocLines)
+        public bool ListSign; // the line opens with a face's list sign, read as a bullet (see MarkListSigns)
         public bool ColumnStart;  // the first line of a column after the first in a column band
         public double ColumnRight; // the right edge of the line's column (0: the page's text margin)
         public bool Toc;          // an entry of a table of contents: read whole, an entry of its own
         public bool Across;       // a word stamped at a slant across the page's text: an artifact wherever it stands
+        public bool Shadow;       // a drop shadow under a text: an artifact wherever it stands
+        public bool Covered;      // text painted over by a box filled after it: an artifact wherever it stands
+        public bool Upright;      // a column of vertical writing, its glyphs one under another: the line stands at its foot
+        public (double X, double Y) Over; // how far a shadow stands off the text it lies under
     }
 
     /// <summary>One item of a list: its lines, where its label starts and where its body
@@ -58,6 +64,7 @@ internal static partial class AutoTagger
         public double SortTop; // top edge, orders blocks inside a heading segment
         public double TextMinX; // heading text left edge (orders absorbed icons around the MCR)
         public List<(double X, int Fig)>? HeaderFigs; // figures absorbed into a Heading (inline icons)
+        public bool FigsAmid; // one of them stands among the heading's words: its text is said in pieces round them
         public List<int>? Figs;       // images in a grouped figure paragraph (Figure blocks)
         public List<int>? InlineFigs; // small in-line images inside a text paragraph
         public List<ListItem>? Items; // the items of a List block
@@ -88,6 +95,8 @@ internal static partial class AutoTagger
         public List<Block> Blocks = [];
         public List<(double y, double x, double w, double h, int op)> Figures = [];
         public List<(Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY)> Tables = [];
+        public List<Aspose.Pdf.Rectangle> Formulas = []; // the formulas set round fractions, each by its box
+        public List<(double Entries, double Values)> Sheets = []; // the edges of the sheets of entries and positions read so far
 #pragma warning disable S3218 // data-only nested type: its members are always reached through an instance
         public List<(int Rows, bool Col)> TableHeaders = []; // per table: its header rows / a header column
 #pragma warning restore S3218
@@ -102,7 +111,10 @@ internal static partial class AutoTagger
         public HashSet<int> Decorative = []; // image operations that are decoration: artifacts, no Figure
         public List<FormWork> Forms = []; // the form XObjects looked into: ContentOp.Stream - 1 indexes them
         public List<Drawing> Drawings = []; // clusters of painted paths read as figures: ContentOp.Drawing indexes them
+        // The columns of vertical writing whose shows stand at their line: the pen, top and foot the scan reads, the box and foot set.
+        public List<(double Pen, double Top, double Bottom, double Left, double Right, double Foot)> UprightColumns = [];
         public List<Frame> Frames = []; // boxes ruled round content that is no table
+        public HashSet<(int, int, int, int)> RepeatedShapes = []; // the boxes of shapes other pages paint at the same place (MarkRepeatedShapes)
     }
 
     /// <summary>The whole tagging run: every page's analysis and every content slot the
@@ -146,20 +158,23 @@ internal static partial class AutoTagger
             pageLines.Add((page, lines));
             progress.Read(pageLines.Count);
         }
+        foreach (var (_, lines) in pageLines) MarkChangeBars(lines);
+        MarkListSigns(pageLines);
         MarkRunningLines(pageLines);
+        MarkLinesShownTwice(pageLines);
         var pages = new List<PageWork>();
         var forms = new FormUse(document);
+        // The pages' content is read before any is analysed: what a page paints where others do is known by then.
+        var scanned = pageLines.Select(p => ScanPage(p.Page, forms)).ToList();
+        MarkRepeatedShapes(scanned, pageLines);
         foreach (var (page, lines) in pageLines)
         {
-            pages.Add(PreparePage(page, lines, pages.Count > 0 ? pages[^1] : null, forms, authorTables.TryGetValue(page.Number, out var authors) ? authors : []));
+            pages.Add(PreparePage(scanned[pages.Count], lines, pages.Count > 0 ? pages[^1] : null, forms, authorTables.TryGetValue(page.Number, out var authors) ? authors : []));
             progress.Analysed(pages.Count);
         }
         MarkDecorativeImages(pages);
         var allLines = pages.SelectMany(p => p.Lines).Where(l => l.Running == 0).ToList();
-        var bodySize = allLines.Count > 0
-            ? allLines.GroupBy(l => Math.Round(l.Size, 1)).OrderByDescending(g => g.Count())
-                   .ThenBy(g => g.Key).First().Key
-            : 0;
+        var bodySize = BodySize(allLines);
         var headingSizes = allLines.Select(l => Math.Round(l.Size, 1))
             .Where(s => s > bodySize + 0.5)
             .Distinct().OrderByDescending(s => s).ToList();
@@ -208,6 +223,25 @@ internal static partial class AutoTagger
             => handler?.Invoke(new UnifiedSaveOptions.ProgressEventHandlerInfo { EventType = type, Value = value, MaxValue = max });
     }
 
+    // Sizes set in this share at least of the lines the commonest size is set in are as common as it; a document's
+    // text is told by its characters when the commonest size is set in this many lines at least.
+    private const double AsCommonShare = 0.95;
+    private const int MinBodyLines = 20;
+
+    /// <summary>The body's size: the one most of the document's lines are set in, the smaller of two as common. In a
+    /// document of some length, of sizes set in about as many lines - a paper's text, and its tables and references
+    /// set smaller in short lines - the body's is the one more of the text is set in, by its characters. (A sheet of
+    /// a few lines - three covers, a title and a line on each - has no text to tell a body by.)</summary>
+    private static double BodySize(List<Line> lines)
+    {
+        if (lines.Count == 0) return 0;
+        var sizes = lines.GroupBy(l => Math.Round(l.Size, 1)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).ToList();
+        var most = sizes[0].Count();
+        if (most < MinBodyLines) return sizes[0].Key;
+        return sizes.Where(g => g.Count() >= AsCommonShare * most)
+            .OrderByDescending(g => g.Sum(l => l.Frags.Sum(f => f.Text.Count(c => !char.IsWhiteSpace(c))))).First().Key;
+    }
+
     /// <summary>Reduce a page to an ordered list of structural blocks: headings (with a level
     /// inferred from font size), tables (from ruling lines or aligned columns), lists (runs of
     /// labelled items), body paragraphs (split at vertical gaps and first-line indents) and
@@ -220,6 +254,7 @@ internal static partial class AutoTagger
         pa.result = new List<Block>();
         pa.lines = pw.Lines;
         pa.bodySize = bodySize;
+        pa.formulas = pw.Formulas;
         // Table rows set no paragraph's pitch (their rows can stand between a text column's lines).
         pa.pitch = TypicalPitch(pa.lines.Where(l => !pw.Tables.Any(t => InRegion(l, t.region))).ToList(), pa.bodySize);
         pa.margin = pa.lines.Where(l => l.Frags.Count > 0).Select(l => l.Frags[^1].R).DefaultIfEmpty(0).Max();
@@ -244,7 +279,8 @@ internal static partial class AutoTagger
         MergeFigures(pa.result, pa.blockLines, pw.Figures.Where(f => !pw.Decorative.Contains(f.op)).ToList(), run,
             Math.Max(pa.pitch - pa.bodySize, 0));
         AttachLinks(pa);
-        MarkFormulas(pa);
+        MarkFormulas(pa, pw);
+        MarkFractionFormulas(pa, pw);
         MarkSums(pa, pw);
         MarkFractions(pa, pw);
         MarkPiecedDelimiters(pa);
@@ -258,8 +294,8 @@ internal static partial class AutoTagger
     /// <summary>Everything about a page that does not depend on the rest of the document: its
     /// content operations, images, tables (ruled or aligned), and its lines split into columns
     /// and put in reading order.</summary>
-    private static PageWork PreparePage(Page page, List<Line> rows, PageWork? previous, FormUse forms,
-        List<(Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY)> authorTables)
+    /// <summary>A page's content as it is painted: its operations, with the forms looked into, and its rules.</summary>
+    private static PageWork ScanPage(Page page, FormUse forms)
     {
         var pw = new PageWork { Page = page };
         // Words a link annotation covers become shows of their own, for its Link to own.
@@ -268,24 +304,38 @@ internal static partial class AutoTagger
         (pw.Bytes, pw.Ops) = PageContentScan.Scan(page, rules);
         ExpandForms(pw, forms, rules);
         pw.Rules = rules;
+        return pw;
+    }
+
+    private static PageWork PreparePage(PageWork pw, List<Line> rows, PageWork? previous, FormUse forms,
+        List<(Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY)> authorTables)
+    {
+        var (page, rules) = (pw.Page, pw.Rules);
         // The lines inside a form drawn whole as a figure are its labels, not the page's text.
         foreach (var figure in pw.Ops.Where(o => o.AsFigure))
             rows.RemoveAll(l => InsideForm(l, figure));
+        SetUprightColumns(pw, rows);
+        MarkCovered(pw, rows);
+        MarkClippedAway(pw, rows);
         pw.Figures = CollectFigures(pw.Ops);
-        var ruled = DetectTables(rules, ShadeEdges(pw, null, rows).ToList());
+        // (a chart's gridlines are no table's rules: its plotted line crosses them; nor are a diagram's boxes)
+        var ruled = DetectTables(rules, ShadeEdges(pw, null, rows).ToList(), rows).Where(t => !PlottedOver(pw, t.region) && !BoxDiagram(pw, t.region, rows)).ToList();
         pw.RuledBoxes = ruled.Select(t => t.region).ToList();
         pw.RuledGrids = ruled.Select(t => (t.region, t.colX, t.rowY)).ToList();
         // Rows inside a ruled table are the table's, even where they recur at the top of every page
         // (a long table's header rows): the header repeated after a page break is marked when the
         // table joins across it.
-        foreach (var line in rows.Where(l => l.Running != 0 && !l.Across && ruled.Any(t => InRegion(l, t.region))))
+        foreach (var line in rows.Where(l => l.Running != 0 && !l.Across && !l.Shadow && !l.Covered && ruled.Any(t => InRegion(l, t.region))))
             line.Running = 0;
         var content = rows.Where(l => l.Running == 0).ToList();
         pw.Tables = ruled.Where(t => content.Any(l => InRegion(l, t.region))).ToList();
         MarkTocLines(content.Where(l => !pw.Tables.Any(t => InRegion(l, t.region))).ToList());
         // A band at a table's end ruled into columns of its own, the table's text running across them, is no band of it.
         pw.Tables = pw.Tables.Select(t => WithoutForeignEndBands(t, rules, content)).ToList();
-        pw.Tables = pw.Tables.Select(t => SplitDataRows(t, MergedCells(t, rules), content, rules))
+        // A cell of entries, each in two parts side by side, is a column of each part and a row of each entry.
+        var channels = new List<double>();
+        pw.Tables = pw.Tables.Select(t => SplitEntries(t, MergedCells(t, rules), content, rules, channels))
+            .Select(t => SplitDataRows(t, MergedCells(t, rules), content, rules))
             .Select(t => SplitDataColumns(t, MergedCells(t, rules), content, rules))
             // Columns found in the lines of a cell make rows of them.
             .Select(t => SplitDataRows(t, MergedCells(t, rules), content, rules)).ToList();
@@ -294,7 +344,7 @@ internal static partial class AutoTagger
             : 12;
         // The bands the rules enclose at a table's ends are no rows of it, and a grid whose
         // rows hold no cells side by side at the text's size is a framed cover block or a box, no table.
-        pw.Tables = pw.Tables.Select(t => TrimEndBands(t, content, size)).Where(t => IsGrid(t, content, size)).ToList();
+        pw.Tables = pw.Tables.Select(t => TrimEndBands(t, content, size, channels)).Where(t => IsGrid(t, content, size, channels)).ToList();
         // A grid of one row whose cells each hold running text is boxes set side by side, no table.
         var boxes = pw.Tables.Where(t => BoxesSideBySide(t, content)).ToList();
         pw.Tables = pw.Tables.Where(t => !boxes.Contains(t)).ToList();
@@ -307,15 +357,31 @@ internal static partial class AutoTagger
             halves.AddRange(parts.Count > 1 ? parts : SplitAtInteriorHeaders(parts[0], content));
         }
         pw.Tables = halves;
+        // A table ruled at its head and foot only: its columns are the channels through its text, no rule drawn down it
+        // (found before the formulas are - its head's rule is no fraction's bar - and taken after the tables ruled row by row).
+        var headRuled = HeadRuledTables(rules, content.Where(l => !l.Toc && !InFrames(pw, l)).ToList(), pw.Tables);
+        // A formula set round fractions is no table: its parts stand in columns and rows as a table's cells do, its bars
+        // between them as the rules between a table's rows.
+        pw.Formulas = FractionFormulas(rules, content.Where(l => !l.Toc && !pw.Tables.Concat(headRuled).Any(t => InRegion(l, t.region)) && !InFrames(pw, l)).ToList(), content, page.CropBox.Width);
         // A table ruled between its rows only: its rules are its rows' edges, nothing of it is split further.
-        pw.Tables.AddRange(PieceRuledTables(rules, content, pw.Tables));
+        // (the page shows its content down to its foot, or to the foot of the box all its text is clipped to)
+        // (the table finder adds the column edges of what it finds to the rules it is given: those of a page with
+        // formulas, read without the formulas' bars and lines, are the page's too)
+        var (tableRules, tableLines) = pw.Formulas.Count == 0 ? (rules, content) : (rules.Where(r => !InFormulas(pw, r)).ToList(), content.Where(l => !InFormulas(pw, l)).ToList());
+        var given = tableRules.Count;
+        var pageFoot = Math.Max(pw.Page.CropBox.LLY, TextClip(pw.Ops)?.LLY ?? double.MinValue);
+        pw.Tables.AddRange(PieceRuledTables(tableRules, tableLines, pw.Tables, pageFoot));
+        // ... or by rules drawn whole, its columns starting where the headings of its head do.
+        pw.Tables.AddRange(WholeRuledTables(tableRules, tableLines, pw.Tables, pageFoot));
+        AdoptHeadRuled(pw.Tables, headRuled, tableRules);
+        if (!ReferenceEquals(tableRules, rules)) rules.AddRange(tableRules.Skip(given));
         // A shade's edges part a table's cells as rules do (a grey box beside a heading, no rule drawn round it).
         pw.TableCells = pw.Tables.Select(t => MergedCells(t, rules.Concat(ShadeEdges(pw, t.region, content)).ToList())).ToList();
         // Where the text reads as a table, and the author tagged a table there, the table is the one the author's rows and cells
         // say (see CollectAuthorTables): the text alone cuts a table of two-line cells into pieces. What the author calls a
         // table and the text shows as none - a list of references, labels beside their text - is read as the text shows it.
         var shown = authorTables.Count == 0 ? [] : DetectTextTables(content.Where(l => !l.Toc && !pw.Tables.Any(t => InRegion(l, t.region))
-            && !InFrames(pw, l)).ToList(), pw.Figures).Select(t => t.Item1).ToList();
+            && !InFrames(pw, l) && !InFormulas(pw, l)).ToList(), pw.Figures).Select(t => t.Item1).ToList();
         // (a table the text reads with the author's rows and columns is read already)
         foreach (var table in authorTables.Where(a => shown.Any(t => RegionsMeet(t.region, a.region)) && !shown.Any(t => RegionsMeet(t.region, a.region) && t.rows == a.rows && t.cols == a.cols)
                      && !pw.Tables.Any(t => RegionsMeet(t.region, a.region))))
@@ -324,15 +390,16 @@ internal static partial class AutoTagger
             pw.TableCells.Add(SingleCells(table.rows, table.cols));
         }
         var ruledCount = pw.Tables.Count;
-        if (ContinuedTextTable(content.Where(l => !l.Toc && !pw.Tables.Any(t => InRegion(l, t.region))).ToList(), previous) is { } continued)
+        if (ContinuedTextTable(content.Where(l => !l.Toc && !pw.Tables.Any(t => InRegion(l, t.region)) && !InFormulas(pw, l)).ToList(), previous) is { } continued)
         {
             pw.Tables.Add(continued);
             pw.TableCells.Add(SingleCells(continued.Item2, continued.Item3));
         }
         // The lines in a box ruled round them are the box's text, not a table of it.
         foreach (var (table, cells) in DetectTextTables(content.Where(l => !l.Toc && !pw.Tables.Any(t => InRegion(l, t.region))
-                     && !InFrames(pw, l)).ToList(), pw.Figures))
+                     && !InFrames(pw, l) && !InFormulas(pw, l)).ToList(), pw.Figures))
         {
+            if (RowsOfThePagesColumns(table, content)) continue;
             pw.Tables.Add(table);
             pw.TableCells.Add(SpanByRules(table, cells ?? SingleCells(table.rows, table.cols), content, rules));
         }
@@ -346,7 +413,9 @@ internal static partial class AutoTagger
         SplitShowsAtLabels(pw, rows);
         SplitShowsAtGaps(pw, rows);
         FindDrawings(pw, rows, size);
-        pw.Lines = SplitColumns(rows, pw.Tables.Concat(FrameRegions(pw)).ToList(), pw.Figures, size, pw.Rules);
+        if (previous is not null) pw.Sheets.AddRange(previous.Sheets);
+        pw.Lines = SplitColumns(rows, pw.Tables.Concat(FrameRegions(pw)).ToList(), pw.Figures, size, pw.Rules, pw.Sheets);
+        MarkTocLinesByTheirPages(pw.Lines.Where(l => !pw.Tables.Any(t => InRegion(l, t.region))).ToList());
         return pw;
     }
 
@@ -380,9 +449,10 @@ internal static partial class AutoTagger
     /// ordered top-to-bottom.</summary>
     private static List<(double y, double x, double w, double h, int op)> CollectFigures(List<ContentOp> ops)
     {
+        MarkHiddenPictures(ops);
         var figs = new List<(double, double, double, double, int)>();
         for (var i = 0; i < ops.Count; i++)
-            if (ops[i].Kind is ContentOpKind.Image or ContentOpKind.InlineImage || ops[i].AsFigure)
+            if (!ops[i].Hidden && (ops[i].Kind is ContentOpKind.Image or ContentOpKind.InlineImage || ops[i].AsFigure))
                 figs.Add((ops[i].Lly, ops[i].Llx, ops[i].Urx - ops[i].Llx, ops[i].Ury - ops[i].Lly, i));
         return figs.OrderByDescending(f => f.Item1).ToList();
     }
@@ -400,6 +470,44 @@ internal static partial class AutoTagger
     ///    by top edge.</summary>
     // Text set beside a picture starts at most this far (points) from it; a column's gutter is wider.
     private const double PictureGap = 10.0;
+
+    // A picture set as a word of a line - a word of a script the document draws as bitmaps - is at most this many of the
+    // line's size tall.
+    private const double WordPictureLineHeights = 1.5;
+
+    /// <summary>Whether a picture stands in a line as one of its words: a little taller than the line's letters at most,
+    /// the line's band within its height, and a word of the line ending where it starts or starting where it ends - no
+    /// further off than the line's size.</summary>
+    private static bool SetAsWord((double y, double x, double w, double h, int op) fig, Line line)
+        => fig.h <= WordPictureLineHeights * line.Size && fig.y <= line.Y + FigureEdgeSlack && fig.y + fig.h >= line.Y + line.Size - FigureEdgeSlack
+           && line.Frags.Any(f => !string.IsNullOrWhiteSpace(f.Text)
+                                  && (Math.Abs(f.R - fig.x) <= line.Size || Math.Abs(f.X - (fig.x + fig.w)) <= line.Size));
+
+    // A word after a picture on its line starts no further than this (points) inside the picture's edge.
+    private const double FigureEdgeSlack = 1.0;
+
+    /// <summary>The pictures of a heading that stand at or after the start of its text, as they are read: line by line,
+    /// left to right.</summary>
+    private static List<(double y, double x, double w, double h, int op)> HeadingFigsRead(PageWork pw, Block b)
+    {
+        var figs = (b.HeaderFigs ?? []).Where(i => i.X >= b.TextMinX).Select(i => pw.Figures.FirstOrDefault(f => f.op == i.Fig)).Where(f => f.h > 0).ToList();
+        figs.Sort((p, q) => p.y >= q.y + q.h / 2 ? -1 : q.y >= p.y + p.h / 2 ? 1 : p.x.CompareTo(q.x));
+        return figs;
+    }
+
+    /// <summary>A line read as set flush right - it ends at its column's edge and its text starts in from the column's
+    /// start - is not when a picture set as a word of it (<see cref="SetAsWord"/>) opens it where the column's lines
+    /// start (another line of the column starts there): a word the document draws as a bitmap, the line's first. Its block is set from the start as the lines
+    /// round it are.</summary>
+    private static void StartAtItsPicture(ref Block block, List<List<Line>?> blockLines, int index, (double y, double x, double w, double h, int op) fig)
+    {
+        if (block.Layout is not { } layout || layout.Align != LogicalStructure.AttributeName.TextAlign_End || blockLines[index] is not { Count: 1 } own) return;
+        var line = own[0];
+        if (fig.x >= line.MinX || !SetAsWord(fig, line)) return;
+        var tolerance = Math.Max(EdgeToleranceFloor, EdgeToleranceEms * line.Size);
+        if (blockLines.Where(o => o is { Count: > 0 } && o[0].ColumnRight == line.ColumnRight).SelectMany(o => o!)
+            .Any(l => !ReferenceEquals(l, line) && Math.Abs(l.MinX - fig.x) <= tolerance)) block.Layout = layout with { Align = null };
+    }
 
     private static void MergeFigures(List<Block> blocks, List<List<Line>?> blockLines,
         List<(double y, double x, double w, double h, int op)> figures, TaggingRun run, double usualGap)
@@ -425,6 +533,10 @@ internal static partial class AutoTagger
             {
                 var h = blocks[headerIdx];
                 (h.HeaderFigs ??= new List<(double, int)>()).Add((fig.x, fig.op));
+                // (a picture with the heading's words on both its sides - a word drawn as a bitmap in the gap left for it)
+                h.FigsAmid |= fig.x >= h.TextMinX && blockLines[headerIdx] is { } own && own.Any(l => fig.y < l.Y + l.Size && fig.y + fig.h > l.Y
+                    && l.Frags.Any(f => !string.IsNullOrWhiteSpace(f.Text) && f.X >= fig.x + fig.w - FigureEdgeSlack));
+                StartAtItsPicture(ref h, blockLines, headerIdx, fig);
                 blocks[headerIdx] = h;
                 continue;
             }
@@ -435,13 +547,14 @@ internal static partial class AutoTagger
             {
                 if (blocks[i].Kind != BlockKind.Paragraph || blockLines[i] is not { } lines) continue;
                 foreach (var line in lines)
-                    if (fig.h <= line.Size + 0.5 && fig.y + fig.h > line.Y && fig.y < line.Y + line.Size)
+                    if ((fig.h <= line.Size + 0.5 && fig.y + fig.h > line.Y && fig.y < line.Y + line.Size) || SetAsWord(fig, line))
                     { inlineIdx = i; break; }
             }
             if (inlineIdx >= 0)
             {
                 var b = blocks[inlineIdx];
                 (b.InlineFigs ??= new List<int>()).Add(fig.op);
+                StartAtItsPicture(ref b, blockLines, inlineIdx, fig);
                 blocks[inlineIdx] = b;
                 continue;
             }
@@ -612,15 +725,20 @@ internal static partial class AutoTagger
     // A band at an end of the ruled rows this many times taller than any other, which no column
     // rule reaches, lies outside the table.
     private const double ApartBandFactor = 2.0;
+    // A line of running text between two tables is at least this share of the narrower table's width.
+    private const double ProseShare = 0.5;
 
     /// <summary>Detect a table on a page from its ruling lines: the heights and x positions
     /// whose rules span most of the grid are its row and column edges (a separated-border table
     /// draws one short rule per cell, which add up). Needs at least two cells. Returns the
     /// table's region, its row/column count and its grid lines. The edges of the page's shades (<paramref name="shades"/>)
-    /// bound rows as the rules of a box do.</summary>
+    /// bound rows as the rules of a box do; with the page's <paramref name="lines"/>, two frames set side by side over running
+    /// text are ruled each for itself (see <see cref="SideBySideFrames"/>).</summary>
     private static List<(Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY)> DetectTables(List<PageContentScan.Rule> rules,
-        IReadOnlyList<PageContentScan.Rule>? shades = null)
+        IReadOnlyList<PageContentScan.Rule>? shades = null, List<Line>? lines = null)
     {
+        // Two frames set side by side are ruled each for itself.
+        if (lines is not null && SideBySideFrames(rules, lines) is var (before, after)) return DetectTables(before, shades, lines).Concat(DetectTables(after, shades, lines)).ToList();
         var tables = new List<(Aspose.Pdf.Rectangle, int, int, List<double>, List<double>)>();
         var h = rules.Where(r => r.Horizontal && r.To - r.From >= MinRuleLength).ToList();
         var v = rules.Where(r => !r.Horizontal && r.To - r.From >= MinRuleLength).ToList();
@@ -655,10 +773,23 @@ internal static partial class AutoTagger
         bool Framed(int band, (double L, double R) edges)
             => band >= 0 && band < rows.Count - 1
                && Crossed(rows[band], rows[band + 1], edges.L) && Crossed(rows[band], rows[band + 1], edges.R);
+        // ... and so does a band no column rule crosses that stands between rules of two extents - one starting or ending
+        // a rule's least length from where the other does - and holds running text, a piece of a line half as wide as the
+        // narrower table or wider reaching over a column's edge: the page's text between a table ruled over one width and a table ruled over another, open-sided
+        // or not. (Cards and frames set in rows hold their own text, each within its edges.)
+        bool BetweenTwoExtents(int band)
+        {
+            var (under, over) = (Extent(rows[band]), Extent(rows[band + 1]));
+            if (Math.Abs(under.L - over.L) <= MinRuleLength && Math.Abs(under.R - over.R) <= MinRuleLength) return false;
+            var prose = ProseShare * Math.Min(under.R - under.L, over.R - over.L);
+            return lines is not null && lines.Any(l => l.Running == 0 && l.Y > rows[band] && l.Y + l.Size < rows[band + 1]
+                                                       && l.Frags.Any(f => f.R - f.X >= prose && colCand.Any(c => f.X < c - f.Size && f.R > c + f.Size)));
+        }
         var start = 0;
         for (var i = 1; i < rows.Count - 2; i++)
         {
-            if (Crossed(rows[i], rows[i + 1]) || !Framed(i - 1, Extent(rows[i])) || !Framed(i + 1, Extent(rows[i + 1]))) continue;
+            if (Crossed(rows[i], rows[i + 1])) continue;
+            if (!BetweenTwoExtents(i) && (!Framed(i - 1, Extent(rows[i])) || !Framed(i + 1, Extent(rows[i + 1])))) continue;
             AddTable(rows.GetRange(start, i + 1 - start));
             start = i + 1;
         }
@@ -872,6 +1003,9 @@ internal static partial class AutoTagger
             if (b.Kind == BlockKind.Heading && b.Frame is null)
             {
                 framed = null;
+                // (a heading between a table of contents' entries ends the run: the entries after it are a list of their own,
+                // read after it)
+                toc = null;
                 while (tg.stack.Count > 1 && tg.stack[^1].level >= b.Level)
                     tg.stack.RemoveAt(tg.stack.Count - 1);
                 var parent = tg.stack[^1].container;
@@ -903,6 +1037,9 @@ internal static partial class AutoTagger
     // (an accessible label under the label it draws as an artifact) is no text of the page's.
     private const double MinVisibleTextHeight = 1.0;
 
+    /// <summary>Whether a rectangle stands wholly past a page's left or right edge.</summary>
+    private static bool OffPage(Rectangle rect, Rectangle box) => rect.LLX >= box.URX || rect.URX <= box.LLX;
+
     private static List<Line> CollectLines(Page page)
     {
         var absorber = new TextFragmentAbsorber();
@@ -911,13 +1048,16 @@ internal static partial class AutoTagger
 
         // Snapshot each fragment's geometry once, skipping any with no resolved rectangle.
         var glyphs = new List<Glyph>();
+        // Text set wholly off the page at its side - the facing page of a spread its producer left in the content, past
+        // the page's edge - is no text of the page's: no reader sees it. (A turned page's text is placed as the page is shown.)
+        var seen = page.Rotate == Rotation.None ? page.CropBox : null;
         var sideways = new List<(Glyph Glyph, int Turn)>();
         var slanted = new List<Glyph>();
         foreach (TextFragment f in absorber.TextFragments)
         {
             if (string.IsNullOrWhiteSpace(f.Text)) continue;
             var rect = f.Rectangle;
-            if (rect is null) continue;
+            if (rect is null || (seen is not null && OffPage(rect, seen))) continue;
             // (a negative size turns the glyphs over - under a mirroring scale, on a flipped page: it sets the line as its
             // magnitude does)
             var size = Math.Abs(f.TextState?.FontSize ?? 0);
@@ -926,10 +1066,15 @@ internal static partial class AutoTagger
             else if (Slanted(f.TextState?.Rotation ?? 0)) slanted.Add(glyph);
             else
                 foreach (var (x, r, text) in WidePieces(f, rect, size))
-                    glyphs.Add(glyph with { x = x, r = r, text = text });
+                {
+                    // (a piece running past the page's edge - a word set so large it leaves the page - stands as far as it is seen)
+                    if (seen is null) glyphs.Add(glyph with { x = x, r = r, text = text });
+                    else if (x < seen.URX && r > seen.LLX) glyphs.Add(glyph with { x = Math.Max(x, seen.LLX), r = Math.Min(r, seen.URX), text = text });
+                }
         }
         var stamps = MarginStamps(glyphs, sideways);
         stamps.AddRange(StampsAcross(glyphs, slanted));
+        stamps.AddRange(Shadows(glyphs));
 
         // Group glyphs whose bottom Y is within a small tolerance into one line: of the line's
         // first glyph or of its lowest so far (a bullet set a little below its text, beside a
@@ -965,7 +1110,7 @@ internal static partial class AutoTagger
                 Frags = items.OrderBy(it => it.x).Select(it => (it.x, it.r, it.text, it.y, it.baseline, it.size, it.font)).ToList(),
             });
         }
-        return MergeRaisedFragments(lines.OrderByDescending(l => l.Y).ToList()).Concat(stamps).ToList();
+        return FoldCentredCells(MergeRaisedFragments(MarksToTheirText(PiecesInTheirGaps(lines.OrderByDescending(l => l.Y).ToList())))).Concat(stamps).ToList();
     }
 
     /// <summary>One text fragment's box and text: bottom, left, size, baseline, right, top.</summary>
@@ -1069,6 +1214,9 @@ internal static partial class AutoTagger
     // sits within this share of the line's size above or below it.
     private const double RaisedSizeFactor = 0.9;
     private const double RaisedRiseFactor = 0.6;
+    // A mark closed up to the end of a word of a line of several pieces - a prime, a note's number - is that word's
+    // within this share of the line's size above or below it: the word it touches tells whose it is.
+    private const double MarkRiseFactor = 0.7;
     // Marks set in the line's own size (a revision "r" after a column heading) sit within this
     // share of the size above or below it, each touching the end of one of its words, at most
     // this many characters long.
@@ -1135,6 +1283,81 @@ internal static partial class AutoTagger
                && inked.Skip(1).All(f => f.Size <= RaisedSizeFactor * inked[0].Size);
     }
 
+    // A row a two-line cell is centred on has at least this many pieces of its own; the cell's lines stand within this
+    // share of the type's size over and under the row.
+    private const int MinCentredRowPieces = 3;
+    private const double CentredCellRiseFactor = 0.6;
+    // ... and each of its two lines is a word or two: at most this many of the type's size wide.
+    private const double MaxCentredCellEms = 6;
+
+    /// <summary>Fold a cell of two lines centred on its row into the row: a table's row of several pieces with one short
+    /// piece a little over it and one a little under it, the two starting at one place clear of the row's own pieces (a
+    /// value too long for its column, broken in two and set about the row's line). Read as lines of their own, the two
+    /// halves part the row from the rows over and under it.</summary>
+    private static List<Line> FoldCentredCells(List<Line> lines)
+    {
+        for (var i = lines.Count - 2; i >= 1; i--)
+        {
+            var (over, row, under) = (lines[i - 1], lines[i], lines[i + 1]);
+            if (row.Frags.Count < MinCentredRowPieces || over.Frags.Count != 1 || under.Frags.Count != 1) continue;
+            var (top, foot) = (over.Frags[0], under.Frags[0]);
+            var reach = CentredCellRiseFactor * row.Size;
+            if (Math.Abs(over.Size - row.Size) > NoteMarkSizeStep || Math.Abs(under.Size - row.Size) > NoteMarkSizeStep
+                || over.Y - row.Y > reach || row.Y - under.Y > reach || over.Y <= row.Y || under.Y >= row.Y
+                || Math.Abs(top.X - foot.X) > TouchTolerance
+                || Math.Max(top.R - top.X, foot.R - foot.X) > MaxCentredCellEms * row.Size) continue;
+            var (left, right) = (Math.Min(top.X, foot.X), Math.Max(top.R, foot.R));
+            if (row.Frags.Any(f => f.X < right + row.Size && f.R > left - row.Size)) continue;
+            row.Frags = row.Frags.Append(top).Append(foot).OrderBy(f => f.X).ToList();
+            lines.RemoveAt(i + 1);
+            lines.RemoveAt(i - 1);
+            i--;
+        }
+        return lines;
+    }
+
+    /// <summary>Whether <paramref name="small"/> is a line of text set under <paramref name="line"/> rather than a mark
+    /// beside it: the line is a title - words in much larger type - and the text stands below it, starts within it and is
+    /// longer than it, its type clear of the title's.</summary>
+    private static bool RunsUnder(Line small, Line line)
+        => small.Frags.Count > 0 && line.Frags.Count > 0 && small.Y + small.Size <= line.Y + TouchTolerance && small.MinX < line.Frags[^1].R
+           && line.Size >= TitleSizeFactor * small.Size && line.Frags.Sum(f => f.Text.Count(char.IsLetter)) >= MinTitleLetters
+           && small.Frags[^1].R - small.MinX > line.Frags[^1].R - line.MinX;
+
+    // Two marks stand one over the other after a letter when they share this much (points) of the page across.
+    private const double StackedMarks = 0.5;
+
+    /// <summary>Whether the place after the word of <paramref name="host"/> that <paramref name="mark"/> closes up to is taken
+    /// by text of that line already: an index set under the mark after a formula's letter, the two one over the other - the
+    /// lines of a formula, which stay as they are read.</summary>
+    private static bool Stacked(Line host, (double X, double R, string Text, double Y, double Base, double Size, string? Font) mark)
+        => host.Frags.Any(f => !string.IsNullOrWhiteSpace(f.Text) && Math.Min(f.R, mark.R) - Math.Max(f.X, mark.X) > StackedMarks);
+
+    /// <summary>A mark set smaller than its line and standing an em or more clear of all the line's other text, which
+    /// closes up to the end of a word of another line it is raised or lowered beside, is that line's: a note's number
+    /// raised after the last word of a column's line stands level with the line beside it in the next column, whose text
+    /// it is no part of - read there, the two made a row of two cells.</summary>
+    private static List<Line> MarksToTheirText(List<Line> lines)
+    {
+        foreach (var line in lines)
+            foreach (var mark in line.Frags.Where(f => !string.IsNullOrWhiteSpace(f.Text) && f.Size > 0 && f.Size <= RaisedSizeFactor * line.Size).ToList())
+            {
+                if (line.Frags.Count < 2 || line.Frags.Any(f => f != mark && f.R >= mark.X - line.Size && f.X <= mark.R + line.Size)) continue;
+                // (the wider reach is for a line of several pieces: a word standing alone between two rows - a cell's unit
+                // set at mid height, its mark level with the upper row - is read with its mark as the cell's text where
+                // they stand)
+                var host = lines.Where(l => l != line && mark.Size <= RaisedSizeFactor * l.Size
+                        && Math.Abs(mark.Y - l.Y) <= (l.Frags.Count(f => !string.IsNullOrWhiteSpace(f.Text)) > 1 ? MarkRiseFactor : RaisedRiseFactor) * l.Size
+                        && l.Frags.Any(f => Math.Abs(mark.X - f.R) <= SpaceEms * l.Size) && !Stacked(l, mark))
+                    .OrderBy(l => Math.Abs(mark.Y - l.Y)).FirstOrDefault();
+                if (host is null) continue;
+                line.Frags.Remove(mark);
+                line.MinX = line.Frags.Min(f => f.X);
+                host.Frags = host.Frags.Append(mark).OrderBy(f => f.X).ToList();
+            }
+        return lines;
+    }
+
     /// <summary>Fold a line of smaller text raised or lowered a little beside a line (a
     /// superscript note call, a subscript) into that line: it is part of the line's text, not
     /// a line of its own. So is a list item's label drawn a little off its item's first line.</summary>
@@ -1144,7 +1367,9 @@ internal static partial class AutoTagger
         {
             var small = lines[i];
             var labelled = LabelLine(small);
-            bool Raised(Line l) => (small.Size <= RaisedSizeFactor * l.Size && Math.Abs(small.Y - l.Y) <= RaisedRiseFactor * l.Size)
+            // (a line of text under a title in much larger type, starting within it and running on past its end, is the
+            // text the title heads, not a mark lowered beside it)
+            bool Raised(Line l) => (small.Size <= RaisedSizeFactor * l.Size && Math.Abs(small.Y - l.Y) <= RaisedRiseFactor * l.Size && !RunsUnder(small, l))
                                    || (Math.Abs(small.Y - l.Y) <= AttachedRiseFactor * l.Size && MarksAttached(small, l));
             var host = lines.Where(l => l != small && l.Frags.Count > 0 && small.MinX <= l.Frags[^1].R + l.Size
                     && ((Raised(l) && (small.MinX >= l.MinX - 1 || OpensLine(small, l) || (labelled && HangsBefore(small, l))))

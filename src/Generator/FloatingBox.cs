@@ -194,7 +194,7 @@ public partial class FloatingBox : BaseParagraph
                 var y = firstBaseline + pitch * i;
                 if (col == 0) contentHeight = y;
                 var (resName, hex) = Text.Type0FontEmbedder.Embed(
-                    fontDict, ttf, "Times New Roman", line, stripSpacesInBaseFont: true);
+                    fontDict, ttf, "Times New Roman", Text.BidiReorderer.HebrewToVisual(line), stripSpacesInBaseFont: true);
                 b.BeginText();
                 b.SetFont(resName, size);
                 b.SetTextMatrix(1, 0, 0, -1, 0, y);

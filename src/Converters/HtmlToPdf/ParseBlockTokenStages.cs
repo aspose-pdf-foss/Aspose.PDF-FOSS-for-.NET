@@ -65,6 +65,7 @@ internal static partial class HtmlToPdfConverter
                 pb.blocks[^1].Text += " ";
             pb.blocks.Add(BuildInputBlock(tok.Attributes, pb.styleStack.Peek(),
                 pb.controlBoxes, multiline: true, sheet: pb.css, tag: "textarea"));
+            pb.blocks[^1].InputLabel = ControlLabel(pb, tok.Attributes);
             if (pb.controlBoxes)
             {
                 pb.blocks[^1].InlineRunId = pb.inlineRunId;
@@ -95,6 +96,7 @@ internal static partial class HtmlToPdfConverter
             tok.Attributes?.TryGetValue("name", out selNm);
             tok.Attributes?.TryGetValue("id", out selId);
             pb.selectName = !string.IsNullOrEmpty(selNm) ? selNm : selId;
+            pb.selectLabel = ControlLabel(pb, tok.Attributes);
             string? selStyle = null;
             tok.Attributes?.TryGetValue("style", out selStyle);
             (pb.selectWidthPx, _) = ParseInputSize(selStyle);
@@ -404,9 +406,10 @@ internal static partial class HtmlToPdfConverter
         pb.openColorRuns = new Stack<(int depth, int start, Color c, Color? prev)>();
         pb.rawSizeRuns = new List<(int start, int end, double pt)>();
         pb.openSizeRuns = new Stack<(int depth, int start, double pt)>();
+        pb.rawRiseRuns = new List<(int start, int end, double pt)>();
         pb.rawFamilyRuns = new List<(int start, int end, string fam)>();
         pb.openFamilyRuns = new Stack<(int depth, int start, string fam)>();
-        pb.openSubSupRuns = new Stack<int>();
+        pb.openSubSupRuns = new Stack<(int start, double sheetPt)>();
         pb.openBdoRuns = new Stack<(int start, bool rtl)>();
         pb.bgSpans = new Stack<(int idx, Color c, double w, double frac, double padT, double padB, double padL, int depth)>();
         pb.rawDecorRuns = new List<(int start, int end, int kind, Color? c)>();
@@ -897,7 +900,7 @@ internal static partial class HtmlToPdfConverter
     /// `span` does - the reference makes no distinction between the two.</summary>
     private static void OpenInlineClassTypographyRuns(ParseBlocksState pb, Token tok)
     {
-        if (tok.IsSelfClosing || pb.css is null || pb.tagCmp.ToLowerInvariant() is not ("span" or "label")) return;
+        if (tok.IsSelfClosing || pb.css is null || !(pb.tagCmp.ToLowerInvariant() is "span" || IsInlineTextBox(pb.tagCmp))) return;
         var clsNames = tok.Attributes is { } clsAttrs && clsAttrs.TryGetValue("class", out var cls) ? cls : null;
         double sizePt = 0;
         var bold = false;
@@ -930,6 +933,11 @@ internal static partial class HtmlToPdfConverter
             pb.styleBoldSpanDepths.Push(pb.spanDepth);
         }
     }
+
+    /// <summary>The inline elements that, like a label, take a depth of their own so the runs their sheet rules open
+    /// close on their own end tag: the label, and the phrase elements a sheet dresses as code (`code { font-family:
+    /// "Courier New" }` sets the element's words in that face, the words either side in the paragraph's).</summary>
+    private static bool IsInlineTextBox(string tag) => tag.ToLowerInvariant() is "label" or "code" or "kbd" or "samp" or "tt";
 
     /// <summary>The sheet rules addressing an inline span or label, least specific first so a later one's value
     /// stands: its type rule, the two-part rules the open blocks hook (`li span`), its class rules (the first

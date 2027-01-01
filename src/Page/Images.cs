@@ -46,6 +46,7 @@ public sealed partial class Page
             bwStamp.DisplayHeight = ia.rect.Height;
             bwStamp.CompensatePageRotation = compensateRotation;
             bwStamp.ClipBox = clip;
+            bwStamp.DescribedSource = ia.imageData;
             bwStamp.ApplyTo(this);
             return;
         }
@@ -74,6 +75,7 @@ public sealed partial class Page
         ia.stamp.DisplayHeight = ia.dh;
         ia.stamp.CompensatePageRotation = compensateRotation;
         ia.stamp.ClipBox = clip;
+        ia.stamp.DescribedSource = ia.imageData;
         ia.stamp.ApplyTo(this);
     }
 

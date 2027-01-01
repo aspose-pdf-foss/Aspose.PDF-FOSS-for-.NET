@@ -93,34 +93,34 @@ public class AutoTagWrappedCellTests
     public void ACellsLinesWrappedOverTheLineHoldingItsRowsFiguresAreThatRow()
     {
         var content = "BT /F2 11 Tf 56.69 530.6 Td (Net sales of the top products in the second quarter) Tj ET\n"
-                      + Line(488.72, "Brands", "Business Franchise", "Indication", "USD m", "% change", "USD m", "% change", "USD m")
+                      + Line(488.72, "Brands", "Workshop Division", "Indication", "USD m", "% change", "USD m", "% change", "USD m")
                       + "0.5 w 56.69 484.5 m 765.7 484.5 l S\n"
-                      + Line(475.72, "Gilenya", "Neuroscience", "Relapsing multiple sclerosis", "468", "-2", "398", "6", "866")
-                      + Line(462.72, null, null, "Psoriasis, ankylosing")
-                      + Line(451.72, null, "Immunology, Hepatology", "spondylitis and")
-                      + Line(440.72, "Cosentyx", "and Dermatology", "psoriatic arthritis", "409", "33", "292", "53", "701")
-                      + Line(427.72, null, null, "Age-related")
-                      + Line(416.72, "Lucentis", "Ophthalmology", "macular degeneration", "515", "4", "515", "8", "515")
-                      + Line(403.72, "Tasigna", "Oncology", "Chronic myeloid leukemia", "219", "6", "269", "2", "488")
-                      + Line(390.72, null, null, "Chronic myeloid")
-                      + Line(379.72, "Gleevec/Glivec", "Oncology", "leukemia and GIST", "109", "-39", "307", "-10", "416")
-                      + Line(366.72, null, null, "Carcinoid tumors")
-                      + Line(355.72, "Sandostatin", "Oncology", "and Acromegaly", "208", "0", "191", "-4", "399")
-                      + Line(342.72, "Exjade/Jadenu", "Oncology", "Chronic iron overload", "137", "5", "152", "8", "289");
+                      + Line(475.72, "Belmora", "Glassware etc", "Tall jugs for cold drinks", "536", "-2", "796", "6", "633")
+                      + Line(462.72, null, null, "Carved bowls, wicker")
+                      + Line(451.72, null, "Woodenware, Basketry", "hampers and")
+                      + Line(440.72, "Norvelix", "and Needlework", "linen tablecloth", "509", "77", "292", "17", "804")
+                      + Line(427.72, null, null, "Porch and")
+                      + Line(416.72, "Veltoris", "Lamps & Lights", "window lanterns, lit", "141", "4", "141", "8", "141")
+                      + Line(403.72, "Karvena", "Pottery", "Glazed stoneware teapots", "249", "6", "239", "2", "566")
+                      + Line(390.72, null, null, "Glazed stoneware")
+                      + Line(379.72, "Fendrel/Fendil", "Pottery", "teapots and cups", "409", "-79", "708", "-40", "543")
+                      + Line(366.72, null, null, "Painted saucers")
+                      + Line(355.72, "Halvorestin", "Pottery", "and milk jugs", "206", "0", "494", "-5", "799")
+                      + Line(342.72, "Orvale/Tadenor", "Pottery", "Round oven dishes", "478", "5", "412", "8", "269");
         using var doc = Tag(Build(content));
         var rows = doc.TaggedContent.StructTreeRootElement.FindElements<TableTRElement>(true)
             .Select(tr => tr.ChildElements.OfType<StructureElement>().Where(c => c is TableTDElement or TableTHElement).Select(Text).ToList())
             .ToList();
 
-        var cosentyx = Assert.Single(rows, r => r.Contains("Cosentyx"));
-        Assert.Contains("Immunology, Hepatology and Dermatology", cosentyx);
-        Assert.Contains("Psoriasis, ankylosing spondylitis and psoriatic arthritis", cosentyx);
-        Assert.Contains("409", cosentyx);
-        var lucentis = Assert.Single(rows, r => r.Contains("Lucentis"));
-        Assert.Contains("Age-related macular degeneration", lucentis);
-        Assert.Contains("Chronic myeloid leukemia and GIST", Assert.Single(rows, r => r.Contains("Gleevec/Glivec")));
+        var norvelix = Assert.Single(rows, r => r.Contains("Norvelix"));
+        Assert.Contains("Woodenware, Basketry and Needlework", norvelix);
+        Assert.Contains("Carved bowls, wicker hampers and linen tablecloth", norvelix);
+        Assert.Contains("509", norvelix);
+        var veltoris = Assert.Single(rows, r => r.Contains("Veltoris"));
+        Assert.Contains("Porch and window lanterns, lit", veltoris);
+        Assert.Contains("Glazed stoneware teapots and cups", Assert.Single(rows, r => r.Contains("Fendrel/Fendil")));
         // No row holds a wrapped cell's lines alone.
-        Assert.DoesNotContain(rows, r => r.Contains("Psoriasis, ankylosing") || r.Contains("Age-related"));
+        Assert.DoesNotContain(rows, r => r.Contains("Carved bowls, wicker") || r.Contains("Porch and"));
     }
 
     /// <summary>The rows of <paramref name="doc"/>'s tables, each the texts of its cells.</summary>
@@ -134,92 +134,92 @@ public class AutoTagWrappedCellTests
         => System.FormattableString.Invariant($"0.4 w 56.69 {baseline - 1.4} m 771.02 {baseline - 1.4} l S\n");
 
     private static string Heading()
-        => Line(488.72, "Brands", "Business Franchise", "Indication", "USD m", "% change", "USD m", "% change", "USD m") + RuleUnder(488.72);
+        => Line(488.72, "Brands", "Workshop Division", "Indication", "USD m", "% change", "USD m", "% change", "USD m") + RuleUnder(488.72);
 
     [Fact]
     public void ARowLeavingItsFirstFiguresEmptyUnderARuleThroughTheDescendersOfTheRowAboveIsARowOfItsOwn()
     {
         // The rows over it wrap their indications over two lines; the rule under Galvus runs through its descenders.
         var content = Heading()
-                      + Line(475.72, "Tasigna", "Oncology", "Chronic myeloid leukemia", "219", "6", "269", "2", "488") + RuleUnder(475.72)
-                      + Line(462.72, null, null, "Chronic myeloid")
-                      + Line(451.72, "Gleevec/Glivec", "Oncology", "leukemia and GIST", "109", "-39", "307", "-10", "416") + RuleUnder(451.72)
-                      + Line(438.72, null, null, "Carcinoid tumors")
-                      + Line(427.72, "Sandostatin", "Oncology", "and Acromegaly", "208", "0", "191", "-4", "399") + RuleUnder(427.72)
-                      + Line(414.72, "Afinitor/Votubia", "Oncology", "Breast cancer / TSC", "242", "15", "166", "-7", "408") + RuleUnder(414.72)
-                      + Line(401.72, "Galvus Group", "Established Medicines", "Diabetes", null, null, "332", "7", "332") + RuleUnder(401.72)
-                      + Line(388.72, "Tafinlar + Mekinist", "Oncology", "Melanoma", "115", "34", "169", "25", "284") + RuleUnder(388.72)
-                      + Line(375.72, "Exjade/Jadenu", "Oncology", "Chronic iron overload", "137", "5", "152", "8", "289") + RuleUnder(375.72);
+                      + Line(475.72, "Karvena", "Pottery", "Glazed stoneware teapots", "249", "6", "239", "2", "566") + RuleUnder(475.72)
+                      + Line(462.72, null, null, "Glazed stoneware")
+                      + Line(451.72, "Fendrel/Fendil", "Pottery", "teapots and cups", "409", "-79", "708", "-40", "543") + RuleUnder(451.72)
+                      + Line(438.72, null, null, "Painted saucers")
+                      + Line(427.72, "Halvorestin", "Pottery", "and milk jugs", "206", "0", "494", "-5", "799") + RuleUnder(427.72)
+                      + Line(414.72, "Meridor/Solubia", "Pottery", "Butter dish / tray", "252", "41", "433", "-8", "506") + RuleUnder(414.72)
+                      + Line(401.72, "Corvus Group", "Long-standing Wares", "Buckets", null, null, "772", "7", "772") + RuleUnder(401.72)
+                      + Line(388.72, "Rafenor + Bekalist", "Pottery", "Flowerpot", "441", "75", "439", "21", "265") + RuleUnder(388.72)
+                      + Line(375.72, "Orvale/Tadenor", "Pottery", "Round oven dishes", "478", "5", "412", "8", "269") + RuleUnder(375.72);
         using var doc = Tag(Build(content));
         var rows = Rows(doc);
 
-        var galvus = Assert.Single(rows, r => r.Any(c => c.Contains("Galvus Group")));
-        Assert.DoesNotContain(galvus, c => c.Contains("Afinitor"));
-        Assert.Contains("332", galvus);
-        Assert.Contains("Breast cancer / TSC", Assert.Single(rows, r => r.Any(c => c.Contains("Afinitor/Votubia"))));
+        var corvus = Assert.Single(rows, r => r.Any(c => c.Contains("Corvus Group")));
+        Assert.DoesNotContain(corvus, c => c.Contains("Meridor"));
+        Assert.Contains("772", corvus);
+        Assert.Contains("Butter dish / tray", Assert.Single(rows, r => r.Any(c => c.Contains("Meridor/Solubia"))));
     }
 
     [Fact]
     public void ARowWhoseCellWrapsOverItEndingARunOfRowsKeepsTheWrappedLine()
     {
-        // "Immune" stands over the row's line; the row under it leaves its first figures empty, so the rows set alike end
+        // "Narrow" stands over the row's line; the row under it leaves its first figures empty, so the rows set alike end
         // with the wrapped row.
         var content = Heading()
-                      + Line(475.72, "Tafinlar + Mekinist", "Oncology", "Melanoma", "115", "34", "169", "25", "284") + RuleUnder(475.72)
-                      + Line(462.72, "Exjade/Jadenu", "Oncology", "Chronic iron overload", "137", "5", "152", "8", "289") + RuleUnder(462.72)
-                      + Line(449.72, null, null, "Immune")
-                      + Line(438.72, "Promacta/Revolade", "Oncology", "thrombocytopenic purpura", "147", "35", "145", "42", "292") + RuleUnder(438.72)
-                      + Line(425.72, "Xolair", "Respiratory", "Asthma", null, null, "261", "12", "261") + RuleUnder(425.72)
-                      + Line(412.72, "Diovan Group", "Established Medicines", "Hypertension", "20", "-5", "224", "0", "244") + RuleUnder(412.72)
-                      + Line(399.72, "Exforge Group", "Established Medicines", "Hypertension", "5", "0", "245", "2", "250") + RuleUnder(399.72);
+                      + Line(475.72, "Rafenor + Bekalist", "Pottery", "Flowerpot", "441", "75", "439", "21", "265") + RuleUnder(475.72)
+                      + Line(462.72, "Orvale/Tadenor", "Pottery", "Round oven dishes", "478", "5", "412", "8", "269") + RuleUnder(462.72)
+                      + Line(449.72, null, null, "Narrow")
+                      + Line(438.72, "Cromalta/Nevolane", "Pottery", "earthenware candlestick", "458", "71", "451", "52", "292") + RuleUnder(438.72)
+                      + Line(425.72, "Zorain", "Stationery", "Folders", null, null, "234", "42", "234") + RuleUnder(425.72)
+                      + Line(412.72, "Kaovan Group", "Long-standing Wares", "Kitchenware", "20", "-1", "225", "0", "255") + RuleUnder(412.72)
+                      + Line(399.72, "Axterge Group", "Long-standing Wares", "Kitchenware", "5", "0", "251", "2", "210") + RuleUnder(399.72);
         using var doc = Tag(Build(content));
         var rows = Rows(doc);
 
-        var promacta = Assert.Single(rows, r => r.Any(c => c.Contains("Promacta/Revolade")));
-        Assert.Contains("Immune thrombocytopenic purpura", promacta);
-        Assert.DoesNotContain(rows, r => r.Any(c => c == "Immune"));
+        var cromalta = Assert.Single(rows, r => r.Any(c => c.Contains("Cromalta/Nevolane")));
+        Assert.Contains("Narrow earthenware candlestick", cromalta);
+        Assert.DoesNotContain(rows, r => r.Any(c => c == "Narrow"));
     }
 
     [Fact]
     public void RowsWhoseCellsWrapOverThemOneAfterAnotherAreRowsOfOneTable()
     {
         // Each row's cells wrap over lines above its own, a wrapped line of the franchise running on into the
-        // indication's text ("Immunology, Hepatology " ends where "TRAPS" starts).
+        // indication's text ("Woodenware, Basketry " ends where "MAPLE" starts).
         var content = Heading()
-                      + Line(475.72, "Entresto", "Cardio-Metabolic", "Chronic Heart Failure", "129", "95", "110", "145", "239") + RuleUnder(475.72)
-                      + Line(462.72, "Votrient", "Oncology", "Renal cell carcinoma", "108", "1", "111", "11", "219") + RuleUnder(462.72)
-                      + Line(449.72, null, null, "Reduction of elevated")
-                      + Line(438.72, "Travoprost Group", "Ophthalmology", "intraocular pressure", "50", "2", "84", "-13", "134") + RuleUnder(438.72)
-                      + Line(425.72, null, null, "Auto-inflammatory (CAPS,")
-                      + Line(414.72, null, "Immunology, Hepatology ", "TRAPS, HIDS/MKD, FMF,")
-                      + Line(403.72, "Ilaris", "and Dermatology", "SJIA, AOSD and Gout)", "61", "30", "71", "38", "132") + RuleUnder(403.72)
-                      + Line(390.72, null, "Immunology, Hepatology ", null)
-                      + Line(379.72, "Neoral/Sandimmun(e)", "and Dermatology", "Transplantation", "7", "-30", "113", "-5", "120") + RuleUnder(379.72);
+                      + Line(475.72, "Infresco", "Garden Benches", "Folding Oak Chairs", "429", "91", "440", "451", "279") + RuleUnder(475.72)
+                      + Line(462.72, "Moltrien", "Pottery", "Large salad bowls", "406", "1", "444", "44", "249") + RuleUnder(462.72)
+                      + Line(449.72, null, null, "Shades of plaited")
+                      + Line(438.72, "Lanoprism Group", "Lamps & Lights", "straw and paper", "10", "2", "65", "-47", "475") + RuleUnder(438.72)
+                      + Line(425.72, null, null, "Hand-finished set (OAK,")
+                      + Line(414.72, null, "Woodenware, Basketry ", "MAPLE, CANE/REED, FIR,")
+                      + Line(403.72, "Elorin", "and Needlework", "PINE, BEECH and Wool)", "34", "70", "84", "76", "472") + RuleUnder(403.72)
+                      + Line(390.72, null, "Woodenware, Basketry ", null)
+                      + Line(379.72, "Reonal/Candismun(e)", "and Needlework", "Picture frames", "7", "-70", "447", "-1", "420") + RuleUnder(379.72);
         using var doc = Tag(Build(content));
         var rows = Rows(doc);
 
-        var ilaris = Assert.Single(rows, r => r.Any(c => c.Contains("Ilaris")));
-        Assert.Contains("Immunology, Hepatology and Dermatology", ilaris);
-        Assert.Contains("Auto-inflammatory (CAPS, TRAPS, HIDS/MKD, FMF, SJIA, AOSD and Gout)", ilaris);
-        Assert.Contains("Immunology, Hepatology and Dermatology", Assert.Single(rows, r => r.Any(c => c.Contains("Neoral"))));
+        var elorin = Assert.Single(rows, r => r.Any(c => c.Contains("Elorin")));
+        Assert.Contains("Woodenware, Basketry and Needlework", elorin);
+        Assert.Contains("Hand-finished set (OAK, MAPLE, CANE/REED, FIR, PINE, BEECH and Wool)", elorin);
+        Assert.Contains("Woodenware, Basketry and Needlework", Assert.Single(rows, r => r.Any(c => c.Contains("Reonal"))));
     }
 
     [Fact]
     public void ANumberWhoseThousandsASpacePartsIsOneCell()
     {
-        // The totals set their thousands apart by a space, each group a string of its own ("2" and "434", the second a
+        // The totals set their thousands apart by a space, each group a string of its own ("2" and "575", the second a
         // digit and a space on, at 10 pt).
         var content = Heading()
-                      + Line(475.72, "Top 20 products total", null, null, "2 434", "10", "4 394", "9", "6 828") + RuleUnder(475.72)
-                      + Line(462.72, "Rest of portfolio", null, null, "589", "4", "1 459", "2", "2 048") + RuleUnder(462.72)
-                      + Line(449.72, "Total Division sales", null, null, "3 023", "9", "5 853", "7", "8 876") + RuleUnder(449.72);
-        foreach (var number in new[] { "2 434", "4 394", "6 828", "1 459", "2 048", "3 023", "5 853", "8 876" })
+                      + Line(475.72, "First 20 brands total", null, null, "2 575", "40", "5 795", "9", "3 626") + RuleUnder(475.72)
+                      + Line(462.72, "Rest of portfolio", null, null, "169", "4", "4 519", "2", "2 056") + RuleUnder(462.72)
+                      + Line(449.72, "Total sales of all", null, null, "7 027", "9", "1 617", "7", "6 683") + RuleUnder(449.72);
+        foreach (var number in new[] { "2 575", "5 795", "3 626", "4 519", "2 056", "7 027", "1 617", "6 683" })
             content = content.Replace($"({number})", $"({number[0]}) Tj 0.834 0 Td ({number[2..]})");
         using var doc = Tag(Build(content));
         var rows = Rows(doc);
 
-        var top = Assert.Single(rows, r => r.Any(c => c.Contains("Top 20 products total")));
-        Assert.Contains(top, c => c.Replace(" ", "") == "2434");
-        Assert.Contains("10", top);
+        var top = Assert.Single(rows, r => r.Any(c => c.Contains("First 20 brands total")));
+        Assert.Contains(top, c => c.Replace(" ", "") == "2575");
+        Assert.Contains("40", top);
     }
 }

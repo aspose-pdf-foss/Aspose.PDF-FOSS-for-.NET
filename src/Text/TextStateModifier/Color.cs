@@ -40,6 +40,7 @@ internal sealed partial class TextStateModifier
         LastForegroundColorApplied = false;
         var reader = page.Reader;
         if (reader is null) return;
+        page.TakeInheritedResources();
 
         if (ModifyForegroundColorInFormXObjects(page.Dict, reader, text, color, targetY, targetX,
                 1, 0, 0, 1, 0, 0, nearestX, renderingMode))
@@ -184,13 +185,14 @@ internal sealed partial class TextStateModifier
                 var strBytes = t.BytesValue;
                 if (strBytes is not null)
                 {
-                    arrTexts.Append(DecodeTextString(strBytes, fc.currentToUnicode));
+                    arrTexts.Append(DecodeTextString(strBytes, fc.currentToUnicode, fc.currentCodes));
                     fc.tjItems.Add(strBytes);
                 }
             }
             else if (t.Kind == TokenKind.Integer) fc.tjItems.Add((double)t.IntValue);
             else if (t.Kind == TokenKind.Real) fc.tjItems.Add(t.RealValue);
         }
+        fc.arrayDecoded = arrTexts.ToString();
         fc.operands.Add((TokenKind.ArrayStart, new PdfString(
             Cp1252.GetBytes(arrTexts.ToString())), startPos, (int)fc.lexer.Position));
         return true;
@@ -332,12 +334,12 @@ internal sealed partial class TextStateModifier
 
     private static byte[]? SplitShowRunTJ(byte[] original, int arrStart, int arrEnd,
         string text, string beforeOps, string afterOps,
-        Dictionary<int, string>? toUnicode, int occurrenceCharIndex = -1)
+        Dictionary<int, string>? toUnicode, ShowCodespace? codes, int occurrenceCharIndex = -1)
     {
         if (arrEnd <= arrStart || arrEnd > original.Length) return null;
 
         // (isString, byteStart, byteEnd, charStart, charLen) in array order.
-        var (items, chars) = ScanTjItems(original, arrStart, arrEnd, toUnicode);
+        var (items, chars) = ScanTjItems(original, arrStart, arrEnd, toUnicode, codes);
         if (items is null) return null;
 
         var whole = new StringBuilder(chars);
@@ -346,7 +348,7 @@ internal sealed partial class TextStateModifier
             if (!it.isString) continue;
             var raw = new byte[it.end - it.start];
             Array.Copy(original, it.start, raw, 0, raw.Length);
-            whole.Append(DecodeTextString(raw, toUnicode));
+            whole.Append(DecodeTextString(raw, toUnicode, codes));
         }
         var all = whole.ToString();
         // The caller identifies WHICH occurrence belongs to the segment being recoloured;

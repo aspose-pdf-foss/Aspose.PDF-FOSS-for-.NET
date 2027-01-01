@@ -231,12 +231,32 @@ internal static partial class HtmlToPdfConverter
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var hrWv))
             hrWidthFrac = hrWv / 100.0;
+        // The styled flow: the margins the sheet's rules state for the rule stand in place of the UA's half em, and
+        // a rule inside a block of a stated width spans that width (Chrome: `.page hr { margin-top: 8px;
+        // margin-bottom: 12px }` stands 6 pt under the line above and 9 over the next; in a `width: 180px` block the
+        // rule is 135 pt long).
+        var hrMarginsStated = false;
+        var hrBoxWidthPt = 0.0;
+        if (IsStyledFlow(pb))
+        {
+            if (pb.css is not null && SheetRuleFor(pb, tok, "hr") is { } hrRule)
+            {
+                var hrDecls = string.Concat(hrRule.Where(kv => kv.Key.StartsWith("margin", StringComparison.Ordinal))
+                    .Select(kv => kv.Key + ":" + StripImportant(kv.Value) + ";"));
+                var hrBox = ParseInlineMarginBox(hrDecls, pb.styleStack.Peek().FontSize);
+                if (hrRule.ContainsKey("margin") || hrRule.ContainsKey("margin-top")) { hrMarginTop = Math.Max(0, hrBox.top); hrMarginsStated = true; }
+                if (hrRule.ContainsKey("margin") || hrRule.ContainsKey("margin-bottom")) { hrMarginBottom = Math.Max(0, hrBox.bottom); hrMarginsStated = true; }
+            }
+            if (pb.styleStack.Peek() is { WidthOwn: true, WidthPx: > 0 } hrHostBox) hrBoxWidthPt = hrHostBox.WidthPx * PxPt;
+        }
         pb.blocks.Add(new Block
         {
             Text = "",
             FontSize = pb.styleStack.Peek().FontSize,
             FontRes = "F1",
             WidthFrac = hrWidthFrac,
+            RuleMarginsStated = hrMarginsStated,
+            RuleBoxWidthPt = hrBoxWidthPt,
             MarginTop = hrMarginTop,
             MarginBottom = hrMarginBottom,
             // Not IsHardBreak: a rule is drawn content, so it must
@@ -420,6 +440,7 @@ internal static partial class HtmlToPdfConverter
             pb.blocks.Add(BuildInputBlock(tok.Attributes, pb.styleStack.Peek(), pb.controlBoxes,
                 sheet: pb.css, tag: "input"));
             pb.blocks[^1].CtlLineId = pb.ctlLineId;
+            pb.blocks[^1].InputLabel = ControlLabel(pb, tok.Attributes);
             if (pb.ctlLineId != 0) pb.blocks[^1].InputColumns = InputSizeAttribute(tok.Attributes);
             if (pb.controlBoxes)
             {
@@ -438,6 +459,7 @@ internal static partial class HtmlToPdfConverter
                 IsCheckbox = true,
                 Checked = tok.Attributes?.ContainsKey("checked") == true,
                 InputName = ControlFieldName(tok.Attributes),
+                InputLabel = ControlLabel(pb, tok.Attributes),
                 InputReadOnly = ControlLocked(tok.Attributes),
                 FontSize = st.FontSize,
                 FontRes = st.FontRes,

@@ -20,8 +20,9 @@ using Aspose.Pdf.Converters.PsToPdf;
 /// them), the line-style parameters, sampled images and stencils in every operator
 /// spelling, and text: the standard fourteen faces referenced by name, any other face
 /// outlined into a Type 3 font from its own program, fonts whose glyphs the program
-/// draws itself, and character paths. The page is the default size unless
-/// <c>setpagedevice</c> asks otherwise.
+/// draws itself, and character paths. The page is the default size unless the job says otherwise: by the
+/// medium its header comments declare, by a bounding box there that the default sheet cannot hold, or -
+/// over both - by <c>setpagedevice</c>.
 ///
 /// Also supported: tiling patterns, coloured and uncoloured; composite fonts under
 /// both the escape rule and the two-byte rule; and the outline of a stroke, which a
@@ -42,6 +43,7 @@ internal static class PsToPdfConverter
         source = EncapsulatedSection(source ?? new byte[0]);
         var graphics = new PsGraphics();
         ApplyEncapsulatedExtent(graphics, source);
+        ApplyDeclaredSheet(graphics, source);
         // A spool file may hold several print jobs, each opened by the printer's exit escape and a PJL header: each
         // runs as a job of its own - a fresh interpreter on the same run of pages - so a fault in one ends that job,
         // not the ones after it.
@@ -200,6 +202,56 @@ internal static class PsToPdfConverter
         graphics.ResizePage(hiX - loX, hiY - loY);
         graphics.State.Ctm = PsMatrix.Translation(-loX, -loY);
     }
+
+    /// <summary>The medium a conforming job declares for its pages: <c>%%DocumentMedia: name width height ...</c>,
+    /// the first when it lists several.</summary>
+    private static readonly Regex DocumentMediaComment = new(
+        @"^%%DocumentMedia:[ \t]*\S+[ \t]+([\d.]+)[ \t]+([\d.]+)", RegexOptions.Multiline, RegexLimits.Timeout);
+
+    /// <summary>The bounding box in fractions of a point, which a job may give beside the whole-number one or alone.</summary>
+    private static readonly Regex HiResBoundingBoxComment = new(
+        @"^%%HiResBoundingBox:\s*(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)",
+        RegexOptions.Multiline, RegexLimits.Timeout);
+
+    /// <summary>How far a whole-number bounding box may reach past the default sheet and still be that sheet's:
+    /// the box is rounded outward, so an A4 job states 596 for 595.28.</summary>
+    private const double SheetSlack = 1;
+
+    /// <summary>The largest sheet side a header comment is believed for, in points: 200 inches, the limit of a
+    /// page a reader lays out.</summary>
+    private const double LargestSheetSide = 14400;
+
+    /// <summary>Size the page of a job that is no encapsulated artwork from its own header: to the medium it
+    /// declares, or - declaring none - to its bounding box when the default sheet would cut its marks off. A job
+    /// whose marks the default sheet holds keeps that sheet, and <c>setpagedevice</c> still overrides either.</summary>
+    private static void ApplyDeclaredSheet(PsGraphics graphics, byte[] source)
+    {
+        var header = Compat.Latin1.GetString(source, 0, Math.Min(source.Length, HeaderScanBytes));
+        if (SafeRegex.IsMatch(EncapsulatedHeader, header)) return;
+        var media = SafeRegex.Match(DocumentMediaComment, header);
+        if (media.Success && Number(media, 1, out var width) && Number(media, 2, out var height)
+            && IsSheetSide(width) && IsSheetSide(height))
+        {
+            graphics.ResizePage(width, height);
+            return;
+        }
+
+        var box = SafeRegex.Match(HiResBoundingBoxComment, header);
+        if (!box.Success) box = SafeRegex.Match(BoundingBoxComment, header);
+        if (!box.Success || !Number(box, 1, out var loX) || !Number(box, 2, out var loY)
+            || !Number(box, 3, out var hiX) || !Number(box, 4, out var hiY))
+            return;
+        if (hiX <= PsGraphics.DefaultPageWidth + SheetSlack && hiY <= PsGraphics.DefaultPageHeight + SheetSlack) return;
+        // The job addresses its sheet from the origin: the sheet reaches as far as the marks do, and a box
+        // that starts below or left of the origin moves the origin in.
+        var left = Math.Min(loX, 0);
+        var bottom = Math.Min(loY, 0);
+        if (!IsSheetSide(hiX - left) || !IsSheetSide(hiY - bottom)) return;
+        graphics.ResizePage(hiX - left, hiY - bottom);
+        if (left < 0 || bottom < 0) graphics.State.Ctm = PsMatrix.Translation(-left, -bottom);
+    }
+
+    private static bool IsSheetSide(double points) => points > 0 && points <= LargestSheetSide;
 
     private static bool Number(Match match, int group, out double value) =>
         double.TryParse(match.Groups[group].Value, NumberStyles.Float,

@@ -140,10 +140,53 @@ namespace Aspose.Pdf.Printing
                 nativeSettings.PrinterName = printerSettings.PrinterName;
         }
 
-        /// <summary>Copies System.Drawing printer settings into an Aspose set.</summary>
+        /// <summary>Copies System.Drawing printer settings into an Aspose set: the job's own fields, and of the
+        /// default page what the caller changed there - a tray, an orientation, a paper.</summary>
         public static PrinterSettings ToAsposePrinterSettings(this NativePrinterSettings nativeSettings)
         {
             if (nativeSettings is null) throw new ArgumentNullException(nameof(nativeSettings));
+            var settings = JobFieldsOf(nativeSettings);
+            CopyChangedPageDefaults(nativeSettings, settings.DefaultPageSettings);
+            return settings;
+        }
+
+        /// <summary>
+        /// What the caller set on the default page of System.Drawing settings goes over to the Aspose ones; what the
+        /// driver reports of itself is left unsaid. A System.Drawing default page always answers with a tray, a paper
+        /// and margins - the driver's when nobody chose - and written across as chosen they would override the job
+        /// in ways nobody asked for: margins of the driver's inch become margins the job was given. So each value is
+        /// held against the same printer's untouched defaults. Dropped whole, as they were, a job sent to "tray 2,
+        /// landscape" printed from the default tray, upright.
+        /// </summary>
+        /// <remarks>
+        /// Only where there are printers to ask: a default page answers from the printer subsystem, which only
+        /// Windows has. Asked elsewhere, the comparison did not come back empty - it failed loading the system's
+        /// print libraries, and took with it a conversion that had copied the job's own fields on any host.
+        /// </remarks>
+        private static void CopyChangedPageDefaults(NativePrinterSettings nativeSettings, PageSettings target)
+        {
+            if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows)) return;
+            if (!nativeSettings.IsValid) return;
+            var asked = nativeSettings.DefaultPageSettings;
+            var own = new NativePrinterSettings { PrinterName = nativeSettings.PrinterName }.DefaultPageSettings;
+            if (asked.PaperSource.RawKind != own.PaperSource.RawKind) target.PaperSource = asked.PaperSource.ToAsposePaperSource();
+            if (asked.Landscape != own.Landscape) target.Landscape = asked.Landscape;
+            if (asked.Color != own.Color) target.Color = asked.Color;
+            if (!SamePaper(asked.PaperSize, own.PaperSize)) target.PaperSize = asked.PaperSize.ToAsposePaperSize();
+            if (!asked.Margins.Equals(own.Margins))
+                target.Margins = new Devices.Margins(asked.Margins.Left, asked.Margins.Right, asked.Margins.Top, asked.Margins.Bottom);
+            if (!SameResolution(asked.PrinterResolution, own.PrinterResolution))
+                target.PrinterResolution = asked.PrinterResolution.ToAsposePrinterResolution();
+        }
+
+        private static bool SamePaper(NativePaperSize one, NativePaperSize other) =>
+            one.RawKind == other.RawKind && one.Width == other.Width && one.Height == other.Height;
+
+        private static bool SameResolution(NativePrinterResolution one, NativePrinterResolution other) =>
+            one.Kind == other.Kind && one.X == other.X && one.Y == other.Y;
+
+        private static PrinterSettings JobFieldsOf(NativePrinterSettings nativeSettings)
+        {
             return new PrinterSettings
             {
                 Collate = nativeSettings.Collate,

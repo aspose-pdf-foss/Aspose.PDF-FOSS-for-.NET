@@ -106,6 +106,15 @@ public partial class Table
     {
         if (runTtf is not null) EnsureLineMarker(il, il.baseFs);
         else il.lineHasText = true;
+        // The words of a Hebrew piece go on one run while the line lasts: the run is ordered as a whole.
+        if (runTtf is not null && il.current.Count > 0 && ReferenceEquals(il.current[^1], il.hebrewRun)
+            && ReferenceEquals(il.hebrewRun!.Ttf, runTtf))
+        {
+            il.hebrewRun.Text += runText;
+            il.hebrewRun.Width += runW;
+            il.x += runW;
+            return;
+        }
         il.current.Add(new InlineItem
         {
             Text = runText, FontSize = runFs, Color = il.segColor, X = il.x, Width = runW,
@@ -113,6 +122,7 @@ public partial class Table
             Ttf = runTtf, FontName = runName,
             Bold = il.segBold, Italic = il.segItalic, Underline = il.segUnderline,
         });
+        il.hebrewRun = runTtf is not null && Aspose.Pdf.Text.BidiReorderer.ContainsHebrew(il.segPiece) ? il.current[^1] : null;
         il.x += runW;
         if (il.itemH > il.maxH) il.maxH = il.itemH;
     }
@@ -122,6 +132,7 @@ public partial class Table
     {
         if (spi > 0) FlushInlineRow(il, cellAlign);
         il.segPiece = il.segPieces[spi];
+        il.hebrewRun = null;
         if (il.segPiece.Length == 0)
         {
             il.current.Add(new InlineItem { Text = "", Empty = true, FontSize = il.baseFs, Color = il.segColor, X = il.x, Width = 0, Height = RowH(il, il.baseFs) });

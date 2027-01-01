@@ -80,30 +80,86 @@ internal static partial class AutoTagger
         if (form is null) pw.Page.SetContentStream(content);
         else ReplaceFormContent(form.Stream, content);
         foreach (var (s, list) in mcids)
-            foreach (var mcid in InReadingOrder(ops, list, opens, ranks))
+            foreach (var mcid in InReadingOrder(ops, list, opens, ranks, op => own[op] == s ? LineOf(pw.Lines, ops[op]) : null))
                 run.Slots[s].Marks.Add(new Mark(pw.Page, mcid, form?.Stream, form?.Ref));
     }
 
     /// <summary>A slot's sequences in the order their text is read: by the place of the text each opens with (see
     /// <see cref="ReadingRanks"/>) - a paragraph's text drawn out of that order (rows of links drawn column by column, a
-    /// label drawn after its line's text) reads as it is set. Sequences of which one opens with no text of a line keep the
-    /// order they are drawn in.</summary>
-    private static List<int> InReadingOrder(List<ContentOp> ops, List<int> mcids, Dictionary<int, int> opens, Func<int, int?> ranks)
+    /// label drawn after its line's text) reads as it is set. A sequence of a drawing alone (a rule under a link's
+    /// words) or opening with a blank on no line is read after the sequence drawn before it - where the page draws a line
+    /// of the slot in pieces with other lines' text between them (a page drawn in strips, each strip a piece of every
+    /// line); else the slot's sequences keep the order they are drawn in, as do sequences of which one opens with other
+    /// text of no line.</summary>
+    private static List<int> InReadingOrder(List<ContentOp> ops, List<int> mcids, Dictionary<int, int> opens, Func<int, int?> ranks,
+        Func<int, Line?> lineOf)
     {
         if (mcids.Count < 2) return mcids;
         var keys = new List<(int Mcid, int Read)>();
+        var starts = opens.Values.OrderBy(o => o).ToList();
+        var placed = false;
+        var blank = false;
+        // (the pieces of each line's text: the sequence showing each - its place among the slot's sequences of text, as they
+        // are drawn - and where along the line)
+        var lines = new Dictionary<Line, List<(int Drawn, double Left, double Right, double Size)>>(ReferenceEqualityComparer.Instance);
+        var drawn = -1;
+        // (before any text of a line is shown: read first)
+        var last = int.MinValue;
         foreach (var mcid in mcids)
         {
             // Its own first text: shown before the next sequence of the stream opens (a sequence of a drawing alone - an
-            // entry blank - has none).
+            // entry blank, a rule - has none).
             var from = opens.TryGetValue(mcid, out var at) ? at : -1;
-            var end = opens.Values.Where(o => o > from).DefaultIfEmpty(ops.Count).Min();
+            var next = starts.BinarySearch(from + 1);
+            if (next < 0) next = ~next;
+            var end = next < starts.Count ? starts[next] : ops.Count;
             var show = from < 0 ? -1 : ops.FindIndex(from, end - from, op => op.Kind == ContentOpKind.TextShow);
-            if (show < 0 || ranks(show) is not { } read) return mcids;
-            keys.Add((mcid, read));
+            var read = show < 0 ? null : ranks(show);
+            if (read is null && show >= 0 && !string.IsNullOrWhiteSpace(ops[show].Text)) return mcids;
+            placed |= read is not null;
+            blank |= read is null;
+            last = read ?? last;
+            keys.Add((mcid, last));
+            if (read is null) continue;
+            drawn++;
+            for (var op = from; op < end; op++)
+            {
+                if (ops[op].Kind != ContentOpKind.TextShow || lineOf(op) is not { } line) continue;
+                if (!lines.TryGetValue(line, out var pieces)) lines[line] = pieces = [];
+                pieces.Add((drawn, ops[op].X0, Math.Max(ops[op].X0, ops[op].X1), ops[op].Size));
+            }
         }
-        return keys.OrderBy(k => k.Read).Select(k => k.Mcid).ToList();
+        return placed && (!blank || lines.Values.Any(Broken)) ? keys.OrderBy(k => k.Read).Select(k => k.Mcid).ToList() : mcids;
+
+        // A line drawn in pieces with other lines' text drawn between them: two of its pieces meet along it, and a
+        // sequence drawn between theirs shows none of it (a page drawn in strips shows a piece of every line, strip after
+        // strip). Pieces drawn one after another - a formula's marks, a cell's words - and text of cells set level with
+        // each other, a gap between them, are no such line.
+        static bool Broken(List<(int Drawn, double Left, double Right, double Size)> pieces)
+        {
+            // (a piece wider than a glyph drawn again over itself by another sequence: the line is drawn twice over, a
+            // shadow under its text, and its copies meet each other's neighbours everywhere)
+            if (pieces.Any(a => a.Right - a.Left > GlyphEms * a.Size && pieces.Any(b => b.Drawn != a.Drawn
+                    && Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left) > SeamShare * (a.Right - a.Left))))
+                return false;
+            var shown = pieces.Select(x => x.Drawn).ToHashSet();
+            foreach (var a in pieces)
+                foreach (var b in pieces)
+                    if (b.Drawn > a.Drawn + 1 && Math.Max(a.Left, b.Left) - Math.Min(a.Right, b.Right) is var gap && gap <= PieceGapEms * b.Size
+                        && -gap <= SeamShare * Math.Min(a.Right - a.Left, b.Right - b.Left)
+                        && Enumerable.Range(a.Drawn + 1, b.Drawn - a.Drawn - 1).Any(d => !shown.Contains(d)))
+                        return true;
+            return false;
+        }
     }
+
+    // Pieces of a line two sequences show meet where one ends no further than this many of their size before the other
+    // starts, or over it by no more than this share of the shorter one (a strip's edge through a glyph): cells set close
+    // and text drawn twice over, a shadow under it, do not.
+    private const double PieceGapEms = 0.1;
+    private const double SeamShare = 0.5;
+    // A piece wider than this many of its size is more than the one glyph a strip's edge cuts through.
+    private const double GlyphEms = 1.2;
 
     /// <summary>Each text show's place in reading order among the shows of its target (null: on no line) - the marker keeps
     /// a sequence to text read one piece after another. By row (see <see cref="RowOf"/>); within a row the lines in the
@@ -223,9 +279,11 @@ internal static partial class AutoTagger
         for (var i = 0; i < pw.Ops.Count; i++)
         {
             var op = pw.Ops[i];
-            if (op.Kind is ContentOpKind.Image or ContentOpKind.InlineImage || op.AsFigure)
+            // (a picture a drawing is drawn onto is the drawing's - see FindDrawings)
+            if ((op.Kind is ContentOpKind.Image or ContentOpKind.InlineImage || op.AsFigure) && op.Drawing < 0)
             {
-                targets[i] = figureBlock.TryGetValue(i, out var owner) ? Find((owner, SlotKind.Figure, i, 0, 0)) : ContentMarker.Neutral;
+                targets[i] = op.Hidden ? ContentMarker.LayoutArtifact
+                    : figureBlock.TryGetValue(i, out var owner) ? Find((owner, SlotKind.Figure, i, 0, 0)) : ContentMarker.Neutral;
                 continue;
             }
             // A drawing's paths, and the text standing inside its box, are the figure's.
@@ -284,6 +342,7 @@ internal static partial class AutoTagger
             if (line is null || !blocks.TryGetValue(line.BlockId, out var b)) continue;
             targets[i] = b.Kind switch
             {
+                BlockKind.Heading when b.FigsAmid => Find((b.Id, SlotKind.Text, HeadingFigsRead(pw, b).Count(f => ReadBefore(f, op)), 0, 0)),
                 BlockKind.Heading => Find((b.Id, SlotKind.Text, 0, 0, 0)),
                 BlockKind.Table => CellTarget(pw, b, op, Find),
                 // An item's label opens its first line: a word its later lines start with, flush with the label,
@@ -373,6 +432,8 @@ internal static partial class AutoTagger
                                       && l.Frags[0].Text.Contains(op.Text.Trim(), StringComparison.Ordinal)
                                       && op.X0 >= l.MinX && op.X0 <= l.Frags[0].R && op.Y >= l.Y) is { } stamp)
             return stamp;
+        // (a text's drop shadow is shown a point or two off the text: the shadow standing where the show starts takes it)
+        if (op.Text.Trim().Length > 0 && ShadowOf(lines, op) is { } shadow) return shadow;
         var tolerance = Math.Max(1.5, 0.35 * op.Size);
         Line? best = null;
         var bestD = double.MaxValue;
@@ -385,7 +446,14 @@ internal static partial class AutoTagger
         foreach (var l in lines)
         {
             var d = Math.Abs(l.Baseline - op.Y);
+            // (a shadow takes the shows drawn on its own baseline and no other: the text over it is its own line's, however
+            // near the shadow's baseline it is shown)
+            if (l.Shadow && d >= ShadowLeast) continue;
             var inside = l.Frags.Count == 0 || (cx >= l.MinX - 2 && cx <= l.Frags[^1].R + 2);
+            // (a show opening with blanks set well left of its first letter - a mark written with the gap before it - starts
+            // left of the line and ends in it: the letters the line opens with are its own, wherever its middle falls)
+            inside |= l.Frags.Count > 0 && op.Text.Trim().Length > 0 && Math.Min(op.X0, op.X1) < l.MinX - 2
+                      && Math.Max(op.X0, op.X1) > l.MinX + 2 && Math.Max(op.X0, op.X1) <= l.Frags[^1].R + 2;
             if (!inside) d = d <= slack ? tolerance : double.MaxValue;
             if (d > tolerance || d >= bestD) continue;
             bestD = d;
@@ -393,7 +461,11 @@ internal static partial class AutoTagger
         }
         // A mark raised over its line (a note call, a revision mark) is shown off the line's
         // baseline: the line holding the fragment the show drew takes it.
-        return best ?? lines.FirstOrDefault(l => l.Frags.Any(f => Math.Abs(f.Base - op.Y) <= FragmentMatch && Math.Abs(f.X - op.X0) <= FragmentMatch));
+        // (or the fragment the show's letters drew, after the blanks it opens with: a mark written with its gap before it,
+        // read into the line of the entry it stands a little under)
+        return best ?? lines.FirstOrDefault(l => l.Frags.Any(f => Math.Abs(f.Base - op.Y) <= FragmentMatch && Math.Abs(f.X - op.X0) <= FragmentMatch))
+               ?? lines.FirstOrDefault(l => l.Frags.Any(f => Math.Abs(f.Base - op.Y) <= FragmentMatch && !string.IsNullOrWhiteSpace(f.Text)
+                                                              && f.X >= Math.Min(op.X0, op.X1) - FragmentMatch && f.R <= Math.Max(op.X0, op.X1) + FragmentMatch));
     }
 
     /// <summary>Whether a show draws one punctuation mark or symbol alone (a colon, a stop), spaces, the direction marks
@@ -420,6 +492,15 @@ internal static partial class AutoTagger
 
     // A show drew a fragment standing within this many points of its start and baseline.
     private const double FragmentMatch = 1.0;
+
+    /// <summary>True when a picture among a heading's words is read before a show: it stands on a line above the show's,
+    /// or left of the show on its line.</summary>
+    private static bool ReadBefore((double y, double x, double w, double h, int op) fig, ContentOp op)
+    {
+        var middle = op.Y + op.Size / 2;
+        if (fig.y > middle) return true;
+        return fig.y + fig.h >= middle && fig.x < Math.Min(op.X0, op.X1);
+    }
 
     /// <summary>True when an in-line figure comes before a text show in reading order. The
     /// figure stands at the first of the paragraph's lines it reaches: text on lines below that

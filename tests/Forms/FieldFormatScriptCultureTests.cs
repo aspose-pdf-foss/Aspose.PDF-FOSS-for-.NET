@@ -16,10 +16,18 @@ public class FieldFormatScriptCultureTests
     };
 
     /// <summary>The text each script makes of one value under <paramref name="culture"/>.</summary>
-    private static string?[] Formatted(string culture)
+    private static string[] Formatted(string culture)
     {
         using var scope = new CultureScope(culture);
-        return Scripts.Select(script => FieldFormatScript.TryApply(script, "-1234.5")).ToArray();
+        return Scripts.Select(script => Shown(script, "-1234.5")).ToArray();
+    }
+
+    /// <summary>The text a field's format action makes of a value, the script run on the form's script host.</summary>
+    private static string Shown(string script, string value)
+    {
+        using var doc = Document.Open(FieldCalculateEngineTests.Form(new[] { ("F", value, (string?)script) }, action: "F"));
+        var field = doc.Form!.FindByName("F")!;
+        return FieldFormatScript.Apply(field.Dict, field.Reader, value);
     }
 
     [Theory]
@@ -29,7 +37,7 @@ public class FieldFormatScriptCultureTests
     public void AFormatScriptWithANegativeArgumentFormatsAsUnderTheInvariantCulture(string culture)
     {
         var expected = Formatted(string.Empty);
-        Assert.All(expected, text => Assert.NotNull(text));
+        Assert.All(expected, text => Assert.NotEqual("-1234.5", text));
 
         Assert.Equal(expected, Formatted(culture));
     }

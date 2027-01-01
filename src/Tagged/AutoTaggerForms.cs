@@ -16,6 +16,9 @@ internal static partial class AutoTagger
         public PdfStream Stream = null!;
         public PdfObject Ref = null!;
         public byte[] Bytes = [];
+        /// <summary>From the form's space to the page as it is shown, and the resources the form draws with.</summary>
+        public double[] Ctm = [];
+        public PdfDictionary? Resources;
     }
 
     /// <summary>How often each form XObject is drawn over the document, and which ones were
@@ -94,7 +97,11 @@ internal static partial class AutoTagger
                     continue;
                 }
                 rules.AddRange(formRules);
-                pw.Forms.Add(new FormWork { Stream = form, Ref = op.FormRef, Bytes = bytes });
+                pw.Forms.Add(new FormWork
+                {
+                    Stream = form, Ref = op.FormRef, Bytes = bytes, Ctm = ctm,
+                    Resources = reader.ResolveDict(form.Dict.Get("Resources")) ?? pageResources,
+                });
                 op.Expanded = true;
                 Splice(inner, pw.Forms.Count, depth + 1);
             }
@@ -107,6 +114,7 @@ internal static partial class AutoTagger
     private static void RescanPage(PageWork pw, FormUse forms)
     {
         (pw.Bytes, pw.Ops) = PageContentScan.Scan(pw.Page);
+        PlaceUprightShows(pw);
         foreach (var form in pw.Forms) forms.LookedInto.Remove(form.Stream);
         pw.Forms.Clear();
         ExpandForms(pw, forms, [], again: true);

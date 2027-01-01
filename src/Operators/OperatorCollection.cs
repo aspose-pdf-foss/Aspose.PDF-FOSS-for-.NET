@@ -393,6 +393,15 @@ public sealed class OperatorCollection : IEnumerable<Operator>, IDisposable
         Reindex();
     }
 
+    /// <summary>The operator this collection holds for <paramref name="op"/>, a throw-away parse a
+    /// plain enumeration handed out: the one at its index with its text, or null.</summary>
+    internal Operator? HeldFor(Operator op)
+    {
+        Materialize();
+        var at = op.Index - 1;
+        return at >= 0 && at < _operators.Count && _operators[at].ToString() == op.ToString() ? _operators[at] : null;
+    }
+
     /// <summary>Releases resources held by the collection. Currently a no-op —
     /// operators are pure value objects in this build.</summary>
     public void Dispose() { _operators.Clear(); _parsed?.Clear(); _ = _suppressed; }
@@ -577,6 +586,7 @@ public sealed class OperatorCollection : IEnumerable<Operator>, IDisposable
         {
             var op = TypedOperatorParser.Parse(_parsed[i]);
             op.Index = i + 1;
+            if (op is Operators.BDC bdc) bdc.EnumeratedFrom = this;
             yield return op;
         }
     }

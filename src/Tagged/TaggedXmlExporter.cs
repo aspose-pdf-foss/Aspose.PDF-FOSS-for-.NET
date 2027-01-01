@@ -11,7 +11,10 @@ namespace Aspose.Pdf.Tagged;
 /// an element named by its /S structure type, its /A attribute dictionary
 /// becomes XML attributes (alphabetical, names as bare values, numbers in
 /// invariant format, arrays comma-joined), and a leaf element's marked-content
-/// references are resolved to the text they mark in the content stream.
+/// references are resolved to the text they mark in the content stream. An element whose
+/// content is one piece of marked content holds its text; one with several pieces, or with
+/// pieces beside child elements, holds each piece as a <c>Text</c> child in its place - joined
+/// into one string, a paragraph marked line by line read with its line ends glued together.
 /// Output framing: UTF-8 (no BOM), CRLF line ends,
 /// two-space indent, no trailing newline.
 /// </summary>
@@ -66,16 +69,11 @@ internal static class TaggedXmlExporter
             sb.Append(' ').Append(key).Append("=\"").Append(EscapeAttr(value)).Append('"');
 
         // Split kids into nested structure elements vs marked-content leaves, keeping their
-        // order: an element can hold both (a paragraph's text around a Link).
+        // order: an element can hold both (a paragraph's text around a Link). Every piece of
+        // marked content is a part of its own.
         var structKids = new List<PdfDictionary>();
         var parts = new List<(PdfDictionary? Kid, string Text)>();
-        var text = new StringBuilder();
-        void AddText(string t)
-        {
-            text.Append(t);
-            if (parts.Count > 0 && parts[^1].Kid is null) parts[^1] = (null, parts[^1].Text + t);
-            else parts.Add((null, t));
-        }
+        void AddText(string t) => parts.Add((null, t));
         foreach (var kidObj in RawKids(reader, elem))
         {
             var resolved = reader.Resolve(kidObj);
@@ -105,9 +103,10 @@ internal static class TaggedXmlExporter
             }
         }
 
-        if (structKids.Count == 0)
+        var pieces = parts.Where(part => part.Kid is null && part.Text.Length > 0).ToList();
+        if (structKids.Count == 0 && pieces.Count <= 1)
         {
-            sb.Append('>').Append(EscapeText(text.ToString())).Append("</").Append(name).Append(">\r\n");
+            sb.Append('>').Append(EscapeText(pieces.Count == 1 ? pieces[0].Text : string.Empty)).Append("</").Append(name).Append(">\r\n");
         }
         else
         {
@@ -115,7 +114,7 @@ internal static class TaggedXmlExporter
             foreach (var (kid, t) in parts)
             {
                 if (kid is not null) EmitElement(sb, ctx, kid, depth + 1);
-                else if (t.Length > 0) sb.Append(indent).Append("  ").Append(EscapeText(t)).Append("\r\n");
+                else if (t.Length > 0) sb.Append(indent).Append("  <Text>").Append(EscapeText(t)).Append("</Text>\r\n");
             }
             sb.Append(indent).Append("</").Append(name).Append(">\r\n");
         }
@@ -236,6 +235,10 @@ internal static class TaggedXmlExporter
         // Innermost enclosing MCID receives the text; MCID-less frames push null so
         // EMC pops stay balanced.
         var stack = new List<int?>();
+        // Where the last show of each piece ended, and how tall its text was: a show that starts on another
+        // line continues the piece after a space, so the words at two line ends do not run together.
+        var ends = new Dictionary<int, (double X, double Y, double Size)>();
+        int? current = null;
         var parser = new Content.ContentStreamParser(reader);
         parser.OnMarkedContentBegin += (_, props) =>
             stack.Add(props?.Get("MCID") is PdfInteger m ? (int)m.Value : null);
@@ -262,14 +265,21 @@ internal static class TaggedXmlExporter
                 if (cid is { } c)
                     text = Text.TextAbsorber.DecodeStringPublic(bytes, c.ToUnicode, c.Font, reader, foldNbsp: false);
             }
+            current = null;
             for (var i = stack.Count - 1; i >= 0; i--)
             {
                 if (stack[i] is { } mcid)
                 {
-                    result[mcid] = result.TryGetValue(mcid, out var prev) ? prev + text : text;
+                    current = mcid;
+                    var onNewLine = ends.TryGetValue(mcid, out var end) && StartsAnotherLine(state.TextMatrix, end);
+                    result[mcid] = result.TryGetValue(mcid, out var prev) ? prev + (onNewLine ? " " : string.Empty) + text : text;
                     return;
                 }
             }
+        };
+        parser.OnTextShownEnd += state =>
+        {
+            if (current is { } mcid) ends[mcid] = (state.TextMatrix[4], state.TextMatrix[5], TextHeight(state.TextMatrix) * state.FontSize);
         };
 
         foreach (var s in streams)
@@ -284,6 +294,23 @@ internal static class TaggedXmlExporter
             }
         }
         return result;
+    }
+
+    /// <summary>The share of the text's height a show may stand off the line the last one ended on and still be
+    /// on it: a raised or lowered run stays on its line, the next line does not.</summary>
+    private const double SameLineShare = 0.5;
+
+    private static double TextHeight(double[] matrix) => Math.Sqrt(matrix[2] * matrix[2] + matrix[3] * matrix[3]);
+
+    /// <summary>True when a show under <paramref name="matrix"/> starts off the line the last one ended on:
+    /// its origin lies further from that line, measured across the direction of the text, than half the height
+    /// of the text.</summary>
+    private static bool StartsAnotherLine(double[] matrix, (double X, double Y, double Size) end)
+    {
+        var along = Math.Sqrt(matrix[0] * matrix[0] + matrix[1] * matrix[1]);
+        if (along <= 0 || end.Size <= 0) return false;
+        var across = Math.Abs((matrix[4] - end.X) * matrix[1] - (matrix[5] - end.Y) * matrix[0]) / along;
+        return across > SameLineShare * end.Size;
     }
 
     private static string EscapeAttr(string s) => s

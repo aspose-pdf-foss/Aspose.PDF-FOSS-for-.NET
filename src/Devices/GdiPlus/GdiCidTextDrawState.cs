@@ -20,6 +20,8 @@ public sealed partial class GdiPlusPageRenderer
 /// invocation; never shared.</summary>
 private sealed class GdiCidTextDrawState
 {
+    // The run's characters, one per code, when the run's text gives one for each; '\0' where it gives none.
+    public char[]? shown;
     public double[] tm = null!;
     public double[] ctm = null!;
     public double tfs;

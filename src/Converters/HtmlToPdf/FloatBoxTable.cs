@@ -31,6 +31,29 @@ internal static partial class HtmlToPdfConverter
         }
     }
 
+    /// <summary>Cells written straight into a table or a row group - a `thead` of `th` with no `tr` - stand in a
+    /// row of their own, each run of them one row (the HTML tree builder opens the row the markup left out).</summary>
+    private static void FbRowsForStrayCells(HtmlNode node)
+    {
+        if (node.Tag is "table" or "thead" or "tbody" or "tfoot")
+        {
+            for (var i = 0; i < node.Children.Count; i++)
+            {
+                if (node.Children[i].Tag is not ("td" or "th")) continue;
+                var end = i;
+                // (the white space between two cells goes into the row with them)
+                while (end < node.Children.Count && (node.Children[end].Tag is "td" or "th" || (node.Children[end].Tag.Length == 0 && node.Children[end].Text.Trim().Length == 0))) end++;
+                var row = new HtmlNode { Tag = "tr", Parent = node };
+                row.Children.AddRange(node.Children.GetRange(i, end - i));
+                foreach (var cell in row.Children) cell.Parent = row;
+                node.Children.RemoveRange(i, end - i);
+                node.Children.Insert(i, row);
+                node.FbElements = null;                        // (its children are others now, whatever their number)
+            }
+        }
+        foreach (var c in node.Children) FbRowsForStrayCells(c);
+    }
+
     /// <summary>A laid-out table's grid: the column lines, the row tops, the collapsed border width
     /// and each cell's border sides, for the border painter.</summary>
     private sealed class FbTableGrid
@@ -39,6 +62,7 @@ internal static partial class HtmlToPdfConverter
         public double[] RowTop = Array.Empty<double>();       // nRows + 1 (the last = the rows' bottom)
         public double[] RowMin = Array.Empty<double>();       // per row: the band its <tr> height declares (0 = none)
         public double B;                                      // the collapsed border width (pt)
+        public double SpacingX;                               // the gap between two cells of a row (a separated table's)
 #pragma warning disable S3218 // data-only nested type: its members are always reached through an instance
         public string Rgb = "0 0 0";
         public double X0, X1;                                 // the table box, the horizontals are clipped to it
@@ -99,13 +123,13 @@ internal static partial class HtmlToPdfConverter
     {
         var el = box.Node!;
         var collapsed = (FbDecl(fb, el, "border-collapse") ?? "").Trim().Equals("collapse", StringComparison.OrdinalIgnoreCase);
-        var spacing = collapsed ? 0 : FbTableAttrPx(el, "cellspacing", FbUaCellSpacingPx) * FbPxPt;
+        var (spacingX, spacing) = collapsed ? (0.0, 0.0) : FbTableSpacingPt(fb, el);
         var cellPad = FbTableAttrPx(el, "cellpadding", FbUaCellPaddingPx) * FbPxPt;
         var rows = FbTableRows(fb, el, box.St, box.W, cellPad, out var rowMins);
         var nCols = 0;
         foreach (var r in rows) foreach (var c in r) nCols = Math.Max(nCols, c.Col + c.Span);
         if (nCols == 0 || rows.Count == 0) { box.H = box.P.ChromeV; if (box.W <= 0) { box.W = box.P.ChromeH; } return; }
-        var grid = new FbTableGrid { Rows = rows.ToArray(), RowMin = rowMins.ToArray(), Collapsed = collapsed };
+        var grid = new FbTableGrid { Rows = rows.ToArray(), RowMin = rowMins.ToArray(), Collapsed = collapsed, SpacingX = spacingX };
         grid.B = collapsed ? FbCollapsedBorderPt(rows) : 0;
         grid.Rgb = FbGridRgb(rows);
         var b = grid.B;
@@ -116,7 +140,7 @@ internal static partial class HtmlToPdfConverter
         // the box: the declared width, else the columns' sum inside the chrome (capped at the container)
         double chrome;
         if (collapsed) chrome = tb > 0 ? 2 * tb : b;
-        else chrome = 2 * tb + (nCols + 1) * spacing;
+        else chrome = 2 * tb + (nCols + 1) * spacingX;
         if (box.W <= 0) box.W = Math.Min(sum + chrome, Math.Max(cbW - box.P.Margin.H, chrome));
         var span = box.W - chrome;
         var widths = FbColumnWidths(rows, bases, sum, span);
@@ -124,13 +148,42 @@ internal static partial class HtmlToPdfConverter
         if (fb.columns && sum > span + FbEpsilon) FbOverfullColumnWidths(fb, rows, bases, widths, span, collapsed ? b : 0);
         grid.Gx = new double[nCols + 1];
         var collapsedLead = tb > 0 ? tb : b / 2;
-        grid.Gx[0] = box.X + (collapsed ? collapsedLead : tb + spacing);
+        grid.Gx[0] = box.X + (collapsed ? collapsedLead : tb + spacingX);
         for (var c = 0; c < nCols; c++)
-            grid.Gx[c + 1] = grid.Gx[c] + widths[c] + (collapsed ? 0 : spacing);
+            grid.Gx[c + 1] = grid.Gx[c] + widths[c] + (collapsed ? 0 : spacingX);
         grid.X0 = box.X; grid.X1 = box.X + box.W;
         FbChargeRowBorders(grid);
         FbLayoutTableRows(fb, box, grid, spacing, tb);
+        FbStretchRowsToStatedHeight(fb, box, grid, spacing, tb);
         box.Grid = grid;
+    }
+
+    /// <summary>The column claim: a separated table that states a height taller than its rows shares the rest
+    /// among them, each row's band that much higher (a bar of one row 100 px high, whatever its text).</summary>
+    private static void FbStretchRowsToStatedHeight(FbState fb, FbBox box, FbTableGrid grid, double spacing, double tb)
+    {
+        var n = grid.Rows.Length;
+        if (!fb.columns || grid.Collapsed || box.P.HeightAuto || n == 0 || grid.RowTop.Length != n + 1) return;
+        var extra = box.P.HeightPt - box.H;
+        if (extra <= FbEpsilon) return;
+        for (var r = 0; r < n; r++)
+            grid.RowMin[r] = grid.RowTop[r + 1] - grid.RowTop[r] - (r < n - 1 ? spacing : 0) + extra / n;
+        box.Kids.Clear();
+        FbLayoutTableRows(fb, box, grid, spacing, tb);
+    }
+
+    /// <summary>The gaps between the cells of a separated table, across and down, in pt: the sheet's
+    /// `border-spacing` under the column claim (one length for both, or the horizontal then the vertical),
+    /// else the table's cellspacing attribute, else the UA's 2 px.</summary>
+    private static (double X, double Y) FbTableSpacingPt(FbState fb, HtmlNode el)
+    {
+        if (fb.columns && FbDecl(fb, el, "border-spacing") is { Length: > 0 } decl)
+        {
+            var parts = decl.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length is 1 or 2 && FbSizePt(parts[0], 0) is { } x && FbSizePt(parts[^1], 0) is { } y) return (x, y);
+        }
+        var attr = FbTableAttrPx(el, "cellspacing", FbUaCellSpacingPx) * FbPxPt;
+        return (attr, attr);
     }
 
     /// <summary>The columns' widths in the table's span: each its share of the bases; when the bases
@@ -268,12 +321,21 @@ internal static partial class HtmlToPdfConverter
         var b = grid.B;
         var band = 0.0;
         var aligned = new List<(FbBox cell, double content, double share)>();
+        var laid = new List<FbBox>(row.Count);
         foreach (var cell in row)
         {
             var leftInset = grid.Collapsed && cell.Left ? b / 2 : 0;
             var rightInset = grid.Collapsed && cell.Right ? b / 2 : 0;
-            var cellW = grid.Gx[cell.Col + cell.Span] - grid.Gx[cell.Col] - (grid.Collapsed ? 0 : spacing) - leftInset - rightInset;
+            var cellW = grid.Gx[cell.Col + cell.Span] - grid.Gx[cell.Col] - (grid.Collapsed ? 0 : grid.SpacingX) - leftInset - rightInset;
             var cellProps = new FbBoxProps { Pad = cell.P.Pad, BgRgb = grid.Collapsed ? null : cell.P.BgRgb, HeightAuto = cell.P.HeightAuto, HeightPt = cell.P.HeightPt };
+            // (the column claim: a cell of a separated table keeps its own border, drawn round its box)
+            if (fb.columns && !grid.Collapsed && cell.P.HasVisibleBorder)
+            {
+                cellProps.Border = cell.P.Border;
+                cellProps.BorderRgb = cell.P.BorderRgb;
+                cellProps.BorderStyles = cell.P.BorderStyles;
+                cellProps.BorderSideRgb = cell.P.BorderSideRgb;
+            }
             var cb = new FbBox { Node = cell.Node, St = cell.St, P = cellProps, IsBfc = true, X = grid.Gx[cell.Col] + leftInset, Y = top, W = cellW };
             var cursor = cb.ContentY;
             // (a positioned cell is the containing block of the boxes its content positions)
@@ -283,15 +345,18 @@ internal static partial class HtmlToPdfConverter
             var contentH = cursor - cb.ContentY;
             if (fb.columns && FbCellAlignShare(fb, cell.Node) is var share and > 0) aligned.Add((cb, contentH, share));
             if (!cell.P.HeightAuto) contentH = Math.Max(contentH, cell.P.HeightPt);
-            cb.H = cell.P.Pad.V + contentH;
+            cb.H = cellProps.ChromeV + contentH;
             FbSettlePendingPlacements(fb, cb);
             box.Kids.Add(cb);
+            laid.Add(cb);
             band = Math.Max(band, cb.H);
         }
         band = Math.Max(band, rowMin);
+        // (the column claim: every cell of a row is the row's band high - an empty cell's ground and border too)
+        if (fb.columns) foreach (var cb in laid) cb.H = band;
         foreach (var (cell, content, share) in aligned)
         {
-            var dy = (band - cell.P.Pad.V - content) * share;
+            var dy = (band - cell.P.ChromeV - content) * share;
             if (dy <= FbEpsilon) continue;
             foreach (var l in cell.Lines) l.Y += dy;
             foreach (var k in cell.Kids) FbShift(k, 0, dy);
@@ -365,7 +430,7 @@ internal static partial class HtmlToPdfConverter
         var mins = new List<double>();
         var group = 0;
         var collapsedGrid = (FbDecl(fb, table, "border-collapse") ?? "").Trim().Equals("collapse", StringComparison.OrdinalIgnoreCase);
-        void Walk(HtmlNode n, FbStyle st, int g, bool head)
+        void Walk(HtmlNode n, FbStyle st, int g, bool head, string? groupBg)
         {
             foreach (var c in n.Children)
             {
@@ -382,6 +447,8 @@ internal static partial class HtmlToPdfConverter
                         var p = FbPropsOf(fb, td, tableW, 0, cellSt.Px);
                         if (p.Display == "none") continue;
                         if (!p.PadDeclared) p.Pad.T = p.Pad.R = p.Pad.B = p.Pad.L = cellPad;
+                        // (the column claim: a row's ground, or its row group's, is its cells' where they state none)
+                        if (fb.columns) p.BgRgb ??= rowProps.BgRgb ?? groupBg;
                         // (probed on the factsheet grid: a cell's PERCENT padding resolves to nothing -
                         //  its rows pitch at the line box plus the collapsed border)
                         else if ((FbDecl(fb, td, "padding") ?? "").Contains('%')) p.Pad.T = p.Pad.R = p.Pad.B = p.Pad.L = 0;
@@ -403,12 +470,43 @@ internal static partial class HtmlToPdfConverter
                     }
                     if (cells.Count > 0) { rows.Add(cells); mins.Add(rowProps.HeightAuto ? 0 : rowProps.HeightPt); }
                 }
-                else if (c.Tag is "thead" or "tbody" or "tfoot") Walk(c, FbStyleOf(fb, c, st), ++group, c.Tag == "thead");
+                else if (c.Tag is "thead" or "tbody" or "tfoot") Walk(c, FbStyleOf(fb, c, st), ++group, c.Tag == "thead", FbPropsOf(fb, c, tableW).BgRgb);
             }
         }
-        Walk(table, tableSt, 0, false);
+        Walk(table, tableSt, 0, false, null);
+        if (fb.columns) FbApplyColWidths(fb, table, tableW, rows);
         rowMins = mins;
         return rows;
+    }
+
+    /// <summary>The column claim: a width a `col` element states is its column's - each cell of that column
+    /// that states none of its own takes it (its padding inside), so a first column of empty cells still
+    /// stands as wide as its `col` says.</summary>
+    private static void FbApplyColWidths(FbState fb, HtmlNode table, double tableW, List<List<FbTableCell>> rows)
+    {
+        var widths = new List<double?>();
+        void Read(HtmlNode n)
+        {
+            foreach (var c in n.Children)
+            {
+                if (c.Tag == "colgroup") { Read(c); continue; }
+                if (c.Tag != "col") continue;
+                var decl = FbDecl(fb, c, "width");
+                if (string.IsNullOrEmpty(decl) && c.Attrs is not null && c.Attrs.TryGetValue("width", out var attr)) decl = attr;
+                var width = string.IsNullOrEmpty(decl) ? null : FbSizePt(decl, tableW);
+                var span = c.Attrs is not null && c.Attrs.TryGetValue("span", out var sp) && int.TryParse(sp.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var spn) && spn > 0 ? spn : 1;
+                for (var i = 0; i < span; i++) widths.Add(width);
+            }
+        }
+        Read(table);
+        if (widths.Count == 0) return;
+        foreach (var row in rows)
+            foreach (var cell in row)
+            {
+                if (cell.Span != 1 || cell.Col >= widths.Count || !cell.P.WidthAuto || widths[cell.Col] is not { } width || width <= 0) continue;
+                cell.P.WidthAuto = false;
+                cell.P.WidthPt = Math.Max(0, width - cell.P.Pad.H);
+            }
     }
 
     /// <summary>The collapsed border width: the widest border any cell declares.</summary>
@@ -442,7 +540,9 @@ internal static partial class HtmlToPdfConverter
                 // (the column claim: a declared width is no narrower than an unwrapped label's line)
                 var content = cell.P.WidthAuto ? FbMaxContentPt(fb, cell.Node, cell.St)
                     : fb.columns && cell.St.Nowrap ? Math.Max(cell.P.WidthPt, FbMaxContentPt(fb, cell.Node, cell.St)) : cell.P.WidthPt;
-                var v = content + cell.P.Pad.H + (cell.Bordered ? b : 0);
+                // (a separated table's cell is as wide as its content, padding and its own border - the column claim's)
+                var ownBorder = fb.columns && b <= 0 ? cell.P.Border.H : 0;
+                var v = content + cell.P.Pad.H + (cell.Bordered ? b + ownBorder : 0);
                 if (v > bases[cell.Col]) bases[cell.Col] = v;
             }
         return bases;

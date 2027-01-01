@@ -255,6 +255,119 @@ public class AutoTagTableTests
     }
 
     [Fact]
+    public void RulesDrawnCellByCellTwiceOverWithFinerRowsInTheLastColumnsAreOneTable()
+    {
+        // A drug label's table: no rule down it; each cell ruled over and under on its own - every rule between two rows drawn
+        // twice, as the foot of the cell over it and the head of the cell under it, each a rectangle of no height, filled. One
+        // rule more runs the table's whole width over the pieces of its first edge, its frame; its first row is its head. Its
+        // last two columns are ruled in rows half as tall from the second drug on: a ratio over its range, the two ranges set
+        // less than a point apart across their columns' edge. The last drug's row, at the page's foot, is ruled under its
+        // first four columns alone, and under its ratios - nothing under their ranges.
+        double[] edges = [40, 140, 220, 300, 340, 420, 500];
+        (string Drug, string Dose, string N, string[] Cmax, string[] Auc)[] rows =
+        [
+            ("Drug", "Dose", "n", ["Cmax"], ["AUC"]),
+            ("Efavirenz", "400 mg/day", "14", ["1.04*"], ["0.95*"]),
+            ("Fluconazole", "200 mg PO", "18", ["1.04", "(0.98 to 1.11)"], ["1.01", "(0.97 to 1.05)"]),
+            ("Indinavir", "800 mg TID", "18", ["0.96", "(0.86 to 1.08)"], ["0.90", "(0.81 to 1.00)"]),
+            ("Midazolam", "15 mg PO", "12", ["1.27", "(0.89 to 1.81)"], ["1.26", "(1.01 to 1.56)"]),
+        ];
+        string Rule(double from, double to, double y) => FormattableString.Invariant($"{from} {y} {to - from} 0 re f\n");
+        var page = new StringBuilder("0 g\n").Append(Rule(edges[0], edges[^1], 700));
+        for (var r = 0; r < rows.Length; r++)
+        {
+            var (top, last) = (700 - 30.0 * r, r == rows.Length - 1);
+            for (var c = 0; c + 1 < edges.Length; c++)
+            {
+                var halves = c >= 4 && rows[r].Cmax.Length > 1 ? 2 : 1;
+                for (var h = 0; h < halves; h++)
+                {
+                    page.Append(Rule(edges[c], edges[c + 1], top - 30.0 / halves * h));
+                    if (!last || (c < 4) == (h == halves - 1)) page.Append(Rule(edges[c], edges[c + 1], top - 30.0 / halves * (h + 1)));
+                }
+            }
+            var (drug, dose, n, cmax, auc) = rows[r];
+            page.Append(Line(44, top - 19, drug, size: 9)).Append(Line(144, top - 19, dose, size: 9)).Append(Line(304, top - 19, n, size: 9));
+            if (cmax.Length == 1) page.Append(Line(344, top - 19, cmax[0], size: 9)).Append(Line(424, top - 19, auc[0], size: 9));
+            // (a range of fourteen figures set in 9 pt is 53.5 pt wide: from 366 it ends half a point before the edge at 420)
+            else
+                page.Append(Line(344, top - 11, cmax[0], size: 9)).Append(Line(424, top - 11, auc[0], size: 9))
+                    .Append(Line(366, top - 26, cmax[1], size: 9)).Append(Line(420.3, top - 26, auc[1], size: 9));
+        }
+        using var doc = Tag(Build(page.ToString()));
+
+        // One table across all six columns, a drug and its ratios in one row: a ratio's range in the finer row under it, the
+        // cells the finer rules do not divide spanning both; the last drug's row is its last.
+        var table = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<TableElement>(true));
+        var cells = Rows(table);
+        Assert.Equal(["Drug", "Dose", "", "n", "Cmax", "AUC"], cells[0].Select(TextOf));
+        Assert.Equal(["Efavirenz", "400 mg/day", "", "14", "1.04*", "0.95*"], cells[1].Select(TextOf));
+        var drugRow = cells.Single(row => row.Any(c => TextOf(c).Contains("Fluconazole")));
+        Assert.Contains(drugRow, c => TextOf(c).Contains("1.04"));
+        Assert.Equal(2, Span(drugRow.First(c => TextOf(c).Contains("Fluconazole")), AttributeKey.RowSpan));
+        var rangeRow = cells.Single(row => row.Any(c => TextOf(c).Contains("(0.98 to 1.11)")));
+        Assert.NotSame(drugRow, rangeRow);
+        Assert.Contains(rangeRow, c => TextOf(c).Contains("(0.97 to 1.05)"));
+        Assert.Contains(cells[^1], c => TextOf(c).Contains("Midazolam"));
+        Assert.Contains(cells[^1], c => TextOf(c).Contains("1.27"));
+    }
+
+    [Fact]
+    public void ARulesHeadBandStopsUnderAHeadingSetOverItsColumnsBetweenTheHeadsLines()
+    {
+        // A table ruled between its rows, each rule drawn in pieces, one a column: its head, the times of the columns, over the
+        // first rule; over that a label of two lines at the left - "Infusion" / "Concentration" - and, set between them, a heading
+        // running over the columns of the times, its letters placed one by one.
+        double[] edges = [40, 170, 210, 250, 290, 330];
+        string Rule(double y) => string.Concat(edges.Zip(edges.Skip(1), (a, b) => FormattableString.Invariant($"{a} {y} {b - a} 0 re f\n")));
+        string Spelt(double x, double y, string text) => string.Concat(text.Select((ch, n) => ch == ' ' ? "" : Line(x + 6 * n, y, ch.ToString())));
+        var page = new StringBuilder("0 g\n").Append(Line(44, 634, "Infusion")).Append(Spelt(214, 627, "Time after the dose"))
+            .Append(Line(44, 620, "Concentration"))
+            .Append(Line(184, 606, "0.5")).Append(Line(224, 606, "1")).Append(Line(264, 606, "2")).Append(Line(304, 606, "3"));
+        foreach (var (y, k) in new[] { (600.0, 0), (580.0, 1), (560.0, 2) })
+        {
+            page.Append(Rule(y));
+            page.Append(Line(44, y - 14, $"{k + 1} mg/mL")).Append(Line(184, y - 14, "2.9")).Append(Line(224, y - 14, "3.6")).Append(Line(264, y - 14, "0.6"))
+                .Append(Line(304, y - 14, "0.4"));
+        }
+        page.Append(Rule(540));
+        using var doc = Tag(Build(page.ToString()));
+
+        // The table's head is the line of the times, the label's last line over its first column: the heading stands in no
+        // cell of it - not cut at the columns' edges, letter by letter, into the cells of the times - and is read outside the
+        // table, whole.
+        var table = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<TableElement>(true));
+        var cells = Rows(table);
+        Assert.Equal(["Concentration", "0.5", "1", "2", "3"], cells[0].Select(TextOf));
+        Assert.Equal(["1 mg/mL", "2.9", "3.6", "0.6", "0.4"], cells[1].Select(TextOf));
+        Assert.Equal(4, cells.Count);
+        Assert.Contains(doc.TaggedContent.StructTreeRootElement.FindElements<StructureElement>(true),
+            e => e is ParagraphElement or HeaderElement && TextOf(e).Replace(" ", "").Contains("Timeafterthedose"));
+    }
+
+    [Fact]
+    public void ARuleRunningTheWholeWidthOverATablesLastPiecesClosesIt()
+    {
+        // A form's table of an action: rules between its rows drawn in pieces, one a column; under its last row the pieces
+        // again and, over them, one rule the table's whole width - its frame. The form goes on right under it in the same
+        // type, each line within the table's first column.
+        double[] edges = [40, 200, 300, 400];
+        string Pieces(double y) => string.Concat(edges.Zip(edges.Skip(1), (a, b) => FormattableString.Invariant($"{a} {y} {b - a} 0 re f\n")));
+        var page = new StringBuilder("0 g\n").Append(Pieces(600)).Append(Line(44, 586, "Description")).Append(Line(204, 586, "Assigned to")).Append(Line(304, 586, "End date"))
+            .Append(Pieces(580)).Append(Line(44, 566, "Replace the seal")).Append(Line(204, 566, "The workshop")).Append(Line(304, 566, "22 March"))
+            .Append(Pieces(560)).Append(FormattableString.Invariant($"40 560 360 0 re f\n"))
+            .Append(Line(44, 546, "Proof of the repair")).Append(Line(44, 532, "A test in the field")).Append(Line(44, 518, "A long test at the works"));
+        using var doc = Tag(Build(page.ToString()));
+
+        // The table ends at its frame, two rows: the form's lines under it are no last row of it.
+        var table = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<TableElement>(true));
+        var cells = Rows(table);
+        Assert.Equal(2, cells.Count);
+        Assert.Equal(["Replace the seal", "The workshop", "22 March"], cells[1].Select(TextOf));
+        Assert.DoesNotContain(cells.SelectMany(row => row), c => TextOf(c).Contains("Proof"));
+    }
+
+    [Fact]
     public void TwoRuledTablesOnAPageWithACaptionBetweenThemAreTwoTables()
     {
         var page = Cell(72, 700, 172, 680, "amber") + Cell(172, 700, 272, 680, "10")
@@ -873,5 +986,207 @@ public class AutoTagTableTests
         var after = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<ParagraphElement>(true).Cast<StructureElement>(),
             p => TextOf(p) == "The line after the table.");
         Assert.InRange(Layout(after, AttributeKey.SpaceBefore) ?? 0, 18, 26);
+    }
+
+    [Fact]
+    public void ANameSetOffTheLinesOfTheChangesBesideItStandsInTheRowOfTheNearestChange()
+    {
+        // A revision table ruled round its rows and between its columns: a date, the authors and the changes. Its row holds
+        // eight changes, a line each 15 pt apart, and beside them four names on the same lines - but the third set four
+        // points under its line, as a centred block of names lands.
+        var page = new StringBuilder("0.75 w 60 450 400 150 re S 160 450 m 160 600 l S 240 450 m 240 600 l S\n");
+        page.Append(Line(64, 530, "2031.04.17"));
+        for (var k = 0; k < 8; k++) page.Append(Line(244, 584 - 15 * k, $"{k + 1} Changed clause 4.{k + 1} of the method"));
+        string[] names = ["Li Wei", "Wang Fang", "Liu Yang", "Zhao Min"];
+        for (var k = 0; k < names.Length; k++) page.Append(Line(164, 569 - 15 * k - (k == 2 ? 4 : 0), names[k]));
+        using var doc = Tag(Build(page.ToString()));
+
+        // The third name in the row of the change it stands beside: no row of its own, nor an empty one, under that change.
+        var table = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<TableElement>(true));
+        var cells = Rows(table);
+        var third = cells.Single(row => row.Any(c => TextOf(c).Contains("Liu Yang")));
+        Assert.Contains(third, c => TextOf(c).Contains("4 Changed clause 4.4"));
+        Assert.DoesNotContain(cells, row => row.All(c => TextOf(c).Trim().Length == 0));
+    }
+
+    [Fact]
+    public void AFramedColumnOfEntriesInTwoPartsIsAColumnOfEachPartAndARowOfEachEntry()
+    {
+        // A chart of characters: a frame of two columns, ruled round and between them and nowhere across. Each column holds
+        // entries one under another with no room between them, each in two parts side by side - a code with a figure under
+        // it, and beside them a large character with three lines of notes under it, going on beside the space under the code.
+        var page = new StringBuilder("0.75 w 60 560 400 200 re S 260 560 m 260 760 l S\n");
+        for (var column = 0; column < 2; column++)
+            for (var entry = 0; entry < 4; entry++)
+            {
+                var (x, top, number) = (60 + 200 * column, 760 - 50 * entry, 1 + 4 * column + entry);
+                page.Append(Line(x + 4, top - 11, $"E00{number}")).Append(Line(x + 6, top - 19, $"{number}2.5", size: 6))
+                    .Append(Line(x + 44, top - 21, "W", size: 21)).Append(Line(x + 44, top - 29, $"KS-000{number}", size: 6))
+                    .Append(Line(x + 40, top - 39, $"= 000{number} sign", size: 9)).Append(Line(x + 40, top - 48, $"~ 000{number} FE00", size: 9));
+            }
+        using var doc = Tag(Build(page.ToString()));
+
+        // One table of four columns, a row an entry: the code and its figure in one cell, the character and its notes in the
+        // next, the second column's entry beside them.
+        var table = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<TableElement>(true));
+        var cells = Rows(table);
+        Assert.Equal(4, cells.Count);
+        for (var entry = 0; entry < 4; entry++)
+        {
+            var texts = cells[entry].Select(TextOf).ToList();
+            Assert.Equal(4, texts.Count);
+            Assert.Contains($"E00{1 + entry}", texts[0]);
+            Assert.Contains($"{1 + entry}2.5", texts[0]);
+            Assert.Contains($"KS-000{1 + entry}", texts[1]);
+            Assert.Contains($"~ 000{1 + entry} FE00", texts[1]);
+            Assert.Contains($"E00{5 + entry}", texts[2]);
+            Assert.Contains($"~ 000{5 + entry} FE00", texts[3]);
+        }
+    }
+
+    [Fact]
+    public void RowsThatLeaveTheirFirstColumnsEmptyAreRowsOfTheTableOverThem()
+    {
+        // A notice's corrections: the action, what it places, and the positions it is placed at - a letter and a position
+        // to the line, the first on the line of the action, the others on lines of their own under it; then a line naming
+        // them, and the next action. A heading stands over the lines and a paragraph under them.
+        var page = new StringBuilder(Line(70, 720, "Chart 902 of the northern part, its last update the fifth of the year"));
+        page.Append(Line(70, 700, "Insert")).Append(Line(141, 700, "the block, centred on:")).Append(Line(389, 700, "47 22.6N, 18 57.5E"));
+        page.Append(Line(141, 687, "danger line, joining:"));
+        for (var row = 0; row < 4; row++)
+            page.Append(Line(368, 687 - 13 * row, $"({(char)('a' + row)})")).Append(Line(389, 687 - 13 * row, $"47 22.3{row}N, 18 55.9{row}E"));
+        page.Append(Line(70, 635, "Delete")).Append(Line(141, 635, "charted detail, within:")).Append(Line(389, 635, "(a)-(d) above"));
+        page.Append(Line(70, 622, "Insert")).Append(Line(141, 622, "depth, 07")).Append(Line(389, 622, "47 22.34N, 18 55.92E"));
+        page.Append(Line(70, 590, "Chart 748 of the southern part, its last update the sixth of the year, on another datum"));
+        using var doc = Tag(Build(page.ToString()));
+
+        // One table of four columns, a row a line: the positions stand beside their letters, row by row.
+        var table = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<TableElement>(true));
+        var cells = Rows(table);
+        Assert.Equal(7, cells.Count);
+        Assert.All(cells, row => Assert.Equal(4, row.Count));
+        Assert.Equal(["Insert", "the block, centred on:", "", "47 22.6N, 18 57.5E"], cells[0].Select(TextOf));
+        Assert.Equal(["", "danger line, joining:", "(a)", "47 22.30N, 18 55.90E"], cells[1].Select(TextOf));
+        Assert.Equal(["", "", "(c)", "47 22.32N, 18 55.92E"], cells[3].Select(TextOf));
+        Assert.Equal(["Delete", "charted detail, within:", "", "(a)-(d) above"], cells[5].Select(TextOf));
+    }
+
+    [Fact]
+    public void ATableStandsUnderTheLineOverItThoughAPieceHigherUpThePageWasReadLast()
+    {
+        // An action with two positions at the right, the second on a line of its own: the tagging reads the pair after
+        // the lines under it. Then a notice's heading lines and, 17 pt under the last, its corrections - a table.
+        var page = new StringBuilder(Line(70, 790, "Chart 3817 of the north coast, its last update the third of the year"));
+        // (as the notices draw them: a mark set 7 pt under the action's line, its position beside it)
+        page.Append(Line(70, 773, "Delete")).Append(Line(161, 773, "a lidar buoy")).Append(Line(143, 766, "Pf", size: 14)).Append(Line(389, 766, "52 17.4N, 3 28.4W"));
+        page.Append(Line(143, 744, "Ef a wave recorder")).Append(Line(389, 744, "52 17.4N, 3 27.3W"));
+        page.Append(Line(70, 722, "Chart 2736 of the south entrance, updated in the fourth"));
+        page.Append(Line(70, 705, "Insert")).Append(Line(143, 698, "Rf", size: 14)).Append(Line(389, 698, "47 05.31N, 18 24.82E")).Append(Line(389, 685, "47 03.31N, 18 25.47E"));
+        page.Append(Line(70, 660, "1830 A notice of anchorage areas and legends"));
+        page.Append(Line(70, 649, "Source: a notice of the forty-ninth week"));
+        page.Append(Line(70, 628, "Chart 1957 of the eastern panel, updated in the fifth"));
+        page.Append(Line(70, 611, "Insert")).Append(Line(141, 611, "limit of the area, joining:"));
+        for (var row = 0; row < 4; row++)
+            page.Append(Line(368, 611 - 13 * row, $"({(char)('a' + row)})")).Append(Line(389, 611 - 13 * row, $"43 16.0{row}N, 15 27.4{row}E"));
+        page.Append(Line(70, 540, "Chart 748 of the southern part, its last update the sixth of the year, on another datum"));
+        using var doc = Tag(Build(page.ToString()));
+
+        var table = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<TableElement>(true));
+        // (the pair of positions is read after the heading the table stands under - the case this pins)
+        var read = string.Concat(doc.TaggedContent.StructTreeRootElement.GetMarkedContent(true).Select(i => i.Text));
+        Assert.True(read.IndexOf("Chart 1957", StringComparison.Ordinal) < read.IndexOf("47 03.31N", StringComparison.Ordinal));
+        // The table stands a little under the heading, not the 80 pt it stands under the positions.
+        var space = table.Attributes.GetAttributes(AttributeOwnerStandard.Layout).GetAttribute(AttributeKey.SpaceBefore)?.GetNumberValue() ?? 0;
+        Assert.InRange(space, 0, 12);
+    }
+
+    // The codes of the list below in 10 pt Helvetica: "CC 24730" is 45 pt wide, "CC/T 36208" 53.9 pt, "DD/TT 48KM.516" 73.9 pt.
+    private const double ShortCode = 45, LongCode = 53.9, DottedCode = 73.9, AfterCode = 10;
+
+    [Fact]
+    public void EntriesSetAFixedSpaceAfterTheirCodesAreNoColumnsOfATable()
+    {
+        // A list of standards: each line a code and, a fixed space after it, its title. Three codes of one length
+        // stand under a longer one: their titles start under one another, the title over them further on.
+        var page = new StringBuilder(Line(72, 720, "The documents named here are needed to use this one; dated ones apply as dated."));
+        // (the longer code's title names two things set well apart: a line of three pieces, no row of the three under it)
+        page.Append(Line(92, 700, "CC/T 36208")).Append(Line(92 + LongCode + AfterCode, 700, "Rainfall gauges")).Append(Line(300, 700, "in deep snow"));
+        var titles = new[] { "Depth of the garden ponds and how it is measured", "Stones left uneven inside", "The keeper's walk along the bank" };
+        for (var k = 0; k < titles.Length; k++)
+            page.Append(Line(92, 684 - 16 * k, $"CC 2473{k}")).Append(Line(92 + ShortCode + AfterCode, 684 - 16 * k, titles[k]));
+        page.Append(Line(72, 620, "Where no date is given the newest edition applies, with all the changes made to it."));
+        using var doc = Tag(Build(page.ToString()));
+
+        var root = doc.TaggedContent.StructTreeRootElement;
+        Assert.DoesNotContain(root.FindElements<StructureElement>(true), e => e.S.Name == "Table");
+        var read = string.Concat(root.GetMarkedContent(true).Select(i => i.Text));
+        Assert.True(read.IndexOf("CC 24731", StringComparison.Ordinal) < read.IndexOf("Stones left uneven", StringComparison.Ordinal));
+        Assert.True(read.IndexOf("Stones left uneven", StringComparison.Ordinal) < read.IndexOf("CC 24732", StringComparison.Ordinal));
+    }
+
+    // In 10 pt Helvetica "CC" is 14.4 pt wide, five figures 27.8 pt and "QC/T 480" 43.4 pt; a code's words drawn apart
+    // stand a narrow space from one another, the title the fixed space after the code.
+    private const double Letters = 14.44, Figures = 27.8, InCode = 5.3, WholeCode = 43.35;
+
+    [Fact]
+    public void EntriesUnderAndOverCodesDrawnWordByWordAreNoColumnsOfATable()
+    {
+        // The same list: five codes of one length drawn whole, the entries over and under them with their codes drawn
+        // in two pieces a narrow space apart - lines of three pieces beside lines of two, all set alike.
+        var page = new StringBuilder(Line(72, 720, "The documents named here are needed to use this one; dated ones apply as dated."));
+        string Apart(double y, int k, string title) => Line(92, y, "CC") + Line(92 + Letters + InCode, y, $"1155{k}") + Line(92 + Letters + InCode + Figures + AfterCode, y, title);
+        page.Append(Apart(700, 0, "Depth of the garden ponds and how it is measured")).Append(Apart(684, 1, "Stones left uneven inside"));
+        var titles = new[] { "Paint coatings", "Plated layers and chemical treatment", "Assemblies", "Foams for seats", "Heating pads and how they are tested" };
+        for (var k = 0; k < titles.Length; k++)
+            page.Append(Line(92, 668 - 16 * k, $"QC/T 48{k}")).Append(Line(92 + WholeCode + AfterCode, 668 - 16 * k, titles[k]));
+        page.Append(Apart(588, 2, "The keeper's walk along the bank")).Append(Apart(572, 3, "Fixing points of the belts"));
+        page.Append(Line(72, 540, "Where no date is given the newest edition applies, with all the changes made to it."));
+        using var doc = Tag(Build(page.ToString()));
+
+        Assert.DoesNotContain(doc.TaggedContent.StructTreeRootElement.FindElements<StructureElement>(true), e => e.S.Name == "Table");
+    }
+
+    [Fact]
+    public void CodesOfOneLengthWithTheirTitlesAreReadRowByRowNotAsTwoColumns()
+    {
+        // The same list going on with nine codes of one length, each shorter than a line of prose: the space after
+        // them runs down the nine rows like a gutter between two columns.
+        var page = new StringBuilder(Line(72, 720, "The documents named here are needed to use this one; dated ones apply as dated."));
+        page.Append(Line(92, 700, "CC/T 36208")).Append(Line(92 + LongCode + AfterCode, 700, "Rainfall gauges")).Append(Line(300, 700, "in deep snow"));
+        for (var k = 1; k <= 9; k++)
+            page.Append(Line(92, 700 - 16 * k, $"DD/TT 07JT.00{k}")).Append(Line(92 + DottedCode + AfterCode, 700 - 16 * k, $"Conditions for the wiring of part {k} and its joints"));
+        page.Append(Line(72, 520, "Where no date is given the newest edition applies, with all the changes made to it."));
+        using var doc = Tag(Build(page.ToString()));
+
+        var read = string.Concat(doc.TaggedContent.StructTreeRootElement.GetMarkedContent(true).Select(i => i.Text));
+        for (var k = 1; k < 9; k++)
+        {
+            var (code, title, next) = (read.IndexOf($"07JT.00{k}", StringComparison.Ordinal), read.IndexOf($"of part {k} ", StringComparison.Ordinal), read.IndexOf($"07JT.00{k + 1}", StringComparison.Ordinal));
+            Assert.True(code < title && title < next, read);
+        }
+    }
+
+    [Fact]
+    public void LabelsSetRoundDrawingsInACellAreNoColumnsOfValues()
+    {
+        // A ruled table of a name and what is required of it. One cell shows two views of a part with small labels set
+        // round each: every line of labels has a wide gap of its own somewhere, and all that these gaps share is a
+        // sliver under two points wide between a label ending left of it and one starting right of it.
+        var page = new StringBuilder("0.75 w 60 228 460 174 re S 112 228 m 112 402 l S 60 386 m 520 386 l S 60 260 m 520 260 l S 60 244 m 520 244 l S\n");
+        page.Append(Line(66, 390, "Item")).Append(Line(118, 390, "Requirement")).Append(Line(66, 320, "Fixing")).Append(Line(118, 372, "Fixed as the two views show"));
+        foreach (var (x, y, label) in new[]
+                 {
+                     (292.0, 343.0, "150"), (422, 343, "150"), (333, 332, "unbound"), (461, 332, "unbound"), (323, 306, "handed"), (457, 306, "handed"),
+                     (323, 296, "upend"), (457, 296, "upend"), (323, 286, "banded"), (457, 286, "banded"), (226, 279, "open"), (366, 279, "open"),
+                     (281, 267, "pond"), (408, 267, "pond"),
+                 })
+            page.Append(Line(x, y, label, size: 8));
+        page.Append(Line(66, 248, "Finish")).Append(Line(118, 248, "Painted")).Append(Line(66, 232, "Colour")).Append(Line(118, 232, "Grey"));
+        using var doc = Tag(Build(page.ToString()));
+
+        var table = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<TableElement>(true));
+        var views = Rows(table)[1].Select(TextOf).ToList();
+        Assert.Equal(2, views.Count);
+        Assert.Equal(2, views[1].Split(new[] { "unbound" }, StringSplitOptions.None).Length - 1);
     }
 }

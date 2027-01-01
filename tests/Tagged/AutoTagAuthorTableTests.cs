@@ -40,18 +40,18 @@ public class AutoTagAuthorTableTests
             owners.Add(owner);
         }
         var prose = Add("P", 0);
-        Show(prose, 72, 640, "Fever went on past seven days in a few of the people in either group, all of them in the");
+        Show(prose, 72, 640, "Humming went on past seven days in a few of the hives in either group, all of them in the");
         Show(prose, 72, 628, "younger group, and in none of the older one.");
         var caption = Add("P", 0);
         Show(caption, 72, 600, "Table 3. How Often Each Reaction Was Reported Within Seven Days of Either", "F2");
-        Show(caption, 72, 588.5, "Dose, People Aged 18 to 64", "F2");
+        Show(caption, 72, 588.5, "Dose, Hives Aged 2 to 5", "F2");
         var table = Add("Table", 0);
         var head = Add("TR", table);
         Show(Add("TH", head), 73.7, 553.5, "Reaction", "F2");
         foreach (var (x, n) in Columns.Select((x, n) => (x, n)))
         {
             var cell = Add("TH", head);
-            Show(cell, x, 576.5, n % 2 == 0 ? "Vaccine Group" : "Placebo Group", "F2");
+            Show(cell, x, 576.5, n % 2 == 0 ? "Meadow Group" : "Orchard Group", "F2");
             Show(cell, x + 18, 565, n < 2 ? "Dose 1" : "Dose 2", "F2");
             Show(cell, x + 16, 553.5, "n/N (%)", "F2");
         }
@@ -118,7 +118,7 @@ public class AutoTagAuthorTableTests
         // The head row and a row for each label, each of five cells: a count and its share are one cell's two lines.
         Assert.Equal(1 + Labels.Length, table.Count);
         Assert.All(table, row => Assert.Equal(5, row.Count));
-        Assert.Equal(["Reaction", "Vaccine Group Dose 1 n/N (%)", "Placebo Group Dose 1 n/N (%)", "Vaccine Group Dose 2 n/N (%)", "Placebo Group Dose 2 n/N (%)"], table[0]);
+        Assert.Equal(["Reaction", "Meadow Group Dose 1 n/N (%)", "Orchard Group Dose 1 n/N (%)", "Meadow Group Dose 2 n/N (%)", "Orchard Group Dose 2 n/N (%)"], table[0]);
         Assert.Equal(["Any reaction", "600/11400 (1.0)", "601/11401 (1.1)", "602/11402 (1.2)", "603/11403 (1.3)"], table[1]);
         Assert.Equal(["Fatigue", "859/11400 (8.0)", "860/11401 (8.1)", "861/11402 (8.2)", "862/11403 (8.3)"], table[^1]);
     }

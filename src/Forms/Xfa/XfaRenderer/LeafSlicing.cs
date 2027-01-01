@@ -21,7 +21,22 @@ internal static partial class XfaRenderer
     /// leaf that is continued in the following areas: it then fills the foot of the area
     /// instead of leaving it empty, and what follows it finds the room it left.</summary>
     private static bool RoomToStartSlicing(XfaRenderState xr, XmlElement leaf) =>
-        xr.areas[xr.ai].h - xr.used >= FontSize(leaf) * MinLinesToStartSlicing;
+        xr.areas[xr.ai].h - xr.used >= FontSize(leaf) * (SaysItSplits(leaf) ? 1 : MinLinesToStartSlicing);
+
+    /// <summary>True for a text field or text draw that says of itself it may be divided between content areas
+    /// (<c>keep intact="none"</c>).</summary>
+    private static bool SaysItSplits(XmlElement leaf) =>
+        leaf.LocalName is "field" or "draw"
+        && leaf.ChildNodes.OfType<XmlElement>().Any(k => k.LocalName == "keep" && k.GetAttribute("intact") == "none");
+
+    /// <summary>
+    /// True for a leaf that is cut between its lines: one no content area can hold, or one that says it may be
+    /// divided and does not fit what is left of the current area. The second kind was moved whole to the next
+    /// area - a closing paragraph whose first line a reader leaves at the foot of the page opened the next page
+    /// instead, and the foot stayed empty.
+    /// </summary>
+    private static bool CutBetweenLines(XfaRenderState xr, XmlElement leaf, double h) =>
+        OverTallLeaf(xr, leaf, h) || (SaysItSplits(leaf) && h > xr.areas[xr.ai].h - xr.used + 0.1);
 
     /// <summary>Places a leaf at the flow position and, while what it painted runs below
     /// the content area, moves the lines and the part of its box under the area's bottom

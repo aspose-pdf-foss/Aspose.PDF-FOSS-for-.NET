@@ -31,6 +31,9 @@ public partial class TextFragment
         else
             targetYs.Add(null);
 
+        var stated = _segments.Any(seg => seg.StatedSource is not null);
+        var shown = stated ? DrawnOrderText : _text;
+        var kept = stated ? DrawnForm(KeepingStatedRest(string.Empty)) : string.Empty;
         foreach (var targetY in targetYs)
         {
             var replacer = new TextReplacer { MatchWholeOperator = true, TargetY = targetY };
@@ -40,7 +43,7 @@ public partial class TextFragment
             // hit first — restrict the match to the invisible render mode.
             if (TextState is { RenderingMode: TextRenderingMode.Invisible })
                 replacer.RequiredRenderMode = 3;
-            replacer.Replace(SourcePage, _text, string.Empty);
+            replacer.Replace(SourcePage, shown, kept);
             if (replacer.ReplacementCount > 0) break;
 
             // Fall back to substring replacement for fragments whose text spans only
@@ -52,7 +55,7 @@ public partial class TextFragment
             var fallback = new TextReplacer { AnchorTrailingOnReplace = true, TargetY = targetY };
             if (TextState is { RenderingMode: TextRenderingMode.Invisible })
                 fallback.RequiredRenderMode = 3;
-            fallback.Replace(SourcePage, _text, string.Empty);
+            fallback.Replace(SourcePage, shown, kept);
             if (fallback.ReplacementCount > 0) break;
         }
 
@@ -70,10 +73,10 @@ public partial class TextFragment
         _unresolvedSegments = 0;
         foreach (var seg in _segments)
         {
-            if (string.IsNullOrEmpty(seg.Text)) continue;
+            if (string.IsNullOrEmpty(seg.ContentText)) continue;
             var r = new TextReplacer();
             if (seg.Position is { } sp) r.TargetY = sp.YIndent;
-            r.Replace(page, seg.Text, string.Empty);
+            r.Replace(page, seg.ContentText, string.Empty);
             if (r.ReplacementCount == 0) _unresolvedSegments++;
             deleted += r.ReplacementCount;
         }
@@ -83,34 +86,6 @@ public partial class TextFragment
             if (_position is { } pos) r.TargetY = pos.YIndent;
             r.ReplaceWithCrossOperator(page, oldText, string.Empty);
         }
-    }
-
-    /// <summary>Widen every clip rectangle (<c>re</c> followed by <c>W</c>/<c>W*</c>)
-    /// that contains the point (x, y) but is too narrow to fit <paramref name="neededWidth"/>
-    /// of text starting at x. Used by <see cref="Text"/> under
-    /// <see cref="TextEditOptions.ClippingPathsProcessingMode.Expand"/>.</summary>
-    private static void ExpandTightClipsAround(Page page, double x, double y, double neededWidth)
-    {
-        var ops = page.Contents;
-        // Materialize first: a plain enumeration yields throw-away parses whose
-        // mutations never reach the stream.
-        ops.EnsureMaterialized();
-        Aspose.Pdf.Operator? prev = null;
-        var changed = false;
-        foreach (var op in ops)
-        {
-            if (op is Aspose.Pdf.Operators.Clip or Aspose.Pdf.Operators.EOClip
-                && prev is Aspose.Pdf.Operators.Re re
-                && re.X <= x + 0.5 && re.X + re.Width >= x - 0.5
-                && re.Y <= y + 0.5 && re.Y + re.Height >= y - 0.5
-                && re.X + re.Width < x + neededWidth - 0.25)
-            {
-                re.Width = x + neededWidth + 0.75 - re.X;
-                changed = true;
-            }
-            prev = op;
-        }
-        if (changed) ops.FlushToPage();
     }
 
     /// <summary>The move of a fragment's only segment, which stands for the whole run: the
@@ -158,14 +133,21 @@ public partial class TextFragment
             var (x, y) = walk.Origin();
             // The run's baseline stands at the fragment's position or above it by the face's
             // descent, which a fragment whose text was replaced no longer reports.
-            if (Math.Abs(x - from.XIndent) > RunOriginTolerance || y < from.YIndent - RunOriginTolerance
-                || y > Math.Max(baselineY, from.YIndent + descentRoom) + RunOriginTolerance) continue;
+            // On a turned line the descent stands aside of it: there the line itself tells the run.
+            var opens = TextState.SourceLine is { Rotation: not 0, Offset: not null } line
+                ? line.Opens(x, y, from, RunOriginTolerance)
+                : Math.Abs(x - from.XIndent) <= RunOriginTolerance && y >= from.YIndent - RunOriginTolerance
+                    && y <= Math.Max(baselineY, from.YIndent + descentRoom) + RunOriginTolerance;
+            if (!opens) continue;
             if (walk.Displaced(dx, dy) is not { } moved) return false;
             var at = op.Index;
             ops.Insert(at + 1, new Aspose.Pdf.Operators.SetTextMatrix(walk.Tm[0], walk.Tm[1], walk.Tm[2], walk.Tm[3], walk.Tm[4], walk.Tm[5]));
             ops.Insert(at, new Aspose.Pdf.Operators.SetTextMatrix(moved[0], moved[1], moved[2], moved[3], moved[4], moved[5]));
             ops.FlushToPage();
+            var line0 = TextState.SourceLine;
             SetPositionModel(value);
+            TextState.SourceLine = line0?.MovedBy(dx, dy);
+            foreach (var segment in _segments) segment.TextState.SourceLine = null; // the fragment's own line stands for them
             return true;
         }
         return false;
@@ -234,7 +216,7 @@ public partial class TextFragment
             return [Tm[0], Tm[1], Tm[2], Tm[3], Tm[4] + u, Tm[5] + v];
         }
 
-        private static double[] Multiply(double[] m, double[] n) =>
+        internal static double[] Multiply(double[] m, double[] n) =>
         [
             m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3],
             m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3],

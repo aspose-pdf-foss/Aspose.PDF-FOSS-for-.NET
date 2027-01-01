@@ -9,7 +9,7 @@ using Xunit;
 namespace Aspose.Pdf.Tests.Tagged;
 
 /// <summary>Auto-tagging of a hyphen ending a line before a conjunction: a suspended hyphen - the head of a compound whose
-/// tail the words after it give ("retro- and prospective") - stays, a space parting the words; a word broken over the line
+/// tail the words after it give ("fore- and hindsighted") - stays, a space parting the words; a word broken over the line
 /// still joins without its hyphen.</summary>
 public class AutoTagSuspendedHyphenTests
 {
@@ -58,9 +58,9 @@ public class AutoTagSuspendedHyphenTests
     private const string Paragraph =
         "q 1 0 0 -1 0 680.314 cm q 1 0 0 1 56.692 62.362 cm 0 g BT /F1 10.5 Tf\n"
         + "1 0 0 -1 27 100 Tm [(the purpose of the review, the methods of the work and the ) -120 (correlation)] TJ\n"
-        + "1 0 0 -1 27 113 Tm [(between the data and the purpose of ) -180 (retro-)] TJ\n"
-        + "1 0 0 -1 27 126 Tm [(and prospective analyses, the integration of the models with the ) -60 (sys-)] TJ\n"
-        + "1 0 0 -1 27 139 Tm [(tem analysis, and the selection of the experts or of the team.)] TJ\n"
+        + "1 0 0 -1 27 113 Tm [(between the data and the purpose of ) -180 (fore-)] TJ\n"
+        + "1 0 0 -1 27 126 Tm [(and hindsighted accounts, the integration of the models with the ) -60 (sys-)] TJ\n"
+        + "1 0 0 -1 27 139 Tm [(tem of locks, and the selection of the experts or of the team.)] TJ\n"
         + "ET Q Q\n";
 
     // Words broken over the line whose rest a conjunction spells: as a word processor's export kerns them, each line one TJ
@@ -78,9 +78,9 @@ public class AutoTagSuspendedHyphenTests
     private const string WordsApart =
         "q 1 0 0 -1 0 680.314 cm q 1 0 0 1 56.692 62.362 cm 0 g BT /F1 10.5 Tf\n"
         + "1 0 0 -1 27 100 Tm [(the purpose of the review, the methods of the work and the ) -120 (correlation)] TJ\n"
-        + "1 0 0 -1 27 113 Tm [(between the data and the purpose of ) -180 (retro-)] TJ\n"
-        + "1 0 0 -1 27 126 Tm [(and) -250 (prospective) -250 (analyses,) -250 (the) -250 (integration) -250 (of) -250 (the) -250 (models)] TJ\n"
-        + "1 0 0 -1 27 139 Tm [(with the system analysis, and the selection of the experts.)] TJ\n"
+        + "1 0 0 -1 27 113 Tm [(between the data and the purpose of ) -180 (fore-)] TJ\n"
+        + "1 0 0 -1 27 126 Tm [(and) -250 (hindsighted) -250 (accounts,) -250 (the) -250 (integration) -250 (of) -250 (the) -250 (models)] TJ\n"
+        + "1 0 0 -1 27 139 Tm [(with the system of locks, and the selection of the experts.)] TJ\n"
         + "ET Q Q\n";
 
     [Fact]
@@ -89,7 +89,7 @@ public class AutoTagSuspendedHyphenTests
         using var doc = Tag(Build(WordsApart));
         var text = Text(doc.TaggedContent.StructTreeRootElement);
 
-        Assert.Contains("purpose of retro- and prospective analyses", text);
+        Assert.Contains("purpose of fore- and hindsighted accounts", text);
         Assert.DoesNotContain("retroand", text);
     }
 
@@ -111,9 +111,9 @@ public class AutoTagSuspendedHyphenTests
         using var doc = Tag(Build(Paragraph));
         var text = Text(doc.TaggedContent.StructTreeRootElement);
 
-        Assert.Contains("purpose of retro- and prospective analyses", text);
+        Assert.Contains("purpose of fore- and hindsighted accounts", text);
         Assert.DoesNotContain("retroand", text);
         // A word broken over the line joins without its hyphen.
-        Assert.Contains("with the system analysis", text);
+        Assert.Contains("with the system of locks", text);
     }
 }

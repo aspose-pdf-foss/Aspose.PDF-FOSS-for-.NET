@@ -58,6 +58,30 @@ public class Font : FontInfo
         stream.Write(data, 0, data.Length);
     }
 
+    /// <summary>Writes the program the document embeds for this font as a TrueType file a consumer of Unicode text
+    /// can use - for carrying the face into another kind of document. A TrueType program gets a Unicode character map
+    /// from the PDF's own mapping where it has none; a bare CFF or a Type 1 program is converted to TrueType outlines.
+    /// With <paramref name="familyName"/> the file is the regular face of a family of that name, whatever its own
+    /// names and style flags say: a subset is then found by a name no installed face answers to. Nothing is written,
+    /// and the result is false, for a font that embeds no program, or one that does not convert or cannot be given the name. Whether a face may be
+    /// carried into another document is its licence's to say: the file keeps the program's embedding flags (OS/2
+    /// fsType) for the caller to read.
+    ///
+    /// <see cref="Save"/> writes the font's program as it is embedded.
+    /// </summary>
+    public bool SaveAsTrueType(System.IO.Stream stream, string? familyName = null)
+    {
+        if (stream is null) throw new ArgumentNullException(nameof(stream));
+        if (UnicodeTrueType() is not { Length: > 0 } data) return false;
+        if (!string.IsNullOrEmpty(familyName))
+        {
+            if (CffToTrueType.Named(data, familyName!) is not { } named) return false;
+            data = named;
+        }
+        stream.Write(data, 0, data.Length);
+        return true;
+    }
+
     /// <summary>
     /// Implicit conversion from FontData (returned by FontRepository.FindFont)
     /// to Font, so tests can write <c>TextState.Font = FontRepository.FindFont("Arial")</c>

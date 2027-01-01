@@ -16,6 +16,8 @@ internal static partial class HtmlToPdfConverter
 #pragma warning restore S3218
         public double WidestPt;       // the widest line's advance: the page grows to hold it
         public bool Clips;            // overflow auto/hidden/scroll: lines clip at the content box, the page never grows
+        public Color? Fill;           // the sheet's `pre` background, painted under the lines and their padding
+        public double PadTop, PadRight, PadBottom, PadLeft;   // the sheet's `pre` padding round the lines
     }
 
     internal sealed class PreLine
@@ -28,6 +30,7 @@ internal static partial class HtmlToPdfConverter
         public bool ParagraphStart;   // the first line of a <p>: its margin applies, collapsing
         public double MarginPt;       // the paragraph's top and bottom margin
         public bool ParagraphLine;    // the line belongs to a <p>
+        public double LineHeightPt;   // the line-height the pre states or inherits from the body's rule (0: the face's line)
     }
 
     // Pre law (probed against the reference): the UA pre face is Courier New at 0.87 of the
@@ -54,6 +57,9 @@ internal static partial class HtmlToPdfConverter
         //  its long lines are laid out whole and clipped at its box, the page keeping its width)
         var sheetClips = rb.css is not null && rb.css.TryGetValue("pre", out var clipRule)
             && clipRule.TryGetValue("overflow", out var sheetOverflow) && OverflowClips(sheetOverflow);
+        // (the sheet's `pre` rule dresses the block as Chrome does: its size and face set the lines, its padding stands
+        //  round them and its background fills that box - see DressPreFromSheet)
+        var sheetPre = rb.css is not null && rb.css.TryGetValue("pre", out var preSheet) ? preSheet : null;
         foreach (Match m in SafeRegex.Matches(rb.html, @"<pre\b([^>]*)>([\s\S]*?)</pre\s*>", RegexOptions.IgnoreCase))
         {
             if (Overlaps(rb, m.Index, m.Index + m.Length)) continue;
@@ -61,8 +67,14 @@ internal static partial class HtmlToPdfConverter
             var opens = SafeRegex.Matches(before, @"<table\b", RegexOptions.IgnoreCase).Count;
             var closes = SafeRegex.Matches(before, @"</table\b", RegexOptions.IgnoreCase).Count;
             if (opens > closes) continue;
-            var block = BuildPreBlock(m.Groups[2].Value);
+            var block = BuildPreBlock(m.Groups[2].Value, SheetPreSizePt(sheetPre));
             if (block is null) continue;
+            if (sheetPre is not null) DressPreFromSheet(block.Pre!, sheetPre);
+            // (its lines stand on the line-height it states or inherits: a `body { line-height: 1.45 }` record of 11px
+            //  lines steps 15.95px, as a browser does, where it stepped on the face's own line)
+            if (rb.css is not null)
+                foreach (var ln in block.Pre!.Lines)
+                    ln.LineHeightPt = InheritedLineHeightPt(rb.css, ln.FontPt, new[] { ("pre", ln.FontPt), ("body", 0.0) }) ?? 0;
             var inlineOverflow = SafeRegex.Match(m.Groups[1].Value, @"(?<![\w-])overflow\s*:\s*([a-z]+)", RegexOptions.IgnoreCase);
             block.Pre!.Clips = inlineOverflow.Success ? OverflowClips(inlineOverflow.Groups[1].Value) : sheetClips;
             rb.extracts.Add((m.Index, m.Index + m.Length, block));
@@ -128,9 +140,9 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>Tokenise the pre's inner markup into lines, tracking &lt;font&gt; sizes and the
     /// paragraph style the lines fall under.</summary>
-    private static Block? BuildPreBlock(string inner)
+    private static Block? BuildPreBlock(string inner, double basePt = 0)
     {
-        var st = new PreParseState { size = UaDefaultFontPt * PreFaceSizeFactor };
+        var st = new PreParseState { size = basePt > 0 ? basePt : UaDefaultFontPt * PreFaceSizeFactor };
         // the newline right after the opening tag is not content
         if (inner.StartsWith("\r\n")) inner = inner[2..];
         else if (inner.StartsWith('\n')) inner = inner[1..];
@@ -221,6 +233,31 @@ internal static partial class HtmlToPdfConverter
             if (st.boldDepth > 0 && parts[i].Trim().Length > 0) st.lineBold = true;
             if (i < parts.Length - 1) PreFlushLine(st);
         }
+    }
+
+    /// <summary>The size the sheet's `pre` rule states for its lines, in points; 0 when it states none.</summary>
+    private static double SheetPreSizePt(Dictionary<string, string>? sheet)
+        => sheet is not null && sheet.TryGetValue("font-size", out var size) && TryParseCssFontSize(StripImportant(size).Trim()) is double pt && pt > 0
+            ? pt : 0;
+
+    /// <summary>The sheet's `pre` rule on the block (Chrome): an installed face it names draws the lines the pre's own
+    /// face would, its padding stands round the lines and its background fills the padding box - a `pre { font-family:
+    /// "Courier New"; background: #f1f3f4; padding: 8px 10px }` listing sits on a grey band 6 pt above its first line,
+    /// 6 pt under its last and 7.5 pt in from the band's left.</summary>
+    private static void DressPreFromSheet(PreBlock pre, Dictionary<string, string> sheet)
+    {
+        if (sheet.TryGetValue("font-family", out var family) && FirstFontFamily(StripImportant(family)) is { Length: > 0 } face
+            && InstalledFace(face).ttf is not null)
+            foreach (var ln in pre.Lines.Where(ln => ln.Face == PreDefaultFace)) ln.Face = face;
+        if ((sheet.TryGetValue("background-color", out var fill) || sheet.TryGetValue("background", out fill))
+            && !StripImportant(fill).Trim().Equals("transparent", StringComparison.OrdinalIgnoreCase)
+            && ParseCssColor(fill) is { } color)
+            pre.Fill = color;
+        var fontPt = pre.Lines.Count > 0 ? pre.Lines[0].FontPt : UaDefaultFontPt * PreFaceSizeFactor;
+        (pre.PadTop, pre.PadRight, pre.PadBottom, pre.PadLeft) = (UaRulePaddingPt(sheet, 0, fontPt), UaRulePaddingPt(sheet, 1, fontPt),
+            UaRulePaddingPt(sheet, 2, fontPt), UaRulePaddingPt(sheet, 3, fontPt));
+        pre.WidestPt = pre.Lines.Where(ln => ln.Text.Length > 0).Select(ln => InstalledFaceAdvance(ln.Face, ln.Text, ln.FontPt))
+            .DefaultIfEmpty(0).Max() + pre.PadLeft + pre.PadRight;
     }
 
     /// <summary>Close the current line as a line box of the current face; a newline that ends
@@ -328,6 +365,19 @@ internal static partial class HtmlToPdfConverter
         var pageTop = cv.marginTop + bodyTop;
         var atPageTop = Math.Abs(yTop - pageTop) < 1e-3;
         var prevBottomMargin = 0.0;
+        // (a dressed pre's lines stand inside its padding, and its fill goes under each page's share of them - so the
+        //  page's text is held back until the share's height is known)
+        var held = new StringBuilder();
+        yTop += pre.PadTop;
+        var shareTop = yTop - pre.PadTop;
+        void PaintShare(double bottom)
+        {
+            if (pre.Fill is { } f && bottom > shareTop)
+                cv.flow.page.AddContentStream(Encoding.ASCII.GetBytes(Compat.Format(inv,
+                    $"q {f.R / 255.0:F3} {f.G / 255.0:F3} {f.B / 255.0:F3} rg {cv.marginLeft:F3} {cv.pageHeight - bottom:F3} {cv.flow.contentWidth:F3} {bottom - shareTop:F3} re f Q\n")));
+            if (held.Length > 0) cv.flow.page.AddContentStream(Encoding.ASCII.GetBytes(held.ToString()));
+            held.Clear();
+        }
         foreach (var ln in pre.Lines)
         {
             if (ln.ParagraphStart)
@@ -339,31 +389,36 @@ internal static partial class HtmlToPdfConverter
             if (ln.Bold && InstalledFace(faceName + " Bold") is { ttf: not null } boldInst) { inst = boldInst; faceName += " Bold"; }
             var face = inst.ttf is not null ? inst : InstalledFace(PreDefaultFace);
             if (face.ttf is null || face.win is null) continue;
-            var lineH = MetricLineHeight(ln.FontPt, face.win.Value.sum);
+            var lineH = ln.LineHeightPt > 0 ? ln.LineHeightPt : MetricLineHeight(ln.FontPt, face.win.Value.sum);
             var drop = MetricBaselineDrop(ln.FontPt, lineH, face.win.Value);
             if (yTop + lineH > cv.pageHeight - cv.marginBottom && !atPageTop)
             {
+                PaintShare(yTop);
                 cv.flow.page = cv.doc.Pages.Add(cv.pageWidth, cv.pageHeight);
                 EnsureFonts(cv.flow.page, cv.docFontDict);
                 yTop = cv.marginTop;
+                shareTop = yTop;
             }
             atPageTop = false;
             if (ln.Text.Length > 0
                 && cv.flow.page.Dict.Get("Resources") is Core.PdfDictionary res
                 && res.Get("Font") is Core.PdfDictionary fontDict)
             {
-                var x = cv.marginLeft;
+                var x = cv.marginLeft + pre.PadLeft;
+                var inner = cv.flow.contentWidth - pre.PadLeft - pre.PadRight;
                 if (ln.Center)
-                    x += Math.Max(0, (cv.flow.contentWidth - InstalledFaceAdvance(ln.Face, ln.Text, ln.FontPt)) / 2);
+                    x += Math.Max(0, (inner - InstalledFaceAdvance(ln.Face, ln.Text, ln.FontPt)) / 2);
                 var text = Compat.Format(inv, $"BT 0 0 0 rg 1 0 0 1 {x:F3} {cv.pageHeight - yTop - drop:F3} Tm ")
                     + PreLineRuns(fontDict, face.ttf, faceName, ln, inv) + "ET\n";
                 if (pre.Clips)
-                    text = Compat.Format(inv, $"q {cv.marginLeft:F3} {cv.pageHeight - yTop - lineH:F3} {cv.flow.contentWidth:F3} {lineH:F3} re W n\n") + text + "Q\n";
-                cv.flow.page.AddContentStream(Encoding.ASCII.GetBytes(text));
+                    text = Compat.Format(inv, $"q {cv.marginLeft + pre.PadLeft:F3} {cv.pageHeight - yTop - lineH:F3} {inner:F3} {lineH:F3} re W n\n") + text + "Q\n";
+                held.Append(text);
             }
             yTop += lineH;
             prevBottomMargin = ln.ParagraphLine ? ln.MarginPt : 0;
         }
+        yTop += pre.PadBottom;
+        PaintShare(yTop);
         cv.flow.y = cv.pageHeight - yTop;
         cv.flow.lastWasHardBreak = false;
         // The cursor rests on the pre's box bottom, as after a table: in a flow whose text seats its first

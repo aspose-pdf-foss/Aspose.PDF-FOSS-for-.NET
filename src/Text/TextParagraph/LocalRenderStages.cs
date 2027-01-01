@@ -59,7 +59,7 @@ public sealed partial class TextParagraph
         {
             // Shape Arabic to connected presentation forms in visual order so the
             // embedded-font path emits the cursive glyphs; a no-op for non-Arabic.
-            var text = ArabicShaper.ShapeForDisplay(rawText);
+            var text = BidiReorderer.HebrewToVisual(ArabicShaper.ShapeForDisplay(rawText));
             var fontSize = ts.FontSize;
             var fontName = ts.FontName ?? "Helvetica";
             var fd = ts.FontData ?? ts.Font?.SourceFontData;

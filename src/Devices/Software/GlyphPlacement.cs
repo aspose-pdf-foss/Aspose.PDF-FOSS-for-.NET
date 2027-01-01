@@ -95,7 +95,7 @@ public sealed partial class SoftwarePageRenderer
         // The stroke picks its own blend; the run's next glyph fills with the text's.
         var blend = ctx.CurrentBlendMode;
         var softMask = ctx.SoftMaskAlpha;
-        DrawPath(ctx, segments, "S", stroke);
+        PaintPath(ctx, segments, "S", stroke);
         ctx.CurrentBlendMode = blend;
         ctx.SoftMaskAlpha = softMask;
     }

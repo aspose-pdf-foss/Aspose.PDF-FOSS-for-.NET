@@ -64,9 +64,14 @@ internal static class ManagedDeflater
 
     public static byte[] DeflateSamples(byte[] data, int offset, int count) => DeflateZlib(data, offset, count, DeflateLevel.Fast);
 
+    // The output buffer starts at half the input and grows as it fills; past this size it starts
+    // here instead, so a page picture of a gigabyte that deflates to a hundredth of itself does not
+    // take half a gigabyte more while it is written.
+    private const int LargestStartingBuffer = 1 << 24;
+
     public static byte[] DeflateRaw(byte[] data, int offset, int count, DeflateLevel level = DeflateLevel.Default)
     {
-        var writer = new DeflateBitWriter(count / 2 + 64);
+        var writer = new DeflateBitWriter(Math.Min(count / 2 + 64, LargestStartingBuffer));
         if (level == DeflateLevel.Store)
             DeflateBlockWriter.WriteStored(writer, data, offset, count, final: true);
         else

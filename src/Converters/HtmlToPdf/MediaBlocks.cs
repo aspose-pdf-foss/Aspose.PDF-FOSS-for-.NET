@@ -49,6 +49,15 @@ internal static partial class HtmlToPdfConverter
     private static void EmitControlBox(Block ctl, double lx, double bottom, double cW, double cH,
         HtmlFlowCursor flow, Document doc)
         {
+            // A select of a flow that sets no control line is a combo box in the box a text input takes.
+            if (ctl.SelectOptions is { } entries && !ctl.InputDrawValue)
+            {
+                var combo = NewComboBox(flow.page, new Rectangle(lx, bottom, lx + cW, bottom + cH), entries, ctl.InputName);
+                if (ctl.InputLabel is { } comboLabel) combo.AlternateName = comboLabel;
+                doc.Form.Add(combo, flow.page.Number);
+                if (ctl.InputValue.Length > 0) combo.Value = ctl.InputValue;
+                return;
+            }
             var field = new Forms.TextBoxField(flow.page,
                 new Rectangle(lx, bottom, lx + cW, bottom + cH))
             {
@@ -68,6 +77,7 @@ internal static partial class HtmlToPdfConverter
             // Carry the HTML name/id through to the AcroForm field name so
             // callers can find the field by FullName.
             if (!string.IsNullOrEmpty(ctl.InputName)) field.PartialName = ctl.InputName;
+            if (ctl.InputLabel is { } label) field.AlternateName = label;
             if (!string.IsNullOrEmpty(ctl.InputValue)) field.Value = ctl.InputValue;
             // A control the flow draws as a box shows its value at
             // 10 pt — a text input in the UI face, a textarea in the typewriter face.
@@ -185,6 +195,22 @@ internal static partial class HtmlToPdfConverter
         ib.flow.lastWasHardBreak = false;
     }
 
+    /// <summary>A side of the drawing is a percentage of a side the element round it states: the one case a
+    /// percentage side is resolved here (with no stated box to take a share of, the drawing is sized as before).</summary>
+    private static bool SharesAStatedBox(Block block, string root) =>
+        (block.ImageHostWidthPt > 0 && SvgRootShare(root, "width") > 0) || (block.ImageHostHeightPt > 0 && SvgRootShare(root, "height") > 0);
+
+    /// <summary>The width, in CSS px, of an inline drawing whose root states no length for it: the share its
+    /// percentage names (all of it where it names none) of the width the element round it states, else of the
+    /// flow's content width.</summary>
+    private static double InlineSvgFillWidthPx(Block block, HtmlFlowCursor flow, string root)
+    {
+        var share = SvgRootShare(root, "width") is > 0 and var stated ? stated : 1;
+        return block.ImageHostWidthPt > 0
+            ? share * block.ImageHostWidthPt / 0.75
+            : share * Math.Max(100.0, flow.contentWidth - 2 * UaBodyMarginPt) / 0.75;
+    }
+
     /// <summary>Lays out one image block - floats, bands, placeholders included - and advances the flow past it.</summary>
     /// <remarks>Lifted verbatim out of the block-dispatch loop in
     /// <see cref="ConvertFromHtml"/>.</remarks>
@@ -217,7 +243,8 @@ internal static partial class HtmlToPdfConverter
             // ink to 850 px drawn from margin+6, never squeezed).
             var svgHeadM = SafeRegex.Match(Encoding.UTF8.GetString(svgSrc), @"<svg\b[^>]*>");
             if (svgHeadM.Success
-                && !SafeRegex.IsMatch(svgHeadM.Value, @"\bwidth\s*=\s*[""']?\d"))
+                && (SharesAStatedBox(block, svgHeadM.Value)
+                    || !SafeRegex.IsMatch(svgHeadM.Value, @"\bwidth\s*=\s*[""']?\d")))
             {
                 // The used size, side by side: a side the root declares (its style, else its attribute)
                 // stands; an undeclared width is the containing block's; an undeclared height follows the
@@ -225,7 +252,9 @@ internal static partial class HtmlToPdfConverter
                 // and as tall, a 400 px high one content-wide and 300 pt tall, a 300 x 400 px one at that size).
                 var (declWpx, declHpx) = SvgRootDeclaredSizePx(svgHeadM.Value);
                 var vbAspect = SvgViewBoxAspect(svgHeadM.Value);
-                var vpWpx = declWpx > 0 ? declWpx : Math.Max(100.0, flow.contentWidth - 2 * UaBodyMarginPt) / 0.75;
+                // (a percentage side is that share of the box the element round the drawing states: a chart
+                //  library's `width="100%" height="100%"` root in its 600 x 300 px container is 600 x 300 px)
+                var vpWpx = declWpx > 0 ? declWpx : InlineSvgFillWidthPx(block, flow, svgHeadM.Value);
                 // height:100% of an AUTO parent is auto — a drawing with no viewBox to take its aspect
                 // from falls back to the CSS default 150 px, and the
                 // svg CLIPS at it (measured: the list box cuts
@@ -233,11 +262,13 @@ internal static partial class HtmlToPdfConverter
                 // survive). A declared height stands.
                 double vpHpx;
                 if (declHpx > 0) vpHpx = declHpx;
+                else if (block.ImageHostHeightPt > 0 && SvgRootShare(svgHeadM.Value, "height") is > 0 and var heightShare)
+                    vpHpx = heightShare * block.ImageHostHeightPt / 0.75;
                 else if (vbAspect > 0) vpHpx = vpWpx * vbAspect;
                 else vpHpx = 150.0;
                 var svgFull = Encoding.UTF8.GetString(svgSrc);
-                // (the root's own height attribute gives way to the one resolved here)
-                var bareHead = SafeRegex.Replace(svgHeadM.Value, @"\sheight\s*=\s*(?:""[^""]*""|'[^']*'|[^\s>]+)", "", RegexOptions.IgnoreCase);
+                // (the root's own width and height attributes give way to the sides resolved here)
+                var bareHead = SafeRegex.Replace(svgHeadM.Value, @"\s(?:width|height)\s*=\s*(?:""[^""]*""|'[^']*'|[^\s>]+)", "", RegexOptions.IgnoreCase);
                 var vpTag = bareHead.Insert("<svg".Length,
                     Compat.Format(System.Globalization.CultureInfo.InvariantCulture,
                         $" width=\"{vpWpx:0.##}\" height=\"{vpHpx:0.##}\""));
@@ -403,6 +434,7 @@ internal static partial class HtmlToPdfConverter
     {
         var checkbox = new Forms.CheckboxField(page, rect) { Checked = block.Checked, ReadOnly = block.InputReadOnly };
         if (block.InputName is { } name) checkbox.PartialName = name;
+        if (block.InputLabel is { } label) checkbox.AlternateName = label;
         return checkbox;
     }
 

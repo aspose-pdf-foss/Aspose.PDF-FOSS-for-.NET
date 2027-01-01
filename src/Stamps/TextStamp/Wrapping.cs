@@ -169,10 +169,14 @@ public partial class TextStamp
     }
 
     // Break the (1-byte-per-char) encoded stamp text into rows no wider than
-    // <paramref name="maxW"/> points. Prefer breaking at spaces; a word longer
-    // than the row is split with a trailing hyphen (discretionary hyphenation).
+    // <paramref name="maxW"/> points, at spaces. A word wider than the row stays whole on a
+    // row of its own and runs past the width - no character the caller did not write is
+    // added - unless <paramref name="breakWords"/> (discretionary hyphenation), when it is
+    // cut where the row fills and goes on in the next row, without a hyphen.
+    // Scaled or not, "one two" + 90 w + "three four" at a width of 300
+    // gives rows of 6, 90 and 9 glyphs by words and of 35, 34 and 36 cut.
     // Explicit '\n' always starts a new row.
-    private static List<byte[]> WrapEncoded(byte[] enc, string baseFont, double fontSize, double maxW)
+    private static List<byte[]> WrapEncoded(byte[] enc, string baseFont, double fontSize, double maxW, bool breakWords)
     {
         var std14 = Aspose.Pdf.Text.Standard14Fonts.IsStandard14(baseFont);
         double W(int b) => (std14 ? Aspose.Pdf.Text.Standard14Fonts.GetWidth(baseFont, b) : 500) / 1000.0 * fontSize;
@@ -193,21 +197,17 @@ public partial class TextStamp
             var bw = W(b);
             if (cur.Count > 0 && curW + bw > maxW)
             {
-                if (lastSpace >= 0)
+                if (breakWords)
+                {
+                    rows.Add(cur.ToArray());
+                    cur.Clear(); curW = 0; lastSpace = -1;
+                }
+                else if (lastSpace >= 0)
                 {
                     rows.Add(cur.GetRange(0, lastSpace).ToArray());
                     cur = cur.GetRange(lastSpace + 1, cur.Count - lastSpace - 1);
                     curW = 0; foreach (var rb in cur) curW += W(rb);
                     lastSpace = -1;
-                }
-                else
-                {
-                    // Long unbreakable word: end the row with a hyphen and carry the
-                    // current char to a fresh row. curW is already <= maxW, so the
-                    // hyphen adds at most one glyph's width.
-                    var hy = new List<byte>(cur) { (byte)'-' };
-                    rows.Add(hy.ToArray());
-                    cur.Clear(); curW = 0; lastSpace = -1;
                 }
             }
             cur.Add(b); curW += bw;

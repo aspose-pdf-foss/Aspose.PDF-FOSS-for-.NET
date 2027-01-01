@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 namespace Aspose.Pdf;
@@ -72,13 +73,24 @@ internal static class SafeRegex
         return Kept.GetOrAdd(key, k => new Regex(k.Pattern, k.Options, RegexLimits.Timeout));
     }
 
-    public static bool IsMatch(string input, string pattern, RegexOptions options = RegexOptions.None)
+    /// <summary>.NET Framework's Regex keeps the text it last ran over - in the state of its last run, which it holds on
+    /// to for the next - for as long as the Regex itself lives; the later runtimes let the text go when the run ends.
+    /// A remembered Regex would so hold a whole content stream or document it once read: a page of 140 layers, each
+    /// found by a pattern of its own in a 49 MB content stream, left 6.9 GB behind it.</summary>
+    private static readonly bool KeepsItsInput = RuntimeInformation.FrameworkDescription.StartsWith(".NET Framework", StringComparison.Ordinal);
+
+    /// <summary>The Regex a pattern runs as over <paramref name="input"/>: a remembered one, compiled for a long
+    /// input it is applied to again - but on a runtime whose Regex keeps its input, a Regex of its own for the one
+    /// run over a long input, which goes with the run and the input with it.</summary>
+    private static Regex For(string input, string pattern, RegexOptions options)
     {
         options |= RegexOptions.CultureInvariant;
-        if (CompiledFor(input, pattern, options) is { } compiled) return IsMatch(compiled, input);
-        try { return KeptFor(pattern, options).IsMatch(input); }
-        catch (RegexMatchTimeoutException) { return false; }
+        if (KeepsItsInput && input.Length >= LongInputChars) return new Regex(pattern, options, RegexLimits.Timeout);
+        return CompiledFor(input, pattern, options) ?? KeptFor(pattern, options);
     }
+
+    public static bool IsMatch(string input, string pattern, RegexOptions options = RegexOptions.None)
+        => IsMatch(For(input, pattern, options), input);
 
     public static bool IsMatch(Regex regex, string input)
     {
@@ -93,12 +105,7 @@ internal static class SafeRegex
     }
 
     public static Match Match(string input, string pattern, RegexOptions options = RegexOptions.None)
-    {
-        options |= RegexOptions.CultureInvariant;
-        if (CompiledFor(input, pattern, options) is { } compiled) return Match(compiled, input);
-        try { return KeptFor(pattern, options).Match(input); }
-        catch (RegexMatchTimeoutException) { return System.Text.RegularExpressions.Match.Empty; }
-    }
+        => Match(For(input, pattern, options), input);
 
     public static Match Match(Regex regex, string input)
     {
@@ -119,11 +126,7 @@ internal static class SafeRegex
     }
 
     public static SafeMatchCollection Matches(string input, string pattern, RegexOptions options = RegexOptions.None)
-    {
-        options |= RegexOptions.CultureInvariant;
-        if (CompiledFor(input, pattern, options) is { } compiled) return Matches(compiled, input);
-        return new SafeMatchCollection(KeptFor(pattern, options).Matches(input));
-    }
+        => Matches(For(input, pattern, options), input);
 
     public static SafeMatchCollection Matches(Regex regex, string input)
     {
@@ -136,20 +139,10 @@ internal static class SafeRegex
     }
 
     public static string Replace(string input, string pattern, string replacement, RegexOptions options = RegexOptions.None)
-    {
-        options |= RegexOptions.CultureInvariant;
-        if (CompiledFor(input, pattern, options) is { } compiled) return Replace(compiled, input, replacement);
-        try { return KeptFor(pattern, options).Replace(input, replacement); }
-        catch (RegexMatchTimeoutException) { return input; }
-    }
+        => Replace(For(input, pattern, options), input, replacement);
 
     public static string Replace(string input, string pattern, MatchEvaluator evaluator, RegexOptions options = RegexOptions.None)
-    {
-        options |= RegexOptions.CultureInvariant;
-        if (CompiledFor(input, pattern, options) is { } compiled) return Replace(compiled, input, evaluator);
-        try { return KeptFor(pattern, options).Replace(input, evaluator); }
-        catch (RegexMatchTimeoutException) { return input; }
-    }
+        => Replace(For(input, pattern, options), input, evaluator);
 
     public static string Replace(Regex regex, string input, string replacement)
     {
@@ -176,12 +169,7 @@ internal static class SafeRegex
     }
 
     public static string[] Split(string input, string pattern, RegexOptions options = RegexOptions.None)
-    {
-        options |= RegexOptions.CultureInvariant;
-        if (CompiledFor(input, pattern, options) is { } compiled) return Split(compiled, input);
-        try { return KeptFor(pattern, options).Split(input); }
-        catch (RegexMatchTimeoutException) { return new[] { input }; }
-    }
+        => Split(For(input, pattern, options), input);
 
     public static string[] Split(Regex regex, string input)
     {

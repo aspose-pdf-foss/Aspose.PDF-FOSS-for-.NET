@@ -12,6 +12,7 @@ public sealed partial class TextFragmentAbsorber
         List<RawCoverRect>? coverRects = null)
     {
         var bf = new BuildFragmentsState();
+        var collectedBefore = _fragments.Count;
         bf.rawFragments = rawFragments;
         bf.searchRect = searchRect;
         bf.sourcePage = sourcePage;
@@ -42,6 +43,9 @@ public sealed partial class TextFragmentAbsorber
             if (!BuildFragmentFromRun(bf, run, laterInk)) break;
         }
 
-        DetectSuperSubscript(_fragments);
+        // The fragments this visit added, and the one before them, which has just gained a neighbour: every
+        // earlier fragment stands between the neighbours it was read with. Reading the whole collection
+        // again for each page of a document made its extraction quadratic in its pages.
+        DetectSuperSubscript(_fragments, Math.Max(1, collectedBefore));
     }
 }

@@ -13,6 +13,11 @@ public sealed partial class PdfToHtmlConverter
     {
         if (ct.operands.Count >= 1 && ct.operands[0] is PdfString s)
         {
+            if (VerticalFontOf(ct) is { } vertical)
+            {
+                ShowVerticalText(ct, vertical, new PdfObject[] { s });
+                return;
+            }
             var text = DecodeString(s, ct.currentFontKey, ct.fonts);
             var pc = new List<(double pen, double glyph)>();
             var pcodes = new List<int>();
@@ -32,6 +37,11 @@ public sealed partial class PdfToHtmlConverter
     private static void ShowTextArrayOp(ContentRenderState ct)
     {
         if (ct.operands.Count < 1 || ct.operands[0] is not PdfArray arr) return;
+        if (VerticalFontOf(ct) is { } vertical)
+        {
+            ShowVerticalText(ct, vertical, arr);
+            return;
+        }
         // An array that draws its own space glyphs gets no synthesized ones: its deep
         // kerns are tracking (a producer quantising glyph positions to a sixteenth of an
         // em writes kerns of up to three steps inside its words), not word gaps.

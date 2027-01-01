@@ -90,7 +90,7 @@ public partial class SoundAnnotation : MarkupAnnotation
         AttachSoundStream(_soundData);
     }
 
-    /// <summary>Creates a sound annotation on <c>page</c> at <c>rect</c> that embeds the audio file <c>soundFile</c>, described by the sampling rate, channels, bits and encoding in <c>soundSampleData</c>.</summary>
+    /// <summary>Creates a sound annotation on <c>page</c> at <c>rect</c> that embeds the audio file <c>soundFile</c>, described by the sampling rate, channels, bits and encoding in <c>soundSampleData</c>. A WAVE file describes itself: its header gives the format, and its samples are embedded without it.</summary>
     public SoundAnnotation(Page page, Rectangle rect, string soundFile, SoundSampleData soundSampleData)
         : base(page, rect)
     {
@@ -98,7 +98,7 @@ public partial class SoundAnnotation : MarkupAnnotation
         Dict.Set("Subtype", new PdfName("Sound"));
         WriteIcon(SoundIcon.Speaker);
         _soundData = LoadAudioBytes(soundFile);
-        if (soundSampleData != null)
+        if (soundSampleData != null && !_soundData.FromWaveFile)
         {
             _soundData.Rate = (int)soundSampleData.SamplingRate;
             _soundData.Channels = soundSampleData.NumberOfSoundChannels;
@@ -207,7 +207,8 @@ public partial class SoundAnnotation : MarkupAnnotation
         {
             try
             {
-                sd.SetContents(System.IO.File.ReadAllBytes(soundFile));
+                var bytes = System.IO.File.ReadAllBytes(soundFile);
+                if (!WaveFile.TryRead(bytes, sd)) sd.SetContents(bytes);
             }
             catch { /* a sound file that cannot be read leaves the sound data empty */ }
         }
@@ -426,7 +427,12 @@ public partial class RichMediaAnnotation : Annotation
     }
 
     /// <summary>Gets or sets the Flash variables passed to the player (/FlashVars); null by default. Written into the annotation when <c>Update</c> is called.</summary>
-    public string? CustomFlashVariables { get; set; }
+    public string? CustomFlashVariables
+    {
+        get => _customFlashVariables ?? (Resolve(FirstInstanceParams()?.Get("FlashVars")) as PdfString)?.ToText();
+        set => _customFlashVariables = value;
+    }
+    private string? _customFlashVariables;
 
     private byte[]? _content;
     private string? _contentName;
@@ -456,21 +462,54 @@ public partial class RichMediaAnnotation : Annotation
         return configs is { Count: > 0 } ? Resolve(configs[0]) as PdfDictionary : null;
     }
 
+    private PdfDictionary? FirstInstance()
+    {
+        var instances = FirstConfiguration() is { } config ? Resolve(config.Get("Instances")) as PdfArray : null;
+        return instances is { Count: > 0 } ? Resolve(instances[0]) as PdfDictionary : null;
+    }
+
+    private PdfDictionary? FirstInstanceParams() =>
+        FirstInstance() is { } instance ? Resolve(instance.Get("Params")) as PdfDictionary : null;
+
+    /// <summary>The names and file specifications of the /Assets name tree's own /Names array.</summary>
+    private PdfArray? AssetNames()
+    {
+        var content = Resolve(Dict.Get("RichMediaContent")) as PdfDictionary;
+        var assets = content is null ? null : Resolve(content.Get("Assets")) as PdfDictionary;
+        return assets is null ? null : Resolve(assets.Get("Names")) as PdfArray;
+    }
+
+    /// <summary>The media a player instance plays: the asset its Flash variables name as their
+    /// <c>source</c>. A video shown by a player keeps two assets - the player (the instance's own asset) and the
+    /// film the player is told to load; null when the instance names no such asset.</summary>
+    private PdfDictionary? PlayedSourceAsset()
+    {
+        const string sourceKey = "source=";
+        var variables = (Resolve(FirstInstanceParams()?.Get("FlashVars")) as PdfString)?.ToText();
+        var source = variables?.Split('&').FirstOrDefault(v => v.StartsWith(sourceKey, StringComparison.OrdinalIgnoreCase));
+        if (source is null || AssetNames() is not { } names) return null;
+        var name = Uri.UnescapeDataString(source.Substring(sourceKey.Length));
+        for (var i = 0; i + 1 < names.Count; i += 2)
+            if ((Resolve(names[i]) as PdfString)?.ToText() == name)
+                return Resolve(names[i + 1]) as PdfDictionary;
+        return null;
+    }
+
+    private byte[]? AssetBytes(PdfDictionary? asset)
+    {
+        var ef = asset is null ? null : Resolve(asset.Get("EF")) as PdfDictionary;
+        var stream = ef is null ? null : Resolve(ef.Get("F")) as PdfStream;
+        if (stream is null) return null;
+        return InternalReader is not null ? InternalReader.DecodeStream(stream) : stream.RawData;
+    }
+
     private byte[]? ReadContentAssetBytes()
     {
-        var config = FirstConfiguration();
-        var instances = config is null ? null : Resolve(config.Get("Instances")) as PdfArray;
-        var instance = instances is { Count: > 0 } ? Resolve(instances[0]) as PdfDictionary : null;
-        var asset = instance is null ? null : Resolve(instance.Get("Asset")) as PdfDictionary;
-        if (asset is null)
-        {
-            // No instance asset: fall back to the first entry of the /Assets name tree.
-            var content = Resolve(Dict.Get("RichMediaContent")) as PdfDictionary;
-            var assets = content is null ? null : Resolve(content.Get("Assets")) as PdfDictionary;
-            var names = assets is null ? null : Resolve(assets.Get("Names")) as PdfArray;
-            if (names is { Count: > 1 })
-                asset = Resolve(names[1]) as PdfDictionary;
-        }
+        var asset = PlayedSourceAsset()
+            ?? (FirstInstance() is { } instance ? Resolve(instance.Get("Asset")) as PdfDictionary : null);
+        // No instance asset: fall back to the first entry of the /Assets name tree.
+        if (asset is null && AssetNames() is { Count: > 1 } names)
+            asset = Resolve(names[1]) as PdfDictionary;
         if (asset is null) return null;
         var ef = Resolve(asset.Get("EF")) as PdfDictionary;
         var stream = ef is null ? null : Resolve(ef.Get("F")) as PdfStream;
@@ -481,7 +520,13 @@ public partial class RichMediaAnnotation : Annotation
     /// <summary>Gets or sets the custom player (a SWF file) embedded as the asset <c>CustomPlayer.swf</c>; null by default. Written into the annotation when <c>Update</c> is called.</summary>
     public System.IO.Stream? CustomPlayer
     {
-        get => _customPlayer is null ? null : new System.IO.MemoryStream(_customPlayer, writable: false);
+        get
+        {
+            // A loaded annotation whose instance plays another asset is shown by its own asset: the player.
+            var player = _customPlayer
+                ?? (PlayedSourceAsset() is not null ? AssetBytes(Resolve(FirstInstance()?.Get("Asset")) as PdfDictionary) : null);
+            return player is null ? null : new System.IO.MemoryStream(player, writable: false);
+        }
         set
         {
             if (value is null) { _customPlayer = null; return; }

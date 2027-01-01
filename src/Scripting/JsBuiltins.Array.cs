@@ -25,14 +25,14 @@ internal sealed partial class JsEngine
 
     private void InstallArrayMutators(JsObject p)
     {
-        Method(p, "push", 1, ArrayPush);
-        Method(p, "pop", 0, (t, _) => ArrayPop(MutableArray(t)));
-        Method(p, "shift", 0, (t, _) => ArrayShift(MutableArray(t)));
-        Method(p, "unshift", 1, ArrayUnshift);
-        Method(p, "splice", 2, ArraySplice);
-        Method(p, "reverse", 0, (t, _) => { var a = MutableArray(t); a.Items.Reverse(); return a; });
-        Method(p, "sort", 1, ArraySort);
-        Method(p, "fill", 1, ArrayFill);
+        Method(p, "push", 1, (t, a) => Mutate(t, a, ArrayPush));
+        Method(p, "pop", 0, (t, a) => Mutate(t, a, (array, _) => ArrayPop(array)));
+        Method(p, "shift", 0, (t, a) => Mutate(t, a, (array, _) => ArrayShift(array)));
+        Method(p, "unshift", 1, (t, a) => Mutate(t, a, ArrayUnshift));
+        Method(p, "splice", 2, (t, a) => Mutate(t, a, ArraySplice));
+        Method(p, "reverse", 0, (t, a) => Mutate(t, a, (array, _) => { if (!array.Frozen) array.Items.Reverse(); return array; }));
+        Method(p, "sort", 1, (t, a) => Mutate(t, a, ArraySort));
+        Method(p, "fill", 1, (t, a) => Mutate(t, a, ArrayFill));
     }
 
     private void InstallArrayReaders(JsObject p)
@@ -47,18 +47,23 @@ internal sealed partial class JsEngine
         Method(p, "includes", 1, ArrayIncludes);
         Method(p, "at", 1, ArrayAt);
         Method(p, "flat", 0, (t, a) => NewArray(Flatten(ThisArray(t).Items, Arg(a, 0) is JsUndefined ? 1 : ToInteger(Arg(a, 0)))));
+        // (each walks the array as it stands when the walk comes to an item)
+        Method(p, "values", 0, (t, _) => NewIterator(IterateArray(ThisArray(t))));
+        Method(p, "keys", 0, (t, _) => NewIterator(IterateArray(ThisArray(t)).Select((_, i) => (object?)(double)i)));
+        Method(p, "entries", 0, (t, _) => NewIterator(IterateArray(ThisArray(t)).Select((item, i) => (object?)NewArray(new[] { (double)i, item }))));
+        p.DefineHidden(IteratorSymbol.Key, p.Get("values"));
     }
 
     private void InstallArrayCallbacks(JsObject p)
     {
-        Method(p, "forEach", 1, (t, a) => { ForEachItem(t, a, (_, _) => false); return JsUndefined.Value; });
+        Method(p, "forEach", 1, (t, a) => { ForEachItem(t, a, (_, _, _) => false); return JsUndefined.Value; });
         Method(p, "map", 1, ArrayMap);
         Method(p, "flatMap", 1, (t, a) => NewArray(Flatten(((JsArray)ArrayMap(t, a)!).Items, 1)));
         Method(p, "filter", 1, ArrayFilter);
-        Method(p, "some", 1, (t, a) => ForEachItem(t, a, (_, r) => ToBoolean(r)) >= 0);
-        Method(p, "every", 1, (t, a) => ForEachItem(t, a, (_, r) => !ToBoolean(r)) < 0);
-        Method(p, "find", 1, (t, a) => ItemAt(ThisArray(t), ForEachItem(t, a, (_, r) => ToBoolean(r))));
-        Method(p, "findIndex", 1, (t, a) => (double)ForEachItem(t, a, (_, r) => ToBoolean(r)));
+        Method(p, "some", 1, (t, a) => ForEachItem(t, a, (_, _, r) => ToBoolean(r)) >= 0);
+        Method(p, "every", 1, (t, a) => ForEachItem(t, a, (_, _, r) => !ToBoolean(r)) < 0);
+        Method(p, "find", 1, (t, a) => ItemAt(ThisArray(t), ForEachItem(t, a, (_, _, r) => ToBoolean(r), holesToo: true)));
+        Method(p, "findIndex", 1, (t, a) => (double)ForEachItem(t, a, (_, _, r) => ToBoolean(r), holesToo: true));
         Method(p, "reduce", 1, (t, a) => ArrayReduce(ThisArray(t), a, fromEnd: false));
         Method(p, "reduceRight", 1, (t, a) => ArrayReduce(ThisArray(t), a, fromEnd: true));
     }
@@ -71,14 +76,34 @@ internal sealed partial class JsEngine
         _ => throw TypeError("Array.prototype method called on " + ToString(thisValue)),
     };
 
-    private JsArray MutableArray(object? thisValue)
-        => thisValue as JsArray ?? throw TypeError("Array.prototype method called on a value that is not an array");
+    /// <summary>A mutator run on its receiver: an array itself, or an array-like object (a library's result
+    /// set built on Array.prototype.push, an arguments object) through a copy of its items whose outcome is
+    /// written back - its indices and its length - as the language makes every mutator generic. What the
+    /// mutator hands back as the array is the receiver.</summary>
+    private object? Mutate(object? thisValue, object?[] args, Func<JsArray, object?[], object?> mutator)
+    {
+        if (thisValue is JsArray array) return mutator(array, args);
+        if (thisValue is not JsObject target) throw TypeError("Array.prototype method called on " + ToString(thisValue));
+        var copy = NewArray(ArrayLikeItems(target));
+        copy.Frozen = target.Frozen;
+        var before = copy.Items.Count;
+        var result = mutator(copy, args);
+        if (!target.Frozen)
+        {
+            for (var i = 0; i < copy.Items.Count; i++) target.Set(Index(i), copy.At(i));
+            for (var i = copy.Items.Count; i < before; i++) target.DeleteOwn(Index(i));
+            target.Set("length", (double)copy.Items.Count);
+        }
+        return ReferenceEquals(result, copy) ? target : result;
+    }
+
+    private static string Index(int i) => i.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private object? ArrayConstruct(object?[] args)
     {
         if (args.Length != 1 || args[0] is not double length) return NewArray(args);
         if (length < 0 || length != Math.Floor(length) || length > Limits.MaxArrayLength) throw RangeError("Invalid array length");
-        return NewArray(Enumerable.Repeat<object?>(JsUndefined.Value, (int)length));
+        return NewArray(Enumerable.Repeat<object?>(JsUndefined.Hole, (int)length));
     }
 
     private object? ArrayFrom(object? thisValue, object?[] args)
@@ -86,8 +111,9 @@ internal sealed partial class JsEngine
         var source = Arg(args, 0);
         var items = source switch
         {
-            JsArray array => array.Items.ToList(),
+            JsArray array => IterateArray(array).ToList(),
             string s => IterateValues(s).ToList(),
+            JsObject o when IsIterable(o) => IterateValues(o).ToList(),
             JsObject o => ArrayLikeItems(o).ToList(),
             _ => new List<object?>(),
         };
@@ -95,12 +121,11 @@ internal sealed partial class JsEngine
         {
             for (int i = 0; i < items.Count; i++) items[i] = map.Call(Arg(args, 2), new[] { items[i], (double)i });
         }
-        return NewArray(items);
+        return NewArrayOf(items);
     }
 
-    private object? ArrayPush(object? thisValue, object?[] args)
+    private object? ArrayPush(JsArray a, object?[] args)
     {
-        var a = MutableArray(thisValue);
         foreach (var item in args) a.SetIndex(a.Items.Count, item);
         return (double)a.Items.Count;
     }
@@ -108,7 +133,7 @@ internal sealed partial class JsEngine
     private static object? ArrayPop(JsArray a)
     {
         if (a.Items.Count == 0 || a.Frozen) return JsUndefined.Value;
-        var last = a.Items[a.Items.Count - 1];
+        var last = a.At(a.Items.Count - 1);
         a.Items.RemoveAt(a.Items.Count - 1);
         return last;
     }
@@ -116,16 +141,15 @@ internal sealed partial class JsEngine
     private static object? ArrayShift(JsArray a)
     {
         if (a.Items.Count == 0 || a.Frozen) return JsUndefined.Value;
-        var first = a.Items[0];
+        var first = a.At(0);
         a.Items.RemoveAt(0);
         return first;
     }
 
-    private object? ArrayUnshift(object? thisValue, object?[] args)
+    private object? ArrayUnshift(JsArray a, object?[] args)
     {
-        var a = MutableArray(thisValue);
         if (a.Items.Count + args.Length > Limits.MaxArrayLength) throw new JsLimitExceededException("An array grew past " + Limits.MaxArrayLength + " elements");
-        if (!a.Frozen) a.Items.InsertRange(0, args);
+        if (!a.Frozen && !a.NotExtensible) a.Items.InsertRange(0, args);
         return (double)a.Items.Count;
     }
 
@@ -138,9 +162,8 @@ internal sealed partial class JsEngine
         return (int)Math.Min(n, length);
     }
 
-    private object? ArraySplice(object? thisValue, object?[] args)
+    private object? ArraySplice(JsArray a, object?[] args)
     {
-        var a = MutableArray(thisValue);
         int length = a.Items.Count;
         int start = RelativeIndex(Arg(args, 0), length, 0);
         int count = args.Length switch
@@ -150,21 +173,21 @@ internal sealed partial class JsEngine
             _ => (int)Math.Min(Math.Max(ToInteger(args[1]), 0), length - start),
         };
         var removed = a.Items.GetRange(start, count);
-        if (a.Frozen) return NewArray(removed);
+        if (a.Frozen) return NewArrayOf(removed);
         a.Items.RemoveRange(start, count);
         if (args.Length > 2) a.Items.InsertRange(start, args.Skip(2));
         if (a.Items.Count > Limits.MaxArrayLength) throw new JsLimitExceededException("An array grew past " + Limits.MaxArrayLength + " elements");
-        return NewArray(removed);
+        return NewArrayOf(removed);
     }
 
-    private object? ArraySort(object? thisValue, object?[] args)
+    private object? ArraySort(JsArray a, object?[] args)
     {
-        var a = MutableArray(thisValue);
         var compare = Arg(args, 0) as JsFunction;
         if (compare is null && Arg(args, 0) is not JsUndefined) throw TypeError("The comparison function must be either a function or undefined");
         int Order(object? x, object? y)
         {
-            if (x is JsUndefined) return y is JsUndefined ? 0 : 1;
+            // (undefined sorts after every value, and the holes after it)
+            if (x is JsUndefined) return y is JsUndefined ? HoleRank(x) - HoleRank(y) : 1;
             if (y is JsUndefined) return -1;
             if (compare is null) return string.CompareOrdinal(ToString(x), ToString(y));
             var r = ToNumber(compare.Call(JsUndefined.Value, new[] { x, y }));
@@ -178,6 +201,8 @@ internal sealed partial class JsEngine
         }
         return a;
     }
+
+    private static int HoleRank(object? item) => ReferenceEquals(item, JsUndefined.Hole) ? 1 : 0;
 
     /// <summary>A stable sort: equal items keep their order, as the language requires.</summary>
     private static List<object?> MergeSort(List<object?> items, Comparison<object?> order)
@@ -199,9 +224,8 @@ internal sealed partial class JsEngine
         return from.ToList();
     }
 
-    private object? ArrayFill(object? thisValue, object?[] args)
+    private object? ArrayFill(JsArray a, object?[] args)
     {
-        var a = MutableArray(thisValue);
         int length = a.Items.Count;
         int start = RelativeIndex(Arg(args, 1), length, 0), end = RelativeIndex(Arg(args, 2), length, length);
         for (int i = start; i < end && !a.Frozen; i++) a.Items[i] = Arg(args, 0);
@@ -216,7 +240,7 @@ internal sealed partial class JsEngine
             if (arg is JsArray { IsArray: true } other) items.AddRange(other.Items);
             else items.Add(arg);
         }
-        return NewArray(items);
+        return NewArrayOf(items);
     }
 
     private string ArrayJoin(JsArray array, object? separator)
@@ -243,7 +267,7 @@ internal sealed partial class JsEngine
         var a = ThisArray(thisValue);
         int length = a.Items.Count;
         int start = RelativeIndex(Arg(args, 0), length, 0), end = RelativeIndex(Arg(args, 1), length, length);
-        return NewArray(end > start ? a.Items.GetRange(start, end - start) : new List<object?>());
+        return NewArrayOf(end > start ? a.Items.GetRange(start, end - start) : new List<object?>());
     }
 
     private object? ArrayIndexOf(JsArray a, object?[] args, bool fromEnd)
@@ -254,7 +278,7 @@ internal sealed partial class JsEngine
         {
             for (int i = RelativeIndex(Arg(args, 1), length, 0); i < length; i++)
             {
-                if (StrictEquals(a.Items[i], target)) return (double)i;
+                if (!a.IsHole(i) && StrictEquals(a.Items[i], target)) return (double)i;
             }
             return -1.0;
         }
@@ -266,7 +290,7 @@ internal sealed partial class JsEngine
         }
         for (int i = from; i >= 0; i--)
         {
-            if (StrictEquals(a.Items[i], target)) return (double)i;
+            if (!a.IsHole(i) && StrictEquals(a.Items[i], target)) return (double)i;
         }
         return -1.0;
     }
@@ -286,12 +310,12 @@ internal sealed partial class JsEngine
         var a = ThisArray(thisValue);
         var n = ToInteger(Arg(args, 0));
         if (n < 0) n += a.Items.Count;
-        return n >= 0 && n < a.Items.Count ? a.Items[(int)n] : JsUndefined.Value;
+        return n >= 0 && n < a.Items.Count ? a.At((int)n) : JsUndefined.Value;
     }
 
     private static IEnumerable<object?> Flatten(List<object?> items, double depth)
     {
-        foreach (var item in items)
+        foreach (var item in items.Where(item => !ReferenceEquals(item, JsUndefined.Hole)))
         {
             if (depth >= 1 && item is JsArray { IsArray: true } inner)
             {
@@ -301,11 +325,12 @@ internal sealed partial class JsEngine
         }
     }
 
-    private static object? ItemAt(JsArray a, int index) => index >= 0 && index < a.Items.Count ? a.Items[index] : JsUndefined.Value;
+    private static object? ItemAt(JsArray a, int index) => index >= 0 && index < a.Items.Count ? a.At(index) : JsUndefined.Value;
 
-    /// <summary>Calls the callback argument on each item (value, index, array) until <paramref name="stop"/>
-    /// says so; returns the index it stopped at, or -1.</summary>
-    private int ForEachItem(object? thisValue, object?[] args, Func<object?, object?, bool> stop)
+    /// <summary>Calls the callback argument on each item (value, index, array) until <paramref name="stop"/> -
+    /// given the index, the item and what the callback answered - says so; returns the index it stopped at, or
+    /// -1. The holes are passed over, unless the walk is one that takes them as undefined too.</summary>
+    private int ForEachItem(object? thisValue, object?[] args, Func<int, object?, object?, bool> stop, bool holesToo = false)
     {
         var a = ThisArray(thisValue);
         var callback = Arg(args, 0) as JsFunction ?? throw TypeError(ToString(Arg(args, 0)) + " is not a function");
@@ -313,28 +338,30 @@ internal sealed partial class JsEngine
         int length = a.Items.Count;
         for (int i = 0; i < length && i < a.Items.Count; i++)
         {
-            var item = a.Items[i];
-            if (stop(item, callback.Call(receiver, new[] { item, (double)i, a }))) return i;
+            if (a.IsHole(i) && !holesToo) continue;
+            var item = a.At(i);
+            if (stop(i, item, callback.Call(receiver, new[] { item, (double)i, a }))) return i;
         }
         return -1;
     }
 
+    /// <summary>The array of what the callback makes of each item: as long as the receiver, a hole where it has one.</summary>
     private object? ArrayMap(object? thisValue, object?[] args)
     {
-        var results = new List<object?>();
-        ForEachItem(thisValue, args, (_, r) => { results.Add(r); return false; });
-        return NewArray(results);
+        var results = Enumerable.Repeat<object?>(JsUndefined.Hole, ThisArray(thisValue).Items.Count).ToList();
+        ForEachItem(thisValue, args, (i, _, r) => { results[i] = JsArray.Plain(r); return false; });
+        return NewArrayOf(results);
     }
 
     private object? ArrayFilter(object? thisValue, object?[] args)
     {
         var kept = new List<object?>();
-        ForEachItem(thisValue, args, (item, r) =>
+        ForEachItem(thisValue, args, (_, item, r) =>
         {
             if (ToBoolean(r)) kept.Add(item);
             return false;
         });
-        return NewArray(kept);
+        return NewArrayOf(kept);
     }
 
     private object? ArrayReduce(JsArray a, object?[] args, bool fromEnd)
@@ -342,11 +369,16 @@ internal sealed partial class JsEngine
         var callback = Arg(args, 0) as JsFunction ?? throw TypeError(ToString(Arg(args, 0)) + " is not a function");
         int count = a.Items.Count;
         int i = fromEnd ? count - 1 : 0, step = fromEnd ? -1 : 1;
+        // (the holes are passed over, at the start too: the first element there is starts the result)
+        while (i >= 0 && i < count && a.IsHole(i)) i += step;
         object? acc;
         if (args.Length > 1) acc = args[1];
-        else if (count == 0) throw TypeError("Reduce of empty array with no initial value");
+        else if (i < 0 || i >= count) throw TypeError("Reduce of empty array with no initial value");
         else { acc = a.Items[i]; i += step; }
-        for (; i >= 0 && i < a.Items.Count; i += step) acc = callback.Call(JsUndefined.Value, new[] { acc, a.Items[i], (double)i, a });
+        for (; i >= 0 && i < a.Items.Count; i += step)
+        {
+            if (!a.IsHole(i)) acc = callback.Call(JsUndefined.Value, new[] { acc, a.Items[i], (double)i, a });
+        }
         return acc;
     }
 }

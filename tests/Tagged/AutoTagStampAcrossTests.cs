@@ -49,9 +49,9 @@ public class AutoTagStampAcrossTests
     // A heading and seven lines of two paragraphs down the page.
     private static readonly string[] Lines =
     {
-        "Experience", "Managed the accounts of the largest clients of the region,", "set up their plans and kept them through seven years.",
-        "Trained the sales team on the new product line.", "Skills", "Spreadsheets, presentations and publishing.",
-        "Education", "Bachelor of Arts in Design.",
+        "Experience", "Looked after the boats of the oldest harbour of the coast,", "drew up their logs and kept them through seven winters.",
+        "Taught the young crew to read the tide tables.", "Skills", "Spreadsheets, presentations and publishing.",
+        "Education", "School of Boats, Lakeside.",
     };
 
     private static string Body() => string.Concat(Lines.Select((line, i) => Text(72, 700 - i * 60, line)));

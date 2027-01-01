@@ -243,6 +243,17 @@ public partial class Annotation : BaseParagraph
             System.Math.Max(x1, x2), System.Math.Max(y1, y2));
     }
 
+    /// <summary>The clockwise turn, in degrees, a viewer shows this annotation's page with: the page's /Rotate
+    /// brought into 0-359, 0 for an annotation that has no page yet.</summary>
+    private protected int PageRotationDegrees()
+    {
+        const int fullTurn = 360;
+        if ((_ownerPage ?? _creationPage) is { } page) return ((page.RotateDegrees % fullTurn) + fullTurn) % fullTurn;
+        var pageDict = _reader.ResolveDict(_dict.Get("P")) ?? _pageDict;
+        return pageDict is not null && _reader.Resolve(pageDict.Get("Rotate")) is PdfInteger turn
+            ? (int)(((turn.Value % fullTurn) + fullTurn) % fullTurn) : 0;
+    }
+
     /// <summary>Adjust the annotation's geometry after the user resized
     /// the page or the host rectangle. The transform is applied to /Rect;
     /// other geometry-bearing entries (QuadPoints, InkList, etc.) are

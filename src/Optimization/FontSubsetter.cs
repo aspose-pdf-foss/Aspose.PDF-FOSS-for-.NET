@@ -303,6 +303,8 @@ internal static partial class FontSubsetter
             if (sc.unknownUse.Contains(mapStream)) continue;
             if (!WriteCidSubsetMap(mapStream, cids, data)) break;
         }
+        foreach (var program in sc.cutPrograms)
+            RestateCidSets(sc.reader, program, sc.byProgram[program].fonts);
         return sc.drawnPrograms;
     }
 

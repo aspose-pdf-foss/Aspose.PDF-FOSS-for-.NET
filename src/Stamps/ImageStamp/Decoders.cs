@@ -414,6 +414,13 @@ public partial class ImageStamp
     /// decoder recognises the bytes.</summary>
     internal static ImageStamp FromEncodedBytes(byte[] imageData)
     {
+        var stamp = DecodeEncodedBytes(imageData);
+        stamp.DescribedSource = imageData;
+        return stamp;
+    }
+
+    private static ImageStamp DecodeEncodedBytes(byte[] imageData)
+    {
         if (imageData.Length >= 2 && imageData[0] == 0xFF && imageData[1] == 0xD8)
             return FromJpeg(imageData);
         if (imageData.Length >= 4 && imageData[0] == 0x89 && imageData[1] == 0x50
@@ -554,6 +561,8 @@ public partial class ImageStamp
                 return FromPngData(frames[0]);
             if (imageData.Length > 2 && imageData[0] == (byte)'B' && imageData[1] == (byte)'M')
                 return FromBmp(imageData);
+            if (IO.WmfBitmapReader.TryReadAsBmp(imageData) is { } wrapped)
+                return FromBmp(wrapped);
         }
         catch { /* an unreadable raster falls to the caller's own error path */ }
         return null;

@@ -79,10 +79,8 @@ public sealed partial class PdfFileEditor
 
         page.ApplyContentResizeAsForm(sx, sy, tx, ty);
 
-        // Annotations live in /Annots (not the content stream), so the content-form
-        // transform above doesn't reach them. Apply the same affine to their
-        // geometry so ink strokes / rects / quadpoints track the resized content.
-        TransformAnnotationGeometry(page, sx, sy, tx, ty);
+        // (the page moves its annotations with its content: their rectangles and the geometry
+        // they are drawn from - quads, line ends, vertices, ink strokes)
 
         // Normalize degenerate shape-annotation appearances (part of
         // resize-with-normalization): a Square/Circle that ships a missing or empty /N

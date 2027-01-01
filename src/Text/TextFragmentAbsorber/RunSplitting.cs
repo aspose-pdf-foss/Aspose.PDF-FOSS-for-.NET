@@ -11,6 +11,15 @@ public sealed partial class TextFragmentAbsorber
     /// (Tc-spread table layouts draw several columns in ONE show op). Pieces keep
     /// per-char geometry (rebased) and the continuations carry GapSplit so the
     /// search text gets exactly one boundary space between them.</summary>
+    /// <summary>A gap of at least this many ems between two glyphs of one run is a word gap...</summary>
+    private const double LoneWordGapEm = 0.8;
+
+    /// <summary>...when every other pair of the run lies within this many ems of each other.</summary>
+    private const double TightPairGapEm = 0.15;
+
+    /// <summary>A lone word gap is one wide pair among tight ones: the run has at least this many pairs.</summary>
+    private const int LoneWordGapMinPairs = 2;
+
     private static void SplitRunsAtCharGaps(List<RawTextRun> runs)
     {
         for (var ri = 0; ri < runs.Count; ri++)
@@ -31,6 +40,9 @@ public sealed partial class TextFragmentAbsorber
             var threshold = Math.Max(24.0, 4.0 * effFs);
             List<int>? cuts = null;
             var wideGaps = 0;
+            // (the widest pair gap and the next widest, for a lone word gap the spacing operators open)
+            int widestAt = -1, pairs = 0;
+            double widest = 0, secondWidest = 0;
             double minWide = double.MaxValue, maxWide = 0;
             for (var i = 0; i + 1 < n; i++)
             {
@@ -52,6 +64,9 @@ public sealed partial class TextFragmentAbsorber
                 // separates words, so no cut lands next to one.
                 var spacingCarried = (Math.Abs(run.CharSpacing) + Math.Abs(run.WordSpacing)) * dev >= 1.0;
                 if (spaceAdj) continue;
+                pairs++;
+                if (gap > widest) { secondWidest = widest; widest = gap; widestAt = i + 1; }
+                else if (gap > secondWidest) secondWidest = gap;
                 if (spacingCarried && gap >= threshold)
                 {
                     (cuts ??= new List<int>()).Add(i + 1);
@@ -60,6 +75,14 @@ public sealed partial class TextFragmentAbsorber
                     if (gap > maxWide) maxWide = gap;
                 }
             }
+            // A run whose spacing operators set its glyphs tight but for one gap of a word's width - a character
+            // spacing the kerns pull back everywhere but there, "/" a word space before "Balance" - is two words.
+            // It takes a tight pair beside the gap to tell a word gap: a run of two glyphs a character spacing
+            // sets apart - a pair of brackets round a formula's argument, a two-character label spread to its
+            // column's width - is one thing letter-spaced, as a tracked title is.
+            if (cuts is null && widestAt > 0 && pairs >= LoneWordGapMinPairs && (Math.Abs(run.CharSpacing) + Math.Abs(run.WordSpacing)) * dev >= 1.0
+                && widest >= LoneWordGapEm * effFs && secondWidest <= TightPairGapEm * effFs)
+                cuts = new List<int> { widestAt };
             if (cuts is null) continue;
             // Letter-tracked display text gaps EVERY glyph pair by a similar
             // amount — that is styling, not columns. Columns show up as a MIX of
@@ -93,6 +116,7 @@ public sealed partial class TextFragmentAbsorber
                 pieces.Add(run with
                 {
                     Text = run.Text.Substring(start, len),
+                    Drawn = run.Drawn?.Substring(start, len),
                     X = run.X + run.TmA * baseAdv,
                     Y = run.Y + run.TmB * baseAdv,
                     Width = pieceWidth,

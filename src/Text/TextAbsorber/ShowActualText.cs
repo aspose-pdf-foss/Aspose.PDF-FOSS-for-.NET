@@ -10,6 +10,7 @@ public sealed partial class TextAbsorber
     /// <summary>Show text: a span carrying /ActualText contributes that text and its advance.</summary>
     private void ShowActualText(ExtractState xs, PdfString tjStr)
     {
+        var statedAt = _text.Length;
         if (!xs.actualTextUsed)
         {
             AppendShowText(xs.actualText!);
@@ -32,6 +33,7 @@ public sealed partial class TextAbsorber
                 xs.tmOriginX + (xs.tx - xs.tmOriginX) * xs.tmA + xs.localCmTx, xs.tmY + xs.localCmTy,
                 xs.fontSize * Math.Abs(xs.tmA), atAdvW * Math.Abs(xs.tmA));
         }
+        RecordStatedSpan(xs, statedAt, xs.tx, atAdvW);
         xs.tx += atAdvW;
     }
 }

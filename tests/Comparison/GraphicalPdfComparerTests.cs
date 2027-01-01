@@ -10,6 +10,7 @@ namespace Aspose.Pdf.Tests.GraphicalComparison;
 public class GraphicalPdfComparerTests
 {
     private const int LowDpi = 36;
+    private const double PointsPerInch = 72;
 
     /// <summary>A one-page document showing <paramref name="text"/> near the top.</summary>
     private static Document PageSaying(string text)
@@ -57,6 +58,22 @@ public class GraphicalPdfComparerTests
             if (entry != ImagesDifference.Same) changed++;
         Assert.True(changed > 0, "two different words must differ somewhere");
         Assert.True(changed < difference.Difference.Length / 2, "most of two nearly blank pages agrees");
+    }
+
+    [Fact]
+    public void GetDifference_AtAHighResolution_IsThatResolutionsPixels()
+    {
+        const int highDpi = 300;
+        var first = PageSaying("Alpha");
+        var second = PageSaying("Omega");
+        var comparer = new GraphicalPdfComparer { Resolution = new Aspose.Pdf.Devices.Resolution(highDpi) };
+
+        using var difference = comparer.GetDifference(first.Pages[1], second.Pages[1]);
+
+        var box = first.Pages[1].MediaBox;
+        Assert.Equal((int)(box.Width * highDpi / PointsPerInch), difference.Width);
+        Assert.Equal((int)(box.Height * highDpi / PointsPerInch), difference.Height);
+        Assert.Contains(difference.Difference, entry => entry != ImagesDifference.Same);
     }
 
     [Fact]

@@ -39,6 +39,11 @@ internal static partial class SvgToPdfConverter
             case "a":
             case "svg":
             case "switch":
+                // (a group of no opacity at all shows nothing, whatever opacity its elements state)
+                var groupAlpha = ParseOpacity(style.GetValueOrDefault("opacity"));
+                if (groupAlpha <= 0) return;
+                var alphaAbove = ctx.GroupAlpha;
+                ctx.GroupAlpha *= groupAlpha;
                 sb.Append("q\n");
                 var groupCtm = OpenGroup(elem, ctx, style, ctm);
                 if (elem.LocalName == "switch")
@@ -76,6 +81,7 @@ internal static partial class SvgToPdfConverter
                     RenderChildren(elem, ctx, style, groupCtm);
                 }
                 sb.Append("Q\n");
+                ctx.GroupAlpha = alphaAbove;
                 break;
 
             case "use":
@@ -141,10 +147,10 @@ internal static partial class SvgToPdfConverter
         }
         ApplyClipPath(style, ctx);
         ApplyMask(style, ctx);
-        var opacity = ParseOpacity(style.GetValueOrDefault("opacity"));
-        if (opacity < 0.999)
+        // (the group's own opacity under that of the groups round it, which ctx.GroupAlpha already holds)
+        if (ParseOpacity(style.GetValueOrDefault("opacity")) < 0.999)
         {
-            var gsName = RegisterAlphaGs(ctx, opacity, opacity);
+            var gsName = RegisterAlphaGs(ctx, ctx.GroupAlpha, ctx.GroupAlpha);
             ctx.Surface.Sb.Append($"/{gsName} gs\n");
         }
         return newCtm;
@@ -239,8 +245,8 @@ internal static partial class SvgToPdfConverter
         // real chart's `style="opacity: 0"` zoom rectangle is absent from the reference's own
         // render, so the real document wins until a probe settles the style-declared case.
         sr.opacity = ParseOpacity(sr.style.GetValueOrDefault("opacity"));
-        sr.fillOpacity = sr.opacity * ParseOpacity(Prop(sr.style, "fill-opacity")) * gradientAlpha;
-        sr.strokeOpacity = sr.opacity * ParseOpacity(Prop(sr.style, "stroke-opacity"));
+        sr.fillOpacity = UnderItsGroups(sr.ctx, sr.opacity * ParseOpacity(Prop(sr.style, "fill-opacity")) * gradientAlpha * ColorAlpha(sr.fillVal));
+        sr.strokeOpacity = UnderItsGroups(sr.ctx, sr.opacity * ParseOpacity(Prop(sr.style, "stroke-opacity")) * ColorAlpha(sr.strokeVal));
         if (hasStroke && AlphaGsFor(sr.ctx, sr.strokeOpacity, stroke: true) is { } strokeGs)
             sr.sb.Append($"/{strokeGs} gs\n");
         // (a gradient's shared stop opacity needs a state that really carries /ca)
@@ -448,14 +454,52 @@ internal static partial class SvgToPdfConverter
                     (pathData, _, _) = BuildShapePath(t, ctx);
             }
             if (pathData.Length == 0) continue;
-            // A transform on the clip shape maps its geometry; bake it into the path
-            // by emitting within a temporary matrix is not possible for clips (W n
-            // must be in current space), so transform the coordinates directly.
-            sb.Append(pathData);
+            // A transform on the clip shape or on the clipPath maps the shape's geometry. The clip is set in
+            // the space it is used in (W n) and its shapes are one path, so the points themselves are mapped.
+            sb.Append(ClipShapeMatrix(shape, clipEl) is { } matrix ? MappedPath(pathData, matrix) : pathData);
             any = true;
         }
         if (any) sb.Append(evenOdd ? "W* n\n" : "W n\n");
     }
+
+    /// <summary>The transform a clip shape states composed with the one its clipPath states; null when neither does.</summary>
+    private static double[]? ClipShapeMatrix(XmlElement shape, XmlElement clipPath)
+    {
+        var own = ParseTransformMatrix(shape.GetAttribute("transform"));
+        var whole = ParseTransformMatrix(clipPath.GetAttribute("transform"));
+        if (own is null) return whole;
+        return whole is null ? own : Mul(own, whole);
+    }
+
+    /// <summary>A shape's path operators with every point mapped through <paramref name="m"/>. A rectangle,
+    /// which a rotation or a skew leaves no rectangle, becomes its four corners.</summary>
+    private static string MappedPath(string path, double[] m)
+    {
+        var mapped = new StringBuilder(path.Length);
+        var operands = new List<double>();
+        foreach (var token in path.Split(new[] { ' ', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+            {
+                operands.Add(number);
+                continue;
+            }
+            if (token == "re" && operands is [var x, var y, var w, var h])
+            {
+                mapped.Append($"{MappedPoint(m, x, y)} m {MappedPoint(m, x + w, y)} l {MappedPoint(m, x + w, y + h)} l {MappedPoint(m, x, y + h)} l h ");
+            }
+            else
+            {
+                for (var i = 0; i + 1 < operands.Count; i += 2) mapped.Append(MappedPoint(m, operands[i], operands[i + 1])).Append(' ');
+                mapped.Append(token).Append(' ');
+            }
+            operands.Clear();
+        }
+        return mapped.ToString();
+    }
+
+    private static string MappedPoint(double[] m, double x, double y) =>
+        $"{F(m[0] * x + m[2] * y + m[4])} {F(m[1] * x + m[3] * y + m[5])}";
 
     private static void ApplyMask(Dictionary<string, string> style, Ctx ctx)
     {

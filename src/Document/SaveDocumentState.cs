@@ -38,6 +38,8 @@ private sealed class SaveDocumentState
     // (a font-unembed + OptimizeSize save is 8.4 KB unlinearized vs 16 KB
     // linearized).
     public bool doLinearize;
+    /// <summary>The encryption dictionary's object in the plain body a linearized, encrypted save writes.</summary>
+    public int encryptObjNum;
     public System.IO.Stream writeTarget = null!;
     public IO.PdfWriter writer = null!;
     public IO.XRefTable xref = null!;

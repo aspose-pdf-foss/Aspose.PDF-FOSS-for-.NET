@@ -20,6 +20,12 @@ public sealed partial class RichTextBoxField
         public double CurrentSize;
         public string CurrentColor = string.Empty;
         public double X;
+        /// <summary>The baseline of the line being written.</summary>
+        public double Y;
+        /// <summary>The grounds behind the words, painted before the text object: fills are no part of one.</summary>
+        public readonly StringBuilder Grounds = new();
+        /// <summary>The ground being gathered: words of one background that follow each other on a line share a box.</summary>
+        public (string Fill, double X, double Width, double Size)? Ground;
     }
 
     /// <summary>Builds the /AP /N stream of the hard lines: each is wrapped to the box at its spaces, every word
@@ -37,7 +43,7 @@ public sealed partial class RichTextBoxField
         var rotation = AppearanceRotation();
         if (rotation is 90 or 270) (w, h) = (h, w);
         var st = new RichEmitState { CurrentColor = ExtractDaColor(ResolveInheritedDa() ?? "", "0 0 0 rg") };
-        st.Content.Append("/Tx BMC\nq\nBT\n").Append(st.CurrentColor).Append('\n');
+        st.Content.Append("BT\n").Append(st.CurrentColor).Append('\n');
         var avail = Math.Max(1, w - 2 * RichSideInset);
         double y = 0;
         var first = true;
@@ -55,12 +61,13 @@ public sealed partial class RichTextBoxField
                     _ => RichSideInset,
                 };
                 if (first) { y = h - pitch + RichDescentEm * size; st.Content.Append($"{Format(x)} {Format(y)} Td\n"); first = false; }
-                else st.Content.Append($"{Format(x - st.X)} {Format(-pitch)} Td\n");
-                st.X = x;
+                else { y -= pitch; st.Content.Append($"{Format(x - st.X)} {Format(-pitch)} Td\n"); }
+                (st.X, st.Y) = (x, y);
                 EmitRichWords(visual, st);
+                CloseRichGround(st);
             }
         }
-        st.Content.Append("ET\nQ\nEMC\n");
+        st.Content.Insert(0, "/Tx BMC\nq\n" + st.Grounds).Append("ET\nQ\nEMC\n");
         WriteMarkupAppearance(st, w, h, rotation);
     }
 
@@ -98,6 +105,7 @@ public sealed partial class RichTextBoxField
         {
             var word = words[i];
             if (i > 0) { sb.Append($"{Format(words[i - 1].Width)} 0 Td\n"); st.X += words[i - 1].Width; }
+            GatherRichGround(word, st);
             var color = word.Style.Color ?? ExtractDaColor(ResolveInheritedDa() ?? "", "0 0 0 rg");
             if (color != st.CurrentColor) { sb.Append(color).Append('\n'); st.CurrentColor = color; }
             var res = RichFontResource(word.Style, st);
@@ -109,6 +117,27 @@ public sealed partial class RichTextBoxField
             var esc = word.Text.Replace("\\", "\\\\").Replace("(", "\\(").Replace(")", "\\)");
             sb.Append($"({esc}) Tj\n");
         }
+    }
+
+    /// <summary>Adds a word to the ground being gathered, or closes that one and opens the word's own: a span's
+    /// background-color is a filled box behind its words, as tall as the line of its type size.</summary>
+    private static void GatherRichGround(RichWord word, RichEmitState st)
+    {
+        if (st.Ground is { } open && open.Fill == word.Style.Background && Math.Abs(open.Size - word.Style.Size) < 0.001)
+        {
+            st.Ground = open with { Width = open.Width + word.Width };
+            return;
+        }
+        CloseRichGround(st);
+        if (word.Style.Background is { } fill) st.Ground = (fill, st.X, word.Width, word.Style.Size);
+    }
+
+    private static void CloseRichGround(RichEmitState st)
+    {
+        if (st.Ground is not { } ground) return;
+        st.Grounds.Append(ground.Fill).Append('\n')
+            .Append($"{Format(ground.X)} {Format(st.Y - RichDescentEm * ground.Size)} {Format(ground.Width)} {Format(RichLinePitchEm * ground.Size)} re\nf\n");
+        st.Ground = null;
     }
 
     private void WriteMarkupAppearance(RichEmitState st, double w, double h, int rotation)

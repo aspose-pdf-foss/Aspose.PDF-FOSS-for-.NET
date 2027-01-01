@@ -237,6 +237,9 @@ internal sealed class PsFontProgram
         return outline;
     }
 
+    /// <summary>The outline of a glyph by its id, or null for an id the program has not got.</summary>
+    public GlyphOutline? OutlineAtGlyph(int gid) => gid < 0 ? null : _outlines.GetOutline(gid);
+
     /// <summary>The advance of a glyph by its id, in units of one thousandth of an em; 0 for an id the program has not got.</summary>
     public double WidthAtGlyph(int gid)
     {

@@ -126,6 +126,7 @@ public sealed partial class TextBuilder
         // draw at x 90, 199, 296 - not the reverse).
         if (fw.needsCid)
             fw.text = ArabicShaper.ShapeForLtrParagraph(fw.text);
+        fw.text = BidiReorderer.HebrewToVisual(fw.text);
 
         fw.hexGlyphIds = null;
 

@@ -95,12 +95,21 @@ public sealed partial class Page
             if (rectArr is { Count: >= 4 })
                 TransformCoordArray(rectArr, sx, sy, tx, ty);
 
-            // Transform /QuadPoints (flat array of x,y pairs)
-            var qpArr = _reader.Resolve(annotDict.Get("QuadPoints")) as PdfArray;
-            if (qpArr is not null)
-                TransformCoordArray(qpArr, sx, sy, tx, ty);
+            // The geometry an annotation is drawn from moves with its rectangle: the quads of a text
+            // markup, the ends of a line, the vertices of a polygon or polyline, the callout of a free
+            // text - flat arrays of x,y pairs - and the strokes of an ink annotation, an array of them.
+            foreach (var key in PointArrayKeys)
+                if (_reader.Resolve(annotDict.Get(key)) is PdfArray points)
+                    TransformCoordArray(points, sx, sy, tx, ty);
+            if (_reader.Resolve(annotDict.Get("InkList")) is PdfArray strokes)
+                foreach (var stroke in strokes)
+                    if (_reader.Resolve(stroke) is PdfArray points)
+                        TransformCoordArray(points, sx, sy, tx, ty);
         }
     }
+
+    /// <summary>The annotation entries that hold page coordinates as a flat array of x,y pairs.</summary>
+    private static readonly string[] PointArrayKeys = ["QuadPoints", "L", "Vertices", "CL"];
 
     /// <summary>Transform every annotation's /Rect (renormalised), /QuadPoints and appearance
     /// /Matrix by the page-rotation affine so the annotations move and orient with the content;

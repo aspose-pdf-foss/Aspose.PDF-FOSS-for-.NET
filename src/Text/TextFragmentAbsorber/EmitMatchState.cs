@@ -16,6 +16,7 @@ private sealed class EmitMatchState
     public int endCharIdx;
     public int firstRunIdx;
     public int lastRunIdx;
+    public int matchOrder;
     // Compute bounding rectangle spanning all involved runs
     public Rectangle rect = null!;
     public Aspose.Pdf.Text.TextFragmentAbsorber.RawTextRun firstRun;

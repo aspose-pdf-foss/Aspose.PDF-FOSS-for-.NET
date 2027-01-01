@@ -317,9 +317,31 @@ public sealed partial class PdfFileSignature : IDisposable
     public string? GetSignerName(SignatureName signName)
         => signName is null ? null : GetSignerName(signName.FullName);
 
+    /// <summary>The name of who signed: the one the signature dictionary states, and - most signers state none -
+    /// otherwise the common name of the certificate it was signed with, which is the name a reader shows.</summary>
     public string? GetSignerName(string signName)
     {
-        return FindSignature(signName)?.Authority;
+        var signature = FindSignature(signName);
+        if (signature is null || !string.IsNullOrEmpty(signature.Authority)) return signature?.Authority;
+        return CertificateCommonName(signName) ?? signature.Authority;
+    }
+
+    private string? CertificateCommonName(string signName)
+    {
+        try
+        {
+            using var stream = ExtractCertificate(signName);
+            if (stream is null) return null;
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            using var certificate = Compat.LoadCertificate(bytes);
+            var name = certificate.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, false);
+            return string.IsNullOrEmpty(name) ? null : name;
+        }
+        catch (System.Security.Cryptography.CryptographicException)
+        {
+            return null;
+        }
     }
 
     public string? GetReason(SignatureName signName)
@@ -522,17 +544,47 @@ public sealed partial class PdfFileSignature : IDisposable
     /// when both are set.</summary>
     public Stream? SignatureAppearanceStream { get; set; }
 
-    /// <summary>True iff the document carries a /DSS (Document Security
-    /// Store) entry in the catalog — the marker for LTV (long-term
-    /// validation) enabled signatures.</summary>
+    /// <summary>Whether the document's signatures can be validated long after their certificates expire: the
+    /// catalog carries a /DSS (Document Security Store), and for every signature it holds what clears the signer's
+    /// chain - each certificate under an authority has that authority's OCSP answer or revocation list there, up
+    /// to a self-issued certificate, which needs none; nor does a certificate that names no responder and no list,
+    /// for which no such word can exist.</summary>
+    /// <remarks>
+    /// A store alone is not enough: a signature whose certificate names where its standing is published, stored
+    /// with no word from there, is one a reader reports as "not LTV enabled" - and this property said the opposite.
+    /// </remarks>
     public bool IsLtvEnabled
     {
         get
         {
             var input = RequireBound();
             using var doc = OpenDoc(input);
-            return doc.Reader.Catalog.ContainsKey("DSS");
+            var reader = doc.Reader;
+            if (reader.ResolveDict(reader.Catalog.Get("DSS")) is not { } store) return false;
+            var certificates = StoredStreams(reader, store, "Certs");
+            var ocspAnswers = StoredStreams(reader, store, "OCSPs");
+            var crls = StoredStreams(reader, store, "CRLs");
+            foreach (var sig in Signature.EnumerateSignatures(doc))
+            {
+                var held = sig.ContentsRaw is not null ? Security.CmsParser.GetCertificatesDer(sig.ContentsRaw) : new List<byte[]>();
+                if (held.Count == 0 && sig.CertRaw is { Count: > 0 } pkcs1Certs) held = pkcs1Certs;
+                var signer = (sig.ContentsRaw is not null ? Security.CmsParser.GetSignerCertificateDer(sig.ContentsRaw) : null)
+                             ?? held.FirstOrDefault();
+                if (signer is null) return false;
+                if (!Security.LtvEvidence.Clears(signer, held.Concat(certificates).ToList(), ocspAnswers, crls)) return false;
+            }
+            return true;
         }
+    }
+
+    /// <summary>The data of the streams a security store lists under <paramref name="key"/>.</summary>
+    private static List<byte[]> StoredStreams(IO.PdfReader reader, Core.PdfDictionary store, string key)
+    {
+        var data = new List<byte[]>();
+        if (reader.Resolve(store.Get(key)) is not Core.PdfArray listed) return data;
+        foreach (var entry in listed)
+            if (reader.ResolveStream(entry) is { } stream) data.Add(reader.DecodeStream(stream));
+        return data;
     }
 
     private byte[] RequireBound()

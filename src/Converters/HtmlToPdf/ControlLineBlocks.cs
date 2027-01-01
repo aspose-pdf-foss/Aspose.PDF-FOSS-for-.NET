@@ -202,6 +202,7 @@ internal static partial class HtmlToPdfConverter
             IsSelectBox = true,
             InputValue = value,
             InputName = string.IsNullOrEmpty(pb.selectName) ? null : pb.selectName,
+            InputLabel = pb.selectLabel,
             InputWidth = pb.selectWidthPx,
             SelectOptions = entries,
             FontSize = st.FontSize,

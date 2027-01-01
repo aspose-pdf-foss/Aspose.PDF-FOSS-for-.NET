@@ -12,6 +12,12 @@ private sealed class MetricRowsState
     // The extraction inputs, captured from the method parameters.
     // the flow position the rows render at - the caller's own object, moved in place
     public FlowPosition cursor = null!;
+    // the collapsed grid: the page and the height its last row's bottom rule stands at, and whether the row being
+    // drawn strokes a top rule of its own (the first row of the grid on a page does; a row under another shares
+    // that row's bottom rule)
+    public Page? collapsedRuledPage;
+    public double collapsedRuledBottom;
+    public bool collapsedTopRuled = true;
     public MetricParseState mps = null!;
     public List<List<MetricCell>> rows = null!;
     public double[] colW = null!;

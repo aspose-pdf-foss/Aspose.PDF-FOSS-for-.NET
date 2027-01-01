@@ -5,11 +5,18 @@ namespace Aspose.Pdf.Content;
 
 internal sealed partial class ContentStreamParser
 {
+    // The code map of the string last shown.
+    private Dictionary<int, string>? _shownToUnicode;
+
+    /// <summary>What <paramref name="bytes"/> - some of the codes of the string last shown - read as in its font.</summary>
+    internal string ShownText(byte[] bytes) => DecodeBytes(bytes, _shownToUnicode);
+
     private void FireTextShown(byte[] bytes, Dictionary<int, string>? toUnicode)
     {
         var ts = new TextShownState();
         ts.bytes = bytes;
         ts.toUnicode = toUnicode;
+        _shownToUnicode = toUnicode;
         ts.text = DecodeBytes(ts.bytes, ts.toUnicode);
         OnTextShown?.Invoke(ts.text, ts.bytes, _state);
 

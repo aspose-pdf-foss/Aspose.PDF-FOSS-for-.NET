@@ -158,16 +158,55 @@ internal static partial class HtmlToPdfConverter
             if (StlEmLineSeat(groups["attrs"].Value, classes) is not var (leftEm, topEm)) continue;
             var x = leftEm * emPt;
             var top = topEm * emPt;
-            foreach (var smGroups in SafeRegex.Matches(groups["body"].Value,
+            var body = groups["body"].Value;
+            var shifts = StlEmShiftedRuns(body, emPt);
+            var line = new List<(FixedSpan Span, double ShiftPt)>();
+            foreach (var smGroups in SafeRegex.Matches(body,
                 @"<span class=""(?<cls>[^""]*)""[^>]*>(?<text>.*?)</span>", RegexOptions.Singleline).Select(sm => sm.Groups))
             {
                 var text = DecodeEntities(SafeRegex.Replace(smGroups["text"].Value, "<[^>]+>", ""));
                 if (text.Length == 0) continue;
                 var span = StlEmClassSpan(smGroups["cls"].Value, classes, ownFaces, emPt, x, top, text);
                 div.Spans.Add(span);
+                line.Add((span, StlEmShiftAt(shifts, smGroups[0].Index)));
                 x += MeasureSpanLine(span, text);
             }
+            StlEmSeatOnLineBaseline(line);
         }
+    }
+
+    /// <summary>The spans of one line stand on ONE baseline: the line box reaches as far above it
+    /// as the span that needs the most room (its half-leading and ascent), so a span of a smaller
+    /// face or a tighter line-height drops to the baseline of the tallest one, where each seated
+    /// by its own box stood on a line of its own. A span inside a `sup` or `sub` the sheet moves
+    /// by a relative `top` is moved from that shared baseline by it.</summary>
+    private static void StlEmSeatOnLineBaseline(List<(FixedSpan Span, double ShiftPt)> line)
+    {
+        if (line.Count == 0) return;
+        var drop = line.Max(l => l.Span.BaselineDropPt);
+        foreach (var (span, shiftPt) in line)
+            span.BaselineDropPt = drop + shiftPt;
+    }
+
+    /// <summary>The `sup` and `sub` runs of a line's markup that state a relative `top`, as the
+    /// range of the markup each covers and the shift in points (the em is the line's own).</summary>
+    private static List<(int Start, int End, double ShiftPt)> StlEmShiftedRuns(string body, double emPt)
+    {
+        var runs = new List<(int Start, int End, double ShiftPt)>();
+        foreach (Match m in SafeRegex.Matches(body, @"<(?<tag>su[pb])\b(?<attrs>[^>]*)>.*?</\k<tag>>", RegexOptions.Singleline))
+        {
+            var style = SafeRegex.Match(m.Groups["attrs"].Value, @"style=""(?<v>[^""]*)""") is { Success: true } sm ? sm.Groups["v"].Value : "";
+            if (StlEmNum(style, "top") is { } topEm)
+                runs.Add((m.Index, m.Index + m.Length, topEm * emPt));
+        }
+        return runs;
+    }
+
+    private static double StlEmShiftAt(List<(int Start, int End, double ShiftPt)> runs, int index)
+    {
+        foreach (var (start, end, shiftPt) in runs)
+            if (index >= start && index < end) return shiftPt;
+        return 0;
     }
 
     /// <summary>One inline span: its class-cascaded typography, the face the document's own

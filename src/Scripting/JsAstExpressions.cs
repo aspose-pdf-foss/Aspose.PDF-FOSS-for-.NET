@@ -34,10 +34,23 @@ internal sealed class JsIdentifierExpr : JsExpr
 {
     public string Name = "";
 
+    /// <summary>Where a call of the function the name is written in keeps it: none when that function does not
+    /// declare it, unknown until the name is first met in a call's own scope - which is always a call of that
+    /// function, so the place is the same for every later one.</summary>
+    private int _place = JsScopeLayout.Unknown;
+
     public override object? Evaluate(JsScope scope)
     {
+        if (_place == JsScopeLayout.Unknown) _place = scope.PlaceOf(Name);
+        if (_place >= 0 && scope.TryGetAt(_place, out var local)) return local;
         if (scope.TryGet(Name, out var value)) return value;
         throw scope.Engine.ReferenceError(Name + " is not defined");
+    }
+
+    public void Assign(JsScope scope, object? value)
+    {
+        if (_place == JsScopeLayout.Unknown) _place = scope.PlaceOf(Name);
+        if (_place < 0 || !scope.TryAssignAt(_place, value)) scope.Assign(Name, value);
     }
 }
 
@@ -79,7 +92,13 @@ internal sealed class JsArrayExpr : JsExpr
     /// <summary>The items; a hole reads as undefined.</summary>
     public readonly List<JsExpr> Items = new();
 
-    public override object? Evaluate(JsScope scope) => scope.Engine.NewArray(EvaluateList(Items, scope));
+    public override object? Evaluate(JsScope scope)
+    {
+        if (Items.Exists(e => e is JsSpreadExpr)) return scope.Engine.NewArray(EvaluateList(Items, scope));
+        var items = new List<object?>(Items.Count);
+        for (int i = 0; i < Items.Count; i++) items.Add(Items[i].Evaluate(scope));
+        return scope.Engine.NewArrayOf(items);
+    }
 }
 
 internal enum JsPropertyKind { Value, Getter, Setter, Spread }
@@ -100,6 +119,7 @@ internal sealed class JsObjectExpr : JsExpr
     {
         var engine = scope.Engine;
         var o = engine.NewObject();
+        o.Reserve(Properties.Count);
         foreach (var p in Properties)
         {
             if (p.Kind == JsPropertyKind.Spread) { engine.CopyOwnProperties(o, p.Value.Evaluate(scope)); continue; }
@@ -205,6 +225,9 @@ internal sealed class JsCallExpr : JsExpr
     public readonly List<JsExpr> Arguments = new();
     public bool Optional;
 
+    /// <summary>The call stands inside a with statement: a bare name the with object supplies is called on it.</summary>
+    public bool InsideWith;
+
     public override object? Evaluate(JsScope scope)
     {
         var engine = scope.Engine;
@@ -216,7 +239,11 @@ internal sealed class JsCallExpr : JsExpr
             if (ReferenceEquals(receiver, JsOptionalChainExpr.Short) || (member.Optional && receiver is null or JsUndefined)) return JsOptionalChainExpr.Short;
             callee = engine.GetProperty(receiver, member.KeyOf(scope));
         }
-        else callee = Callee.Evaluate(scope);
+        else
+        {
+            callee = Callee.Evaluate(scope);
+            if (InsideWith && Callee is JsIdentifierExpr name) receiver = scope.WithReceiver(name.Name);
+        }
         if (ReferenceEquals(callee, JsOptionalChainExpr.Short) || (Optional && callee is null or JsUndefined)) return JsOptionalChainExpr.Short;
         var args = EvaluateList(Arguments, scope);
         if (callee is not JsFunction function) throw engine.TypeError(JsMemberExpr.Describe(Callee) + " is not a function");

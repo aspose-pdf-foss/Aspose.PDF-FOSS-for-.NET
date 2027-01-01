@@ -21,6 +21,8 @@ public sealed partial class TextReplacer
         public PdfArray Head = new();
         public PdfArray Suffix = new();
         public double SuffixAdvX;
+        /// <summary>Advance of the head: from the operator's start to the first matched glyph.</summary>
+        public double HeadAdvX;
         public bool IsHex;
         /// <summary>Pen displacement of the kern elements that separated the
         /// matched run from the suffix (folded into <see cref="SuffixAdvX"/>).</summary>
@@ -50,6 +52,7 @@ public sealed partial class TextReplacer
         try { js.metrics = FontMetrics.FromFontDict(js.fontDict, js.reader); } catch { return null; }
         if (js.metrics is null) return null;
         js.isCid = js.metrics.IsCid;
+        js.codes = ShowCodespace.OfShown(js.fontDict, js.reader);
 
         js.charStart = new int[js.arr.Count];
         js.localXBefore = new double[js.arr.Count];
@@ -114,6 +117,7 @@ public sealed partial class TextReplacer
         for (int i = js.endEl + 1; i < js.arr.Count; i++) js.plan.Suffix.Add(js.arr[i]);
 
         js.plan.SuffixAdvX = js.localXBefore[js.endEl] + AdvOf(js, js.endBytes[..js.endByte]);
+        js.plan.HeadAdvX = js.localXBefore[js.startEl] + AdvOf(js, ((PdfString)js.arr[js.startEl]).Value[..js.startByte]);
 
         // Fold the suffix's LEADING kerns into the anchor advance: the re-anchor Tm
         // must sit at the first trailing GLYPH's position. A kern left at the array
@@ -160,7 +164,7 @@ public sealed partial class TextReplacer
     private static bool WriteAnchoredTJSplit(MemoryStream result, PdfArray arr, string search, string replacement,
         Dictionary<int, string>? toUnicode, PdfDictionary? fontDict, double fontSize,
         double tmA, double tmB, double tmC, double tmD, double tmTx, double tmTy,
-        double tc, double tw, PdfReader reader, bool restoreTlm)
+        double tc, double tw, PdfReader reader, bool restoreTlm, bool fromPen = false)
     {
         var plan = ComputeTjSplit(arr, search, toUnicode, fontDict, fontSize, tc, tw, reader);
         if (plan is null) return false;
@@ -172,8 +176,19 @@ public sealed partial class TextReplacer
         // Head: untouched leading run plus the re-encoded replacement, one TJ.
         var headArr = new PdfArray();
         foreach (var el in plan.Head) headArr.Add(el);
+        double shownAdv = plan.HeadAdvX;
         if (replacement.Length > 0)
-            headArr.Add(new PdfString(EncodeString(replacement, toUnicode, fontDict, reader), plan.IsHex));
+        {
+            var encoded = EncodeString(replacement, toUnicode, fontDict, reader);
+            headArr.Add(new PdfString(encoded, plan.IsHex));
+            // An operator drawn from the pen another one left has no seat of its own to re-anchor the
+            // suffix by, so the suffix is reached by the pen: that takes the replacement's own advance.
+            if (fromPen && plan.Suffix.Count > 0)
+            {
+                if (ShownAdvance(encoded, fontDict, fontSize, tc, tw, reader) is not { } replacementAdv) return false;
+                shownAdv += replacementAdv;
+            }
+        }
         if (headArr.Count > 0)
         {
             WriteTJArray(result, headArr);
@@ -191,7 +206,17 @@ public sealed partial class TextReplacer
             // always keeps the gap — the new text fills the matched span.)
             if (replacement.Length == 0 && plan.LeadingGap < 0.5 * fontSize)
                 plan.SuffixAdvX -= plan.LeadingGap;
-            WriteReanchoredSuffix(result, plan, tmA, tmB, tmC, tmD, tmTx, tmTy, restoreTlm);
+            if (fromPen)
+            {
+                // The text matrix's origin is not where this operator began - earlier shows of the text
+                // object moved the pen - so the suffix keeps its place by a move of the pen over the span
+                // the match held, and stays an operator of its own that starts at its first glyph.
+                result.Write(Encoding.ASCII.GetBytes($"[{N(-(plan.SuffixAdvX - shownAdv) * 1000.0 / fontSize)}] TJ "));
+                WriteTJArray(result, plan.Suffix);
+                result.Write(" TJ"u8);
+            }
+            else
+                WriteReanchoredSuffix(result, plan, tmA, tmB, tmC, tmD, tmTx, tmTy, restoreTlm);
         }
         return true;
     }
@@ -200,7 +225,7 @@ public sealed partial class TextReplacer
         Dictionary<int, string>? toUnicode, PdfDictionary? fontDict, string? fontName, double fontSize,
         double tmA, double tmB, double tmC, double tmD, double tmTx, double tmTy,
         double tc, double tw, PdfReader reader, PdfDictionary pageDict, bool restoreTlm,
-        bool anchored, int keepLead = -1)
+        bool anchored, int keepLead = -1, bool keepRest = false, string? forcedFamily = null, string? preferredFamily = null)
     {
         if (string.IsNullOrEmpty(fontName)) return false;
         // keepLead >= 0: a cut between gaps (RewriteAcrossAbsorbedGaps) - its first keepLead characters are
@@ -208,19 +233,25 @@ public sealed partial class TextReplacer
         // flattening the run would close the gaps the cut stands between.
         var lead = Math.Min(Math.Max(keepLead, 0), Math.Max(search.Length - 1, 0));
         var plan = ComputeTjSplit(arr, search, toUnicode, fontDict, fontSize, tc, tw, reader, lead);
-        // No trailing text → nothing to re-anchor → let the caller flatten.
-        if (plan is null || (plan.Suffix.Count == 0 && keepLead < 0)) return false;
+        // No trailing text → nothing to re-anchor → let the caller flatten - unless the head holds
+        // kerns of its own (a table row drawn as one array), which flattening would close.
+        // keepRest: the substitute face has no glyphs for the text around the match, which stays in its own font.
+        if (plan is null || (!keepRest && plan.Suffix.Count == 0 && keepLead < 0 && !HeadHoldsKerns(plan.Head, plan.Head.Count))) return false;
         replacement = replacement[Math.Min(lead, replacement.Length)..];
 
         // Under a reflowing mode the run normally flattens (trailing text closes up
         // behind the replacement). But a trailing run separated by a COLUMN-width
         // kern is an independently placed block (a tab-stop / form-column layout),
         // not line flow — it keeps its own position, so split and re-anchor it.
-        if (!anchored && plan.LeadingGap < 2 * fontSize) return false;
+        // A run whose head holds kerns (a table row drawn as one array) is not flattened either: its
+        // head stays as drawn and the trailing text follows the replacement at the pen.
+        var followsAtPen = !anchored && plan.LeadingGap < 2 * fontSize;
+        if (followsAtPen && !keepRest && !HeadHoldsKerns(plan.Head, plan.Head.Count)) return false;
 
         // Resolve the switched font BEFORE any output so a failed embed leaves the
         // result stream untouched (the caller then flattens).
-        var cid = EmbedTimesCidForRun(pageDict, reader, replacement, fontDict);
+        var cid = keepRest ? TryEmbedCidFallback(pageDict, reader, replacement, fontDict, forcedFamily, preferredFamily)
+            : EmbedTimesCidForRun(pageDict, reader, replacement, fontDict);
         if (cid is not { } c) return false;
 
         // Untouched leading run replays first (original font still selected), putting
@@ -240,7 +271,13 @@ public sealed partial class TextReplacer
         // Trailing run back in the original font, re-anchored at its original
         // absolute position independent of the replacement width.
         result.Write(Encoding.ASCII.GetBytes($"/{fontName} {fs} Tf"));
-        if (plan.Suffix.Count > 0)
+        if (plan.Suffix.Count > 0 && followsAtPen)
+        {
+            result.Write(" "u8);
+            WriteTJArray(result, plan.Suffix);
+            result.Write(" TJ"u8);
+        }
+        else if (plan.Suffix.Count > 0)
             WriteReanchoredSuffix(result, plan, tmA, tmB, tmC, tmD, tmTx, tmTy, restoreTlm);
         return true;
     }
@@ -257,7 +294,7 @@ public sealed partial class TextReplacer
     private static (string resName, byte[] shown) WriteFontSwitchedReplacement(MemoryStream result, string newText,
         PdfDictionary? currentFontDict, string? currentFontName, double currentFontSize,
         PdfDictionary pageDict, PdfReader reader, string showOp, bool allowGlyphFallback = false,
-        string? forcedCidFamily = null)
+        string? forcedCidFamily = null, string? preferredFamily = null)
     {
         var fs = currentFontSize.ToString("F1", CultureInfo.InvariantCulture);
         // A CID source font that cannot encode the replacement switches to the CID
@@ -266,7 +303,7 @@ public sealed partial class TextReplacer
         var cidSource = currentFontDict?.GetName("Subtype") == "Type0";
         if (newText.Any(c => c > 0xFF) || cidSource)
         {
-            var cid = TryEmbedCidFallback(pageDict, reader, newText, currentFontDict, forcedCidFamily);
+            var cid = TryEmbedCidFallback(pageDict, reader, newText, currentFontDict, forcedCidFamily, preferredFamily);
             if (cid is { } c)
             {
                 result.Write(Encoding.ASCII.GetBytes($"/{c.resName} {fs} Tf <"));
@@ -280,7 +317,7 @@ public sealed partial class TextReplacer
         // missing glyphs render AND the run stays searchable via the embedder's /ToUnicode.
         else if (allowGlyphFallback && SimpleFontMissingGlyphChars(currentFontDict, reader, newText).Length > 0)
         {
-            var times = EmbedTimesCidForRun(pageDict, reader, newText, currentFontDict);
+            var times = EmbedTimesCidForRun(pageDict, reader, newText, currentFontDict, preferredFamily);
             if (times is { } t)
             {
                 result.Write(Encoding.ASCII.GetBytes($"/{t.resName} {fs} Tf <"));
@@ -297,7 +334,7 @@ public sealed partial class TextReplacer
         // file size unaffected), and only the TextFragment.Text setter reads the record; the
         // facade ReplaceText path never surfaces it, so its output is byte-for-byte unchanged.
         if (allowGlyphFallback && IsEmbeddedSimpleFont(currentFontDict, reader))
-            RecordSwitchedFont(ResolveReportedFallbackFamily(currentFontDict));
+            RecordSwitchedFont(preferredFamily ?? ResolveReportedFallbackFamily(currentFontDict));
         var fallbackFont = EnsureStandardFont(pageDict, reader);
         if (Environment.GetEnvironmentVariable("ASPOSE_FOSS_REPLDEBUG") == "1")
             Console.Error.WriteLine($"[fallback-emit] newText='{newText}' font={currentFontName} fs={fs}");

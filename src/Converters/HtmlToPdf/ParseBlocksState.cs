@@ -9,6 +9,9 @@ internal static partial class HtmlToPdfConverter
 /// invocation; never shared.</summary>
 private sealed class ParseBlocksState
 {
+    /// <summary>The block count when a line last ended without a block of its own - a block element closed, or a
+    /// break ended an inline image's line: the line of an image added since is still open.</summary>
+    public int lineEndedAtBlockCount = -1;
     // Decode entities once at the text layer.
     public List<Token> tokens = null!;
     // The flow's content width (the sheet less its page margins), the base a percent box
@@ -51,6 +54,12 @@ private sealed class ParseBlocksState
     // (class-rule block-spans break their line at open AND close; metric flow).
     public int spanDepth;
     public Stack<int> blockSpanDepths = null!;
+    // The host's face and ink a block-span its ancestor rules style gave up at its open, given back at its close.
+    public Stack<(int Depth, string FontRes, bool EmItalic, Color? Fore, double FontSize, double MarginTop, double MarginBottom, bool TextBefore)> blockSpanStyleSaves = new();
+    // The styled flow's block spans: the host's line box, line factor and indent each replaced, with the block
+    // count at its open; and the block count at the last one's close (the block before is then a span's own box).
+    public Stack<(double LineBoxPt, double SheetLineFactor, double LeftIndent, int Blocks)> styledBlockSpanSaves = new();
+    public int styledSpanBlockEnd = -1;
     // The right-floated inline spans open (their depths): each flushes as its own block at its close.
     public Stack<int> floatRightSpanDepths = new Stack<int>();
     // ...and the `unicode-bidi: isolate` spans: (depth, start offset) while open, then the raw text
@@ -100,6 +109,8 @@ private sealed class ParseBlocksState
     public double pendingBoxPadTop;
     public double pendingBoxHeight;
     public int pendingBorderBoxDepth;
+    // That box is taken out of the flow (position: absolute or fixed): it is not stroked where the flow stands.
+    public bool pendingBorderBoxOutOfFlow;
     // True between <textarea> and </textarea>: the element becomes an AcroForm field,
     // so its inner text is the field's default value, not body content — suppress it.
     public bool inTextarea;
@@ -121,6 +132,10 @@ private sealed class ParseBlocksState
     // An option of the open select carried `selected`: its text, even none, is the value.
     public bool selectHasChosen;
     public string? selectName;
+    /// <summary>The text of the label naming the open select.</summary>
+    public string? selectLabel;
+    /// <summary>The text of each label naming a control, by the control's id.</summary>
+    public Dictionary<string, string> labels = new(StringComparer.Ordinal);
     // Inline-run bookkeeping (control-box dialect): a run opens at the first
     // control after a block boundary; text flushed while it is open joins it, and
     // any block boundary closes it. runPrevWasControl preserves the single
@@ -191,9 +206,10 @@ private sealed class ParseBlocksState
     // A block whose TAG rule declares text-decoration: underline (`h2 { text-decoration:
     // underline }`): the run covers the block's whole text from this raw offset (-1 = none).
     public int blockUnderStart = -1;
-    // Anchors that pushed a font-style frame for the sheet's `a { color; font-family }` rule; their
-    // close restores it the way a </font> does.
-    public int uaAnchorFrames;
+    // Open anchors the sheet's `a { color; font-family }` rule dresses: the raw offset each starts at, its ink and its face.
+    public readonly Stack<(int Start, Color? Ink, string? Family)> openAnchorDress = new();
+    // The block being gathered holds an anchor that rule gave a face.
+    public bool anchorFaceRuns;
     // And for <i>/<em>: an italic run inside the block's line (browser-UA flow).
     public List<(int start, int end)> rawItalics = null!;
     public int inlineItalicDepth;
@@ -214,11 +230,13 @@ private sealed class ParseBlocksState
     /// <summary>Span-scoped font sizes (sheet-typography flow), raw offsets with their size.</summary>
     public List<(int start, int end, double pt)> rawSizeRuns = null!;
     public Stack<(int depth, int start, double pt)> openSizeRuns = null!;
+    /// <summary>The sup and sub elements' baseline shifts, raw offsets with their rise in points.</summary>
+    public List<(int start, int end, double pt)> rawRiseRuns = null!;
     public List<(int start, int end, string fam)> rawFamilyRuns = null!;
     public Stack<(int depth, int start, string fam)> openFamilyRuns = null!;
-    /// <summary>Open sub/sup runs: the raw offset each opened at, closed by its own end tag.
-    /// Kept apart from <see cref="openSizeRuns"/>, which a closing SPAN pops by depth.</summary>
-    public Stack<int> openSubSupRuns = null!;
+    /// <summary>Open sub/sup runs: the raw offset each opened at and the size its sheet gives it (0 for the UA's),
+    /// closed by its own end tag. Kept apart from <see cref="openSizeRuns"/>, which a closing SPAN pops by depth.</summary>
+    public Stack<(int start, double sheetPt)> openSubSupRuns = null!;
     /// <summary>The open bdo elements: where each one's text starts, and whether it runs right to left.</summary>
     public Stack<(int start, bool rtl)> openBdoRuns = null!;
     /// <summary>Open container backgrounds: where the container's first child block would go,
@@ -227,6 +245,9 @@ private sealed class ParseBlocksState
     /// <summary>Open framed elements of the styled flow: where the element's first block would go, the style depth
     /// that closes it, and its id (see BlockStyle.FrameSpanId).</summary>
     public readonly Stack<(int idx, int depth, int id)> frameSpans = new();
+    /// <summary>Open elements that lay their content in columns: where the first block would go, the style depth that
+    /// closes them, their column count and gap (ColumnGroups.cs).</summary>
+    public readonly Stack<(int idx, int depth, int count, double gapPt)> columnSpans = new();
     /// <summary>Open spans that end a clipped line in an ellipsis: the span depth, where its text starts, the width it
     /// may fill and the spans opened before it (one opened inside it keeps its text whole).</summary>
     public readonly Stack<(int depth, int start, double widthPt, int spansBefore)> ellipsisSpans = new();
@@ -257,6 +278,8 @@ private sealed class ParseBlocksState
     public List<CssElem> divElemCache = new();
     /// <summary>The sheet's descendant (chain) rules, read by the calibrated flow's typography.</summary>
     public List<CssChainRule>? chainRules;
+    /// <summary>Whether a rule addressing an element through the elements above it says `display: block`; null until first asked.</summary>
+    public bool? sheetHasContextDisplayBlock;
     // Set only around the flush that CLOSES a block element (see the </p> path):
     // an element's declared height reserves space for the whole element, so it
     // belongs to the line that closes it, not to a <br> inside it.

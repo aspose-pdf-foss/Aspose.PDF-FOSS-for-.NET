@@ -16,6 +16,8 @@ public sealed partial class RichTextBoxField
         public bool Italic;
         /// <summary>The fill colour operator ("r g b rg"), or null for the field's /DA colour.</summary>
         public string? Color;
+        /// <summary>The fill colour operator of the ground behind the text (background-color), or null for none.</summary>
+        public string? Background;
         public string Align = "left";
         public RichStyle Copy() => (RichStyle)MemberwiseClone();
     }
@@ -192,6 +194,7 @@ public sealed partial class RichTextBoxField
                 case "font-weight": style.Bold = value.Equals("bold", StringComparison.OrdinalIgnoreCase) || value.Equals("bolder", StringComparison.OrdinalIgnoreCase) || (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var weight) && weight >= 600); break;
                 case "font-style": style.Italic = value.StartsWith("italic", StringComparison.OrdinalIgnoreCase) || value.StartsWith("oblique", StringComparison.OrdinalIgnoreCase); break;
                 case "color": if (ColorOperator(value) is { } op) style.Color = op; break;
+                case "background-color": style.Background = ColorOperator(value); break;
                 case "text-align": style.Align = value.ToLowerInvariant(); break;
                 case "font":
                     // The shorthand a /DS writes: "font: Helvetica,sans-serif 7.0pt" - the size token, the family before it.

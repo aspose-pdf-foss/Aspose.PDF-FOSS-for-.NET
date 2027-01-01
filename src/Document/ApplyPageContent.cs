@@ -104,7 +104,7 @@ public sealed partial class Document : IDisposable
                 bool showNumbers, bool underline, string prefix, double x0, Page? destPage, int fallbackIdx,
                 Rectangle linkRect, Heading heading, string lastLine, double lastX)> entries)>();
         pc.pagesSnapshot = Pages.ToList();
-        pc.headingAutoCounters = new Dictionary<int, int>();
+        pc.headingAutoCounters = new HeadingSequence();
         foreach (var page in pc.pagesSnapshot.Where(page => laysOut is null || laysOut(page)))
             LayoutPage(page, pc);
 

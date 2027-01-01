@@ -3,32 +3,6 @@ namespace Aspose.Pdf.Text;
 
 public partial class TextFragment
 {
-    /// <summary>
-    /// Check if this fragment uses a CID/Type0 font (Arabic, CJK, etc.).
-    /// CID fonts store text in visual order with multi-byte character codes,
-    /// requiring segment-by-segment replacement when the combined text isn't
-    /// found in a single content stream operator.
-    /// </summary>
-    private bool IsCidFontFragment()
-    {
-        // Check font metadata first
-        foreach (var seg in _segments)
-        {
-            if (seg.TextState?.Font?.IsCid == true) return true;
-        }
-        // Fallback: detect by Arabic/CJK presentation forms in the text
-        foreach (var seg in _segments)
-        {
-            foreach (var ch in seg.Text)
-            {
-                if ((ch >= '\uFB50' && ch <= '\uFDFF') || (ch >= '\uFE70' && ch <= '\uFEFF') ||
-                    (ch >= '\u3000' && ch <= '\u9FFF'))
-                    return true;
-            }
-        }
-        return false;
-    }
-
     /// <summary>Tag this fragment's written content as marked content: the ops
     /// emitted for it are wrapped in <c>/name &lt;&lt;/MCID id&gt;&gt; BDC … EMC</c>.
     /// Consecutive fragments carrying the SAME tag and id share one block.</summary>

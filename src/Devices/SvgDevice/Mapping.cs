@@ -161,7 +161,7 @@ public sealed partial class SvgDevice
         "Saturation" => "saturation",
         "Color" => "color",
         "Luminosity" => "luminosity",
-        _ => "normal",
+        _ => CssNormalBlend,
     };
 
     /// <summary>
@@ -170,7 +170,7 @@ public sealed partial class SvgDevice
     /// into the CTM. Image XObjects are not yet emitted.
     /// </summary>
     private void RenderXObject(string name, PdfDictionary? resources, PdfReader reader,
-        StringBuilder sb, int depth, GState gs, ISet<string> usedBlendModes,
+        StringBuilder sb, int depth, GState gs,
         List<LinkRect>? links)
     {
         if (depth >= MaxXObjectDepth || resources is null) return;
@@ -187,14 +187,15 @@ public sealed partial class SvgDevice
             EmitImage(name, xobj, reader, sb, gs, links);
             return;
         }
-        if (subtype != "Form") return;
-        RenderForm(xobj, resources, reader, sb, depth, gs, usedBlendModes, links);
+        if (subtype != "Form" || !_openForms.Add(xobj)) return;
+        try { RenderForm(xobj, resources, reader, sb, depth, gs, links); }
+        finally { _openForms.Remove(xobj); }
     }
 
     /// <summary>Render a Form XObject's content with its own /Resources (falling back to the
     /// parent's) and its optional /Matrix composed into the CTM.</summary>
     private void RenderForm(PdfStream xobj, PdfDictionary? resources, PdfReader reader,
-        StringBuilder sb, int depth, GState gs, ISet<string> usedBlendModes,
+        StringBuilder sb, int depth, GState gs,
         List<LinkRect>? links)
     {
         byte[] formBytes;
@@ -224,32 +225,62 @@ public sealed partial class SvgDevice
         var mask = gs.MaskId;
         formGs.MaskId = null;
         if (mask is not null) sb.Append($"<g mask=\"url(#{mask})\">");
-        // A transparency group is composited as a whole (§11.6.6): the alpha in force when it is drawn is the group's
-        // opacity, and its content starts opaque in the normal blend mode - where each element took the outer alpha
-        // until the group's own state set another (an Illustrator watermark drawn at 10% painted solid black).
-        var groupOpacity = IsTransparencyGroup(xobj, reader) && gs.FillAlpha < 1 ? gs.FillAlpha : 1;
-        if (groupOpacity < 1)
+        // A transparency group is composited as a whole (§11.6.6): the alpha and the blend mode in force when it is
+        // drawn are the group's opacity and blend mode, and its content starts opaque in the normal blend mode - where
+        // each element took the outer alpha until the group's own state set another (an Illustrator watermark drawn at
+        // 10% painted solid black), and a group multiplied over a picture painted normally once its own state reset
+        // the mode.
+        var group = IsTransparencyGroup(xobj, reader);
+        var groupOpacity = group && gs.FillAlpha < 1 ? gs.FillAlpha : 1;
+        var groupBlend = group ? MapBlendMode(gs.BlendMode) : CssNormalBlend;
+        var composited = groupOpacity < 1 || groupBlend != CssNormalBlend;
+        if (composited)
         {
             formGs.FillAlpha = formGs.StrokeAlpha = 1;
             formGs.BlendMode = "Normal";
-            sb.Append($"<g opacity=\"{F(groupOpacity)}\">");
+            sb.Append("<g");
+            if (groupOpacity < 1) sb.Append($" opacity=\"{F(groupOpacity)}\"");
+            if (groupBlend != CssNormalBlend) sb.Append($" style=\"mix-blend-mode:{groupBlend}\"");
+            sb.Append('>');
         }
-        RenderToSvg(formBytes, formResources, reader, sb, depth + 1, formGs, usedBlendModes, links);
-        if (groupOpacity < 1) sb.AppendLine("</g>");
+        RenderToSvg(formBytes, formResources, reader, sb, depth + 1, formGs, links);
+        if (composited) sb.AppendLine("</g>");
         if (mask is not null) sb.AppendLine("</g>");
     }
 
+    /// <summary>The CSS name of the normal blend mode, the one an element composites in unless it says otherwise.</summary>
+    private const string CssNormalBlend = "normal";
+
     /// <summary>Emit an image XObject as an inline data-URI PNG. The image's unit
-    /// square is mapped through the CTM; axis-aligned placements use x/y/width/height,
-    /// anything else keeps the full matrix.</summary>
+    /// square is mapped through the CTM; axis-aligned placements drawn the page's way up use
+    /// x/y/width/height, anything else keeps the full matrix. A stencil mask paints the fill
+    /// colour through its samples, where its samples were drawn as a black and white picture.
+    /// A picture is drawn at the fill alpha (ca), as PDF composites an image, where it was drawn opaque; a stencil
+    /// carries the alpha in its colour.</summary>
     private void EmitImage(string name, PdfStream xobj, PdfReader reader,
         StringBuilder sb, GState gs, List<LinkRect>? links)
     {
         byte[] bytes;
-        const string mime = "image/png";
+        byte[]? managedPng = null;
+        bool stencil;
+        var mime = "image/png";
+        var opacity = "";
         try
         {
-            bytes = new ImageXObject(name, xobj, reader).ToPng();
+            stencil = xobj.Dict.GetBool("ImageMask");
+            if (stencil && gs.FillPaint is not null)
+            {
+                EmitPaintedStencil(xobj, reader, sb, gs, links);
+                return;
+            }
+            if (!stencil && gs.FillAlpha < 1.0) opacity = $" opacity=\"{F(gs.FillAlpha)}\"";
+            // A photograph goes into the page as the JPEG it is: written out as PNG it was several
+            // times its size - a page of one photo, saved as SVG, came out at seven times the PDF.
+            // (Handed to a caller's saving strategy, an image stays the PNG that strategy is promised.)
+            if (!stencil && SaveOptions?.CustomStrategyOfEmbeddedImagesSaving is null && OwnJpeg(xobj, reader) is { } jpeg)
+                (bytes, mime) = (jpeg, "image/jpeg");
+            else if ((stencil ? StencilPng(xobj, reader, FillColour(gs)) : new ImageXObject(name, xobj, reader).ToPng()) is not { } png) return;
+            else bytes = managedPng = png;
             // A document saved as SVG embeds each image as the BCL Bitmap PNG
             // encoder writes it; re-encode through GDI+ so chunk layout and
             // byte bulk match that output (the zipped-output sizes the corpus
@@ -257,7 +288,7 @@ public sealed partial class SvgDevice
             // converter drawing pages to read them back) keeps the managed
             // PNG, as on every other system: the same pixels, without decoding
             // and encoding each image once more.
-            if (SaveOptions is not null && Compat.IsWindowsVersionAtLeast(6, 1))
+            if (managedPng is not null && SaveOptions is not null && Compat.IsWindowsVersionAtLeast(6, 1))
             {
                 try { bytes = GdiReencodePng(bytes); }
                 catch { /* keep the managed-encoder PNG */ }
@@ -292,15 +323,26 @@ public sealed partial class SvgDevice
         {
             href = $"data:{mime};base64,{Convert.ToBase64String(bytes)}";
         }
+        // A picture written into the page body as its own data is noted: drawn again, it shares one
+        // copy; followed by its next strip, the two are one image (see FoldPageImages).
+        var draw = stencil || SaveOptions?.CustomStrategyOfEmbeddedImagesSaving is not null ? null : new ImageDraw
+        {
+            Source = xobj, Start = sb.Length, Href = href, Clip = ClipAttribute(gs), Opacity = opacity,
+            PixelWidth = (int)xobj.Dict.GetInt("Width"), PixelHeight = (int)xobj.Dict.GetInt("Height"),
+        };
         const double eps = 1e-6;
-        if (Math.Abs(m[1]) < eps && Math.Abs(m[2]) < eps)
+        // The box alone places an image drawn the way the page's flip draws it: its first column on the left, its first
+        // row on top. Mirrored either way - drawn upright in a tiling pattern's cell, whose space is not flipped, or
+        // turned over by a negative scale - it keeps the matrix, where the box drew the cell's picture upside down.
+        if (Math.Abs(m[1]) < eps && Math.Abs(m[2]) < eps && m[0] > 0 && m[3] < 0)
         {
             var lx = Math.Min(x0, x1);
             var ly = Math.Min(y0, y1);
             var w = Math.Abs(x1 - x0);
             var h = Math.Abs(y1 - y0);
             sb.AppendLine($"<image{ClipAttribute(gs)} x=\"{F(lx)}\" y=\"{F(ly)}\" width=\"{F(w)}\" height=\"{F(h)}\" " +
-                $"preserveAspectRatio=\"none\" xlink:href=\"{href}\" />");
+                $"preserveAspectRatio=\"none\"{opacity} xlink:href=\"{href}\" />");
+            if (draw is not null) (draw.Box, draw.X, draw.Y, draw.W, draw.H) = (true, lx, ly, w, h);
         }
         else
         {
@@ -313,9 +355,11 @@ public sealed partial class SvgDevice
             var clip = ClipAttribute(gs);
             if (clip.Length > 0) sb.AppendLine($"<g{clip}>");
             sb.AppendLine($"<image x=\"0\" y=\"-1\" width=\"1\" height=\"1\" " +
-                $"preserveAspectRatio=\"none\" transform=\"{transform} scale(1,-1)\" xlink:href=\"{href}\" />");
+                $"preserveAspectRatio=\"none\"{opacity} transform=\"{transform} scale(1,-1)\" xlink:href=\"{href}\" />");
             if (clip.Length > 0) sb.AppendLine("</g>");
+            if (draw is not null) draw.Transform = $"{transform} scale(1,-1)";
         }
+        if (draw is not null) NoteImageDraw(sb, draw, managedPng);
         if (link is not null) sb.AppendLine("</a>");
     }
 
@@ -422,35 +466,91 @@ public sealed partial class SvgDevice
         PdfInteger i => i.Value, PdfReal r => r.Value, _ => 0,
     };
 
-    private static void SkipInlineImage(PdfLexer lexer)
+    /// <summary>The name an inline image is drawn under: it has no resource name of its own.</summary>
+    private const string InlineImageName = "inline";
+
+    /// <summary>Draw an inline image (BI ... ID ... EI) as an image XObject of the same entries is drawn, where it was
+    /// skipped - a picture, a logo or a bitmap font's glyphs set inline drew nothing.</summary>
+    private void RenderInlineImage(SvgRenderState sv, StringBuilder sb, PdfDictionary? resources, PdfReader reader,
+        List<LinkRect>? links)
     {
-        while (true)
-        {
-            var t = lexer.NextToken();
-            if (t.Kind == TokenKind.Eof) return;
-            if (t.Kind == TokenKind.Keyword && t.StringValue == "ID") break;
-        }
+        if (ContentStreamParser.ReadInlineImage(sv.lexer) is not { } image) return;
+        var dict = image.Dict;
+        // The reader writes out a key and a lone name, not the names inside an array ([/AHx /Fl], [/I /RGB 1 <...>]),
+        // and a colour space may name one of the resources: each is stated as an image XObject states it.
+        if (dict.Get("Filter") is PdfArray filters) dict.Set("Filter", WrittenOut(filters));
+        var space = dict.Get("ColorSpace");
+        if (space is PdfName named && reader.ResolveDict(resources?.Get("ColorSpace"))?.Get(named.Value) is { } listed)
+            space = reader.Resolve(listed);
+        if (space is PdfArray parts) space = WrittenOut(parts);
+        if (space is not null) dict.Set("ColorSpace", space);
+        EmitImage(InlineImageName, new PdfStream(dict, image.Data), reader, sb, sv.gs, links);
+    }
 
-        var pos = lexer.Position + 1;
-        var len = lexer.Length;
+    /// <summary>An array with its abbreviated inline image names written out in full.</summary>
+    private static PdfArray WrittenOut(PdfArray items)
+    {
+        var full = new PdfArray();
+        foreach (var item in items)
+            full.Add(item is PdfName n ? new PdfName(ContentStreamParser.ExpandInlineImageValue(n.Value)) : item);
+        return full;
+    }
 
-        while (pos < len - 2)
-        {
-            var b = lexer.ByteAt(pos);
-            if (b is 0x00 or 0x09 or 0x0A or 0x0C or 0x0D or 0x20 &&
-                lexer.ByteAt(pos + 1) == (byte)'E' &&
-                lexer.ByteAt(pos + 2) == (byte)'I')
-            {
-                var after = pos + 3;
-                if (after >= len || lexer.ByteAt(after) is 0x00 or 0x09 or 0x0A or 0x0C or 0x0D or 0x20)
-                {
-                    lexer.Position = after;
-                    return;
-                }
-            }
-            pos++;
-        }
-        lexer.Position = len;
+    /// <summary>
+    /// A stencil mask (an image mask, PDF 32000-1 §8.9.6.2) as a PNG of the fill colour at the fill alpha, clear where the
+    /// mask leaves the page as it is: a sample of 0 paints, or of 1 under a /Decode of [1 0]. The PNG keeps the mask's one
+    /// bit a pixel under a palette of the clear entry and the colour, where it was eight bits a channel. Null when the
+    /// samples fall short of the mask's size.
+    /// </summary>
+    private static byte[]? StencilPng(PdfStream mask, PdfReader reader, (byte R, byte G, byte B, byte A) colour)
+    {
+        const int BitsPerByte = 8;
+        var w = (int)mask.Dict.GetInt("Width");
+        var h = (int)mask.Dict.GetInt("Height");
+        if (w <= 0 || h <= 0) return null;
+        var samples = reader.DecodeStream(mask);
+        var rowBytes = (w + BitsPerByte - 1) / BitsPerByte;
+        if (samples.Length < (long)rowBytes * h) return null;
+        // The PNG paints where its bit is 1: a mask painting where its sample is 0 is turned over.
+        var bits = new byte[rowBytes * h];
+        var invert = !SoftwarePageRenderer.GrayDecodeInverts(mask.Dict);
+        for (var i = 0; i < bits.Length; i++) bits[i] = invert ? (byte)~samples[i] : samples[i];
+        return PngEncoder.EncodeStencil(bits, w, h, colour);
+    }
+
+    /// <summary>The flat fill colour at the fill alpha, as a stencil paints it.</summary>
+    private static (byte R, byte G, byte B, byte A) FillColour(GState gs) =>
+        ((byte)ClampByte(gs.FillR), (byte)ClampByte(gs.FillG), (byte)ClampByte(gs.FillB), (byte)ClampByte(gs.FillAlpha));
+
+    /// <summary>The page's masks of stencils painted by a pattern or a shading, one per stencil drawn.</summary>
+    private int _stencilMasks;
+
+    /// <summary>A stencil mask whose fill is a pattern or a shading paints that paint through its samples: the image's
+    /// unit square, filled with the paint, under a mask of the stencil in white - where the stencil painted the flat
+    /// colour the pattern's colour space left behind.</summary>
+    private void EmitPaintedStencil(PdfStream xobj, PdfReader reader, StringBuilder sb, GState gs, List<LinkRect>? links)
+    {
+        const byte Opaque = 255;
+        if (StencilPng(xobj, reader, (Opaque, Opaque, Opaque, Opaque)) is not { } png) return;
+        var m = gs.Ctm;
+        var id = $"stm{++_stencilMasks}";
+        _gradientDefs.Append($"<mask id=\"{id}\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{F(_pageWidth)}\" " +
+            $"height=\"{F(_pageHeight)}\"><image x=\"0\" y=\"-1\" width=\"1\" height=\"1\" preserveAspectRatio=\"none\" " +
+            $"transform=\"matrix({F(m[0])} {F(m[1])} {F(m[2])} {F(m[3])} {F(m[4])} {F(m[5])}) scale(1,-1)\" " +
+            $"xlink:href=\"data:image/png;base64,{Convert.ToBase64String(png)}\" /></mask>").AppendLine();
+        var corners = new[] { Apply(m, 0, 0), Apply(m, 1, 0), Apply(m, 1, 1), Apply(m, 0, 1) };
+        var d = "M" + string.Join(" L", corners.Select(c => $"{F(c.Item1)} {F(c.Item2)}")) + " Z";
+        var link = LinkAt(links, (corners[0].Item1 + corners[2].Item1) / 2.0, (corners[0].Item2 + corners[2].Item2) / 2.0);
+        if (link is not null) sb.AppendLine($"<a xlink:href=\"{EscapeXml(link.Uri)}\" target=\"_blank\" >");
+        // The page's clip and soft mask go on a group: the path's own mask is the stencil.
+        var shading = ClipAttribute(gs);
+        if (shading.Length > 0) sb.Append($"<g{shading}>");
+        sb.Append($"<path d=\"{d}\" fill=\"{gs.FillPaint}\"");
+        if (gs.FillAlpha < 1.0) sb.Append($" fill-opacity=\"{F(gs.FillAlpha)}\"");
+        sb.Append($" mask=\"url(#{id})\" />");
+        if (shading.Length > 0) sb.Append("</g>");
+        sb.AppendLine();
+        if (link is not null) sb.AppendLine("</a>");
     }
 
     // Coordinates are emitted at single-precision round-trip, the expected

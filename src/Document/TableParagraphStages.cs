@@ -33,13 +33,8 @@ public sealed partial class Document : IDisposable
     /// <summary>Inject the first slice at the cursor with its images, graphs and footnote marks, and hand the spill slices to the overflow pages.</summary>
     private void PlaceTableSlices(TableParagraphState tp, Table table, FlowLayout flow, List<(byte[] content, double width, double height)> overflowPages, Dictionary<int, List<(byte[] data, Rectangle rect)>> overflowImages)
     {
-        if (table.LastFootnoteMarks is { Count: > 0 } tableFoots)
-            foreach (var (fNote, fx, fBase, fSize) in tableFoots[0])
-            {
-                var fMarker = flow.NextFootnoteMarker(fNote);
-                flow.EmitFootnoteMarkerAt(fNote, fMarker, fx, fBase, fSize);
-                flow.QueueMarkedFootnote(fNote, fMarker, fSize);
-            }
+        var queuedNotes = new HashSet<Note>();
+        QueueTableNotes(table, flow, 0, null, queuedNotes);
         // Inject at the flow's CURRENT page position — once the flow has
         // page-broken (e.g. a kept-with-next pair moved here), the first
         // slice belongs to the overflow buffer, not the start page.
@@ -66,6 +61,8 @@ public sealed partial class Document : IDisposable
             // (the next heading chains a full bottom margin under
             // an empty spacer table).
             if (table.Margin?.Bottom > 0) flow.AdvanceY(table.Margin.Bottom);
+            // (the rows are body of their page: its notes stand in the band at its foot)
+            flow.RecordBodyOnSlot(flow.CurrentSlot, flow.CurrentY);
         }
         else
         {
@@ -78,6 +75,9 @@ public sealed partial class Document : IDisposable
             // out swapped.
             // Boxes the table breaks inside close their parts under its first page's rows.
             flow.CloseBoxPartsUnderTable(TablePageEnd(tp, table, flow, 0));
+            // The rows are body of every page they stand on: a page the table fills by itself
+            // keeps its notes in the band at its foot, like a page of text.
+            flow.RecordBodyOnSlot(flow.CurrentSlot, TablePageEnd(tp, table, flow, 0));
             flow.FlushInFlightBuffer();
             for (var pi = 1; pi < tp.pageContents.Count - 1; pi++)
             {
@@ -91,10 +91,14 @@ public sealed partial class Document : IDisposable
                 if (tp.spillPageMargins is { } margins)
                     content = Concat(flow.BoxPartsAroundSpill(tp.tablePage.LayoutFrameHeight - margins(pi).top,
                         TablePageEnd(tp, table, flow, pi)), content);
+                flow.RecordBodyOnSlot(overflowPages.Count, TablePageEnd(tp, table, flow, pi));
+                QueueTableNotes(table, flow, pi, overflowPages.Count, queuedNotes);
                 overflowPages.Add((content, tp.tablePage.LayoutFrameWidth, tp.tablePage.LayoutFrameHeight));
             }
             var lastIdx = tp.pageContents.Count - 1;
             var lastSlot = flow.ContinueOnPrebuiltSpill(WithCellGraphs(tp, lastIdx), table.LastPageEndY);
+            flow.RecordBodyOnSlot(lastSlot, table.LastPageEndY);
+            QueueTableNotes(table, flow, lastIdx, null, queuedNotes);
             if (tp.spillPageMargins is { } lastMargins)
                 flow.ReopenBoxPartsOnSpill(tp.tablePage.LayoutFrameHeight - lastMargins(lastIdx).top);
             if (lastIdx < tp.tableImages.Count && tp.tableImages[lastIdx].Count > 0)
@@ -151,16 +155,23 @@ public sealed partial class Document : IDisposable
         return both;
     }
 
+    /// <summary>How near its declared Top a table's cursor stands to count as seated there, in points.</summary>
+    private const double SeatTolerancePt = 0.5;
+
     /// <summary>Build the table's page slices at the flow width with the spill margins.</summary>
     private static void BuildTableSlices(TableParagraphState tp, Table table, FlowLayout flow, List<(byte[] content, double width, double height)> overflowPages)
     {
+        var raisesNotes = false;
         for (var tri = 0; tri < table.Rows.Count; tri++)
         {
             var trow = table.Rows.At(tri);
             for (var tci = 0; tci < trow.Cells.Count; tci++)
                 foreach (var cellPara in trow.Cells.At(tci).Paragraphs)
                     if (cellPara is Text.TextFragment cellTf)
+                    {
                         flow.RecordPosition(cellTf);
+                        raisesNotes |= cellTf.FootNote is not null;
+                    }
         }
         // Rows stop at the page's REAL bottom content margin, not at a fixed 36 pt
         // inset: the generator fills a page until the NEXT row would cross the margin
@@ -187,9 +198,26 @@ public sealed partial class Document : IDisposable
         // (a flow already past its start page draws the table's first rows on an overflow page)
         tp.startPageDeferred = flow.HasOverflowed;
         table.DefersStartPageAnnotations = tp.startPageDeferred;
+        // A table the caller seats by its Top stays where it was put while it fits on the page
+        // itself: the bottom margin its last row crosses does not send it to the next page.
+        // The rows end above the notes at the foot of the page: the band already standing on it...
+        var bottom = flow.BodyFloor;
+        if (table.Top > 0 && Math.Abs(flow.CurrentY - (tp.tablePage.LayoutFrameHeight - table.Top)) < SeatTolerancePt)
+        {
+            var under = flow.CurrentY - table.GetHeight(tp.tablePage);
+            if (under >= 0 && under < bottom) bottom = 0;
+        }
         try
         {
-            tp.pageContents = table.BuildMultiPage(tp.tablePage, flow.CurrentY, flow.BottomMargin,
+            // ...and the notes the table's own cells raise, page by page. The floor of this page
+            // is not the floor of the pages the table continues on: those keep their own margin.
+            if (bottom > flow.BottomMargin || (raisesNotes && bottom > 0))
+            {
+                var floors = raisesNotes ? TableNoteFloors(tp, table, flow, bottom) : new List<double> { bottom };
+                table.SpillPageMargins = MarginsOverNoteFloors(tp, table.SpillPageMargins, flow, floors);
+                bottom = floors[0];
+            }
+            tp.pageContents = table.BuildMultiPage(tp.tablePage, flow.CurrentY, bottom,
                 tp.spillTopMargin, contentFlow: true);
         }
         finally
@@ -203,6 +231,59 @@ public sealed partial class Document : IDisposable
         // Footnotes on cell fragments: draw each superscript marker at the
         // recorded end-of-text position and queue the note body into this
         // page's bottom band.
+    }
+
+    /// <summary>How many measuring passes settle the floors of a table's pages: a floor a pass raises moves rows,
+    /// and their notes, to the next page, which the pass after it sees.</summary>
+    private const int NoteFloorPasses = 3;
+
+    /// <summary>The floor of each of the table's pages once the notes its cells raise there stand in that page's
+    /// band: the first page's beside the notes already on it, a later page's over its own bottom margin (zero for
+    /// a page whose margin stands as it is). A note counts on the first page its mark lands on.</summary>
+    private static List<double> TableNoteFloors(TableParagraphState tp, Table table, FlowLayout flow, double bottom)
+    {
+        var floors = new List<double> { bottom };
+        var pageMargins = table.SpillPageMargins;
+        for (var pass = 0; pass < NoteFloorPasses; pass++)
+        {
+            table.SpillPageMargins = MarginsOverNoteFloors(tp, pageMargins, flow, floors);
+            table.BuildMultiPage(tp.tablePage, flow.CurrentY, floors[0], tp.spillTopMargin, measureOnly: true, contentFlow: true);
+            var raised = false;
+            var counted = new HashSet<Note>();
+            for (var pi = 0; pi < table.LastFootnoteMarks.Count; pi++)
+            {
+                var notes = table.LastFootnoteMarks[pi].Where(mark => counted.Add(mark.note)).Select(mark => (mark.note, mark.size)).ToList();
+                while (floors.Count <= pi) floors.Add(0);
+                if (notes.Count == 0) continue;
+                var floor = flow.BodyFloorWith(notes, freshPage: pi > 0);
+                if (floor > floors[pi] + 1e-6) { floors[pi] = floor; raised = true; }
+            }
+            if (!raised) break;
+        }
+        table.SpillPageMargins = pageMargins;
+        return floors;
+    }
+
+    /// <summary>The margins of the table's later pages, each bottom lifted to the floor of that page's notes.</summary>
+    private static Func<int, (double top, double bottom)> MarginsOverNoteFloors(TableParagraphState tp,
+        Func<int, (double top, double bottom)>? pageMargins, FlowLayout flow, List<double> floors) => spill =>
+    {
+        var (top, bottom) = pageMargins?.Invoke(spill) ?? (tp.spillTopMargin, flow.BottomMargin);
+        return (top, spill < floors.Count ? Math.Max(bottom, floors[spill]) : bottom);
+    };
+
+    /// <summary>The notes the cells of the table's page <paramref name="index"/> raise: each mark drawn where its
+    /// text ended and the note queued into the band of that page - once, on the first page its mark lands on.</summary>
+    private static void QueueTableNotes(Table table, FlowLayout flow, int index, int? slot, HashSet<Note> queued)
+    {
+        if (index >= table.LastFootnoteMarks.Count) return;
+        foreach (var (note, x, baseline, size) in table.LastFootnoteMarks[index])
+        {
+            if (!queued.Add(note)) continue;
+            var marker = flow.NextFootnoteMarker(note);
+            flow.EmitFootnoteMarkerAt(note, marker, x, baseline, size, slot);
+            flow.QueueMarkedFootnote(note, marker, size);
+        }
     }
 
     /// <summary>Move the table to the next page when it is marked for it, spend its top margin and declared top.</summary>

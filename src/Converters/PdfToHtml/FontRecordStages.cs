@@ -81,6 +81,7 @@ public sealed partial class PdfToHtmlConverter
             ToUnicode = fr.toUnicodeFunc,
             BaseDecode = fr.baseDecode,
             IsCidFont = fr.isCid,
+            Vertical = VerticalWritingOf(fr.font, reader),
             IsType3 = fr.fontSubtype == "Type3",
             AscentFactor = fr.ascentFactor,
             LineHeightEm = fr.lineHeightEm,

@@ -207,10 +207,10 @@ private static void ShowTocRun(Content.ContentStreamBuilder b, Page page, TocEnt
     byte[]? hex = null;
     if (face.Program is { } program && s.Length > 0)
         (res, hex) = Text.Type0FontEmbedder.Embed(Table.ResolvePageFontDict(page), program, face.Name,
-            s.Replace('\t', ' '), stripSpacesInBaseFont: true);
+            Text.BidiReorderer.HebrewToVisual(s.Replace('\t', ' ')), stripSpacesInBaseFont: true);
     else if (cjkTtf is { Length: > 0 })
         (res, hex) = Text.Type0FontEmbedder.Embed(Table.ResolvePageFontDict(page), cjkTtf, "CJK",
-            s.Replace('\t', ' '), stripSpacesInBaseFont: true);
+            Text.BidiReorderer.HebrewToVisual(s.Replace('\t', ' ')), stripSpacesInBaseFont: true);
     else res = std14Res;
     b.BeginText().SetFont(res, size).SetFillColor(face.Fill.R / 255.0, face.Fill.G / 255.0, face.Fill.B / 255.0)
         .SetTextMatrix(1, 0, 0, 1, x, y);

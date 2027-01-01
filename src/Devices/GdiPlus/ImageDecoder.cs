@@ -59,7 +59,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
 
             var bpc = (int)dict.GetInt("BitsPerComponent");
             if (bpc == 0) bpc = 8;
-            var csInfo = SoftwarePageRenderer.ResolveImageColorSpace(dict.Get("ColorSpace"), reader);
+            var csInfo = SoftwarePageRenderer.ResolveImageColorSpace(dict.Get("ColorSpace"), reader, SoftwarePageRenderer.ImageIntent(dict));
             // PDF/X + fill overprint: a spot-plate image decodes as colorant
             // COVERAGE (white at tint 0) so the overprint Multiply simulates the
             // plate instead of compositing its alternate colour.
@@ -122,7 +122,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
             else if (csInfo.BaseName == "DeviceGray" && (bpc == 2 || bpc == 4))
                 bgra = GrayToBgra(SoftwarePageRenderer.UnpackGraySamples(decoded, w, h, bpc, SoftwarePageRenderer.GrayDecodeInverts(dict)), w, h);
             else if (csInfo.BaseName == "DeviceCMYK" && bpc == 8 && decoded.Length >= w * h * 4)
-                bgra = CmykToBgra(decoded, w, h);
+                bgra = CmykToBgra(decoded, w, h, csInfo.Cmyk);
             else if (bpc == 1)
                 // /Decode [1 0] (common on BlackIs1 CCITT scans) reverses the default
                 // bit → gray mapping; without it such scans render white-on-black.
@@ -260,10 +260,10 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
         // (CmykToRgbLut): a photo and the flat tint beside it must agree, and the
         // naive subtractive formula lands far off (oversaturated, zero blue for
         // Y=1 inks). A small memo keeps the per-pixel cost down on flat regions.
-        private static byte[] CmykToBgra(byte[] cmyk, int w, int h)
+        internal static byte[] CmykToBgra(byte[] cmyk, int w, int h, CmykTable? table = null)
         {
             var bgra = new byte[w * h * 4];
-            var memo = new CmykToRgbLut.Memo();
+            var memo = new CmykTable.Memo(table);
             for (int i = 0, j = 0; i < w * h; i++, j += 4)
             {
                 var s = i * 4;
@@ -319,7 +319,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
             // The palette's entries converted once: through a CMYK palette every pixel went
             // through the colour conversion on its own.
             var colours = new (byte r, byte g, byte b)[maxIndex + 1];
-            for (var i = 0; i <= maxIndex; i++) colours[i] = PaletteRgb(palette, pc, csInfo.BaseName, i);
+            for (var i = 0; i <= maxIndex; i++) colours[i] = PaletteRgb(palette, pc, csInfo.BaseName, i, csInfo.Cmyk);
             for (int y = 0; y < h; y++)
             {
                 var rowBase = y * rowBytes;
@@ -349,7 +349,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
             return value;
         }
 
-        private static (byte r, byte g, byte b) PaletteRgb(byte[] palette, int pc, string baseName, int idx)
+        private static (byte r, byte g, byte b) PaletteRgb(byte[] palette, int pc, string baseName, int idx, CmykTable? cmyk = null)
         {
             byte r = default;
             byte g = default;
@@ -362,7 +362,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
                     r = g = b = palette[p];
                     break;
                 case "DeviceCMYK":
-                    (r, g, b) = CmykToRgbLut.Convert(palette[p] / 255.0, palette[p + 1] / 255.0, palette[p + 2] / 255.0, palette[p + 3] / 255.0);
+                    (r, g, b) = (cmyk ?? CmykToRgbLut.Generic).Convert(palette[p] / 255.0, palette[p + 1] / 255.0, palette[p + 2] / 255.0, palette[p + 3] / 255.0);
                     break;
                 default: // DeviceRGB / Cal / ICC fallback
                     r = palette[p]; g = palette[p + 1]; b = palette[p + 2];

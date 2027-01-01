@@ -511,7 +511,7 @@ internal sealed partial class PsInterpreter
     {
         Def("save", i =>
         {
-            i.SaveDepths.Add(i.Graphics.StackDepth);
+            i.SaveDepths.Add(i.Graphics.SaveState());
             i.Vm.Save();
             i.Push(PsValue.SaveToken(i.SaveDepths.Count));
         });
@@ -562,7 +562,7 @@ internal sealed partial class PsInterpreter
         if (token.Type != PsType.Save) throw new PsErrorException("typecheck");
         var level = token.ToInt();
         if (level <= 0 || level > i.SaveDepths.Count) throw new PsErrorException("invalidrestore");
-        i.Graphics.UnwindTo(i.SaveDepths[level - 1]);
+        i.Graphics.RestoreState(i.SaveDepths[level - 1]);
         i.Vm.RestoreTo(level);
         i.SaveDepths.RemoveRange(level - 1, i.SaveDepths.Count - level + 1);
     }

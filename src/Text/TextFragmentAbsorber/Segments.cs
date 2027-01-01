@@ -39,7 +39,25 @@ public sealed partial class TextFragmentAbsorber
         ts.WordSpacing = (float)run.WordSpacing;
         ts.HorizontalScaling = (float)(run.HScaling * 100);
         ts.SourceTmScale = Math.Abs(run.TmD) > 1e-9 ? run.TmA / run.TmD : 1.0;
+        ts.SourceLine = LineOf(run);
         return ts;
+    }
+
+    /// <summary>The line of the page a run is drawn on; null where its matrix gives it no direction.</summary>
+    private static SourceLine? LineOf(RawTextRun run)
+    {
+        var (dx, dy) = (run.Ctm.A * run.TmA + run.Ctm.C * run.TmB, run.Ctm.B * run.TmA + run.Ctm.D * run.TmB);
+        if (RotationFromDirection(dx, dy) is not { } rotation) return null;
+        var (x, y) = ApplyCtm(run.X, run.Y, run.Ctm);
+        return new SourceLine(rotation, SourceLine.OffsetOf(x, y, dx, dy));
+    }
+
+    /// <summary>A run's text as a fragment reports it: turned round from its drawing order where
+    /// <see cref="LogicalizeRtlPresentationForms"/> turns it round, as it is mapped where it does not.</summary>
+    private static string ReadFragment(string text, string drawn)
+    {
+        var read = LogicalizeRtlPresentationForms(drawn);
+        return ReferenceEquals(read, drawn) ? text : read;
     }
 
     /// <summary>
@@ -117,7 +135,8 @@ public sealed partial class TextFragmentAbsorber
                 gSeg.Position = ComputeSegmentPosition(grun, gSegStart);
                 gSeg.Rectangle = ComputeSegmentRectangle(grun, gText, gSegStart, gSegEnd);
                 SetInkBox(gSeg, grun, gSegStart, gSegEnd);
-                PopulateCharacters(gSeg, grun, gSegStart, gSegEnd);
+                DeferCharacters(gSeg, grun, gSegStart, gSegEnd);
+                NoteStatedSource(gSeg, grun, gSegStart, gSegEnd);
                 fragment.Segments.Add(gSeg);
             }
             if (fragment.Segments.Count == 0)
@@ -149,7 +168,8 @@ public sealed partial class TextFragmentAbsorber
             SetInkBox(seg, run, segStartInRun, segEndInRun);
 
             // Populate per-character layout (position + glyph rectangle).
-            PopulateCharacters(seg, run, segStartInRun, segEndInRun);
+            DeferCharacters(seg, run, segStartInRun, segEndInRun);
+            NoteStatedSource(seg, run, segStartInRun, segEndInRun);
 
             fragment.Segments.Add(seg);
         }
@@ -176,7 +196,7 @@ public sealed partial class TextFragmentAbsorber
         seg.TextState.RawFontSize = (float)run.FontSize;
         seg.TextState.TmD = run.TmD;
         seg.TextState.FontName = run.FontName;
-        seg.TextState.RenderingMode = (Aspose.Pdf.Text.TextRenderingMode)run.RenderingMode;
+        seg.TextState.SetRenderingModeQuiet((Aspose.Pdf.Text.TextRenderingMode)run.RenderingMode);
         seg.TextState.LineWidth = run.LineWidth;
         // Captured, not assigned: the segment reports the colour its run was drawn in
         // without the setter rewriting the page.
@@ -196,6 +216,10 @@ public sealed partial class TextFragmentAbsorber
         seg.TextState.OwnerSegment = seg;
         return seg;
     }
+
+    /// <summary>Leaves a segment's characters to be stated from its run when they are first asked for.</summary>
+    private static void DeferCharacters(TextSegment seg, RawTextRun run, int segStartInRun, int segEndInRun) =>
+        seg.Characters.FillOnDemand(() => PopulateCharacters(seg, run, segStartInRun, segEndInRun));
 
     private static void PopulateCharacters(TextSegment seg, RawTextRun run,
         int segStartInRun, int segEndInRun)

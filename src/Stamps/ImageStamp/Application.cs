@@ -84,9 +84,13 @@ public partial class ImageStamp
             ? $"{Format(box.LLX)} {Format(box.LLY)} {Format(box.Width)} {Format(box.Height)} re W n " : string.Empty;
         st.stampBody = $"q {st.resetCm}{st.gsOp}{clip}{Format(st.ma)} {Format(st.mb)} {Format(st.mc)} {Format(st.md)} {Format(st.me)} {Format(st.mf)} cm /{st.imgName} Do Q\n";
 
-        st.contentOps = Background
-            ? $"{st.idComment}{st.rectComment}{st.stampBody}"
-            : $"{st.idComment}{st.rectComment}/Artifact BMC\n{st.stampBody}EMC\n";
+        // (a picture that is said to show something is content, marked with what it shows; a stamp is an artifact)
+        if (ImageDescriptions.NextOf(DescribedSource) is { } shown)
+            st.contentOps = $"{st.idComment}{st.rectComment}/Figure <</Alt {PdfTextString(shown)}>> BDC\n{st.stampBody}EMC\n";
+        else
+            st.contentOps = Background
+                ? $"{st.idComment}{st.rectComment}{st.stampBody}"
+                : $"{st.idComment}{st.rectComment}/Artifact BMC\n{st.stampBody}EMC\n";
         st.contentBytes = System.Text.Encoding.ASCII.GetBytes(st.contentOps);
 
         // Add the stamp as a separate content stream so the page's existing

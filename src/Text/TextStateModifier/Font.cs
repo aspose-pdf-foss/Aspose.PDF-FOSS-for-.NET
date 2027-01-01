@@ -43,6 +43,7 @@ internal sealed partial class TextStateModifier
         // in it can be recognised before the resource is (re-)registered.
         var targetRes = "AsRp" + SanitizeResName(baseName);
 
+        page.TakeInheritedResources();
         var contentStreams = GetContentStreams(page, reader);
         var combined = contentStreams.Count > 0 ? CombineStreams(contentStreams) : [];
 
@@ -95,7 +96,7 @@ internal sealed partial class TextStateModifier
         // re-faced whole.
         if (site.LitStart < 0 && origName is not null && site.ShowStart >= 0
             && SplitShowRunTJ(combined, site.ShowStart, site.ShowEnd, text,
-                   TfOps(resName, site.Size), TfOps(origName, site.Size), null) is { } tjSplit)
+                   TfOps(resName, site.Size), TfOps(origName, site.Size), null, null) is { } tjSplit)
         {
             page.SetContentStream(tjSplit);
             return;
@@ -149,7 +150,7 @@ internal sealed partial class TextStateModifier
                     if (site.LitStart >= 0) xsplit = SplitFontRun(streamData, site.LitStart, site.LitEnd, text, origName, resName, site.Size);
                     else if (site.ShowStart >= 0)
                         xsplit = SplitShowRunTJ(streamData, site.ShowStart, site.ShowEnd, text,
-                            TfOps(resName, site.Size), TfOps(origName, site.Size), null);
+                            TfOps(resName, site.Size), TfOps(origName, site.Size), null, null);
                     else xsplit = null;
                 }
                 var modified = xsplit ?? PatchName(streamData, site.NameStart, site.NameEnd, resName);
@@ -527,6 +528,7 @@ internal sealed partial class TextStateModifier
         tn.lastTfNameEnd = -1;
         tn.lastTfSize = 0;
         tn.currentToUnicode = null;
+        tn.currentCodes = null;
         tn.currentFontIsSimple = false;
         tn.currentFontResolved = false;
         tn.currentFontRes = null;

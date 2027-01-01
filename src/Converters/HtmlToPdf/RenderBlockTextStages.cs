@@ -6,6 +6,49 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
+    /// <summary>Strokes a border-only declared box - rounded by its radius - on the centreline of its border, its
+    /// outer top edge at <paramref name="topY"/> and its content <paramref name="contentHeight"/> tall; answers
+    /// where the flow stands under its bottom border.</summary>
+    private static double StrokeDeclaredBox(ConvertState cv, Block block, double topY, double contentHeight)
+    {
+        var dbCol = block.BorderColor!;
+        var invc = System.Globalization.CultureInfo.InvariantCulture;
+        var bw = block.BorderWidth;
+        var bL = cv.marginLeft + block.LeftIndent + bw / 2;
+        var bT = topY - bw / 2;
+        var bR = bL + block.BorderBoxWPt + bw;
+        var bB = bT - contentHeight - bw;
+        // Corner radius on the centreline: the declared radius minus half a
+        // border, clamped to half the centreline box.
+        var r = Math.Min(Math.Max(0, block.BorderRadiusPt - bw / 2),
+            Math.Min((bR - bL) / 2, (bT - bB) / 2));
+        var dbSb = new StringBuilder();
+        dbSb.Append(Compat.Format(invc,
+            $"q {dbCol.R / 255.0:0.###} {dbCol.G / 255.0:0.###} {dbCol.B / 255.0:0.###} RG {bw:0.##} w "));
+        if (r > 0)
+        {
+            const double k = 0.5522847498; // cubic-bezier circle-arc constant
+            var kr = k * r;
+            dbSb.Append(Compat.Format(invc, $"{bL + r:0.##} {bT:0.##} m "));
+            dbSb.Append(Compat.Format(invc, $"{bR - r:0.##} {bT:0.##} l "));
+            dbSb.Append(Compat.Format(invc, $"{bR - r + kr:0.##} {bT:0.##} {bR:0.##} {bT - r + kr:0.##} {bR:0.##} {bT - r:0.##} c "));
+            dbSb.Append(Compat.Format(invc, $"{bR:0.##} {bB + r:0.##} l "));
+            dbSb.Append(Compat.Format(invc, $"{bR:0.##} {bB + r - kr:0.##} {bR - r + kr:0.##} {bB:0.##} {bR - r:0.##} {bB:0.##} c "));
+            dbSb.Append(Compat.Format(invc, $"{bL + r:0.##} {bB:0.##} l "));
+            dbSb.Append(Compat.Format(invc, $"{bL + r - kr:0.##} {bB:0.##} {bL:0.##} {bB + r - kr:0.##} {bL:0.##} {bB + r:0.##} c "));
+            dbSb.Append(Compat.Format(invc, $"{bL:0.##} {bT - r:0.##} l "));
+            dbSb.Append(Compat.Format(invc, $"{bL:0.##} {bT - r + kr:0.##} {bL + r - kr:0.##} {bT:0.##} {bL + r:0.##} {bT:0.##} c s "));
+        }
+        else
+        {
+            dbSb.Append(Compat.Format(invc,
+                $"{bL:0.##} {bB:0.##} {bR - bL:0.##} {bT - bB:0.##} re S "));
+        }
+        dbSb.Append("Q\n");
+        cv.flow.page.AddContentStream(Encoding.ASCII.GetBytes(dbSb.ToString()));
+        return bB - bw / 2;
+    }
+
     /// <summary>Stroke the declared border box under the lines and place the trailing inline icon.</summary>
     private static void DrawDeclaredBoxAndInlineIcon(ConvertState cv, RenderBlockState rb, Block block)
     {
@@ -14,43 +57,9 @@ internal static partial class HtmlToPdfConverter
         // size = declared content + a border width each side — then spend the
         // bottom border. Probed: the 200px radius box strokes w=1 on the 151 pt
         // centreline square [96.5,78.5..247.5,229.5].
-        if (rb.uaDeclBox && block.BorderColor is { } dbCol)
+        if (rb.uaDeclBox && block.BorderColor is not null)
         {
-            var invc = System.Globalization.CultureInfo.InvariantCulture;
-            var bw = block.BorderWidth;
-            var bL = cv.marginLeft + block.LeftIndent + bw / 2;
-            var bT = rb.metrics.yBeforeBlockLines - bw / 2;
-            var bR = bL + block.BorderBoxWPt + bw;
-            var bB = bT - block.ExplicitHeight - bw;
-            // Corner radius on the centreline: the declared radius minus half a
-            // border, clamped to half the centreline box.
-            var r = Math.Min(Math.Max(0, block.BorderRadiusPt - bw / 2),
-                Math.Min((bR - bL) / 2, (bT - bB) / 2));
-            var dbSb = new StringBuilder();
-            dbSb.Append(Compat.Format(invc,
-                $"q {dbCol.R / 255.0:0.###} {dbCol.G / 255.0:0.###} {dbCol.B / 255.0:0.###} RG {bw:0.##} w "));
-            if (r > 0)
-            {
-                const double k = 0.5522847498; // cubic-bezier circle-arc constant
-                var kr = k * r;
-                dbSb.Append(Compat.Format(invc, $"{bL + r:0.##} {bT:0.##} m "));
-                dbSb.Append(Compat.Format(invc, $"{bR - r:0.##} {bT:0.##} l "));
-                dbSb.Append(Compat.Format(invc, $"{bR - r + kr:0.##} {bT:0.##} {bR:0.##} {bT - r + kr:0.##} {bR:0.##} {bT - r:0.##} c "));
-                dbSb.Append(Compat.Format(invc, $"{bR:0.##} {bB + r:0.##} l "));
-                dbSb.Append(Compat.Format(invc, $"{bR:0.##} {bB + r - kr:0.##} {bR - r + kr:0.##} {bB:0.##} {bR - r:0.##} {bB:0.##} c "));
-                dbSb.Append(Compat.Format(invc, $"{bL + r:0.##} {bB:0.##} l "));
-                dbSb.Append(Compat.Format(invc, $"{bL + r - kr:0.##} {bB:0.##} {bL:0.##} {bB + r - kr:0.##} {bL:0.##} {bB + r:0.##} c "));
-                dbSb.Append(Compat.Format(invc, $"{bL:0.##} {bT - r:0.##} l "));
-                dbSb.Append(Compat.Format(invc, $"{bL:0.##} {bT - r + kr:0.##} {bL + r - kr:0.##} {bT:0.##} {bL + r:0.##} {bT:0.##} c s "));
-            }
-            else
-            {
-                dbSb.Append(Compat.Format(invc,
-                    $"{bL:0.##} {bB:0.##} {bR - bL:0.##} {bT - bB:0.##} re S "));
-            }
-            dbSb.Append("Q\n");
-            cv.flow.page.AddContentStream(Encoding.ASCII.GetBytes(dbSb.ToString()));
-            cv.flow.y = bB - bw / 2;
+            cv.flow.y = StrokeDeclaredBox(cv, block, rb.metrics.yBeforeBlockLines, block.ExplicitHeight);
             cv.flow.contentPage = cv.flow.page;
         }
         // A deferred mid-line broken image: the 32×32 placeholder rides at the
@@ -264,13 +273,24 @@ internal static partial class HtmlToPdfConverter
         return BlockDrawFace(block);
     }
 
+    /// <summary>The UA body margin a block's text keeps off the content box's right edge where the wrap box is the page
+    /// body (see <see cref="ResolveBlockWidth"/>), else 0.</summary>
+    private static double UaBodyWrapInsetPt(ConvertState cv, Block block)
+        => cv.profile.uaStdSerif && !cv.marginsExplicit && !cv.profile.bodyZeroMargin && !block.IsTable
+            && !cv.profile.msoFilteredDoc && cv.flow.declaredBoxDepth == 0 && !cv.profile.wrapperBoxDoc
+            && !(cv.profile.ptStyledFragment || cv.profile.redlineDiffDoc || cv.profile.floatBothSidesDoc)
+            ? UaBodyMarginPt : 0;
+
     /// <summary>The face a block draws in: its family (callers check it is set), bold or italic as it draws.</summary>
     private static string BlockDrawFace(Block block)
     {
         if (block.FontRes == "F2" || block.EmBold) return block.FontFamily + " Bold";
-        if (block.EmItalic) return block.FontFamily + " Italic";
+        if (DrawsItalic(block)) return block.FontFamily + " Italic";
         return block.FontFamily!;
     }
+
+    /// <summary>Whether a block's text draws in the italic face: its emphasis, or the italic resource its style picked.</summary>
+    private static bool DrawsItalic(Block block) => block.FontRes == "F3" || block.EmItalic;
 
     /// <summary>Seat the block box, detect the floats it sits beside and wrap its text into lines.</summary>
     /// <summary>The one size a UA block's sized runs give ALL of its ink, or null when the runs
@@ -294,6 +314,7 @@ internal static partial class HtmlToPdfConverter
     private static void WrapBlockLines(ConvertState cv, RenderBlockState rb, Block block)
     {
         SeatBlockBesideFloats(cv, rb, block);
+        rb.metrics.wrapWidth = rb.availWidth;
         if (block.MaxWidthPt > 0) rb.metrics.lines = ReportWordWrap(block.Text, rb.availWidth, rb.metrics.blockFontSize, block.FontRes == "F2");
         // …a block that names a face the flow draws wraps on that face's advances
         // (an arial paragraph measured on the serif ran past the content edge).
@@ -304,7 +325,9 @@ internal static partial class HtmlToPdfConverter
         {
             // (a text-indent gives the first line a width of its own: shorter by a positive indent, wider by a hanging one)
             var firstLineWidth = cv.profile.uaStdSerif && block.TextIndentPt != 0 ? rb.availWidth - block.TextIndentPt : 0;
-            rb.metrics.lines = cv.profile.uaStdSerif && !cv.profile.deadExternalCss
+            // (…on every page of the metric flow: a bold label measured in the regular face let its line run past
+            // the box it was wrapped for)
+            rb.metrics.lines = !(cv.profile.uaStdSerif && cv.profile.deadExternalCss)
                 && (block.BoldRuns is { Count: > 0 } || block.ItalicRuns is { Count: > 0 })
                 ? MeasuredWordWrapRuns(block, rb.availWidth, MetricFlowWrapFace(cv, rb, block), WholeBlockSizeRunPt(cv, block) ?? rb.metrics.blockFontSize, firstLineWidth)
                 : MeasuredWordWrap(block.Text, rb.availWidth, MetricFlowWrapFace(cv, rb, block), WholeBlockSizeRunPt(cv, block) ?? rb.metrics.blockFontSize, firstLineWidth: firstLineWidth);
@@ -337,12 +360,15 @@ internal static partial class HtmlToPdfConverter
             rb.metrics.lines = MeasuredWordWrap(block.Text, rb.availWidth,
                 BlockDrawFace(block),
                 rb.metrics.blockFontSize);
-        // Dash-overflow wrap: the doc carries a dash-delimited segment
-        // wider than the content box — every line then wraps at the
-        // widened limit on space/after-dash breakpoints with real face
-        // advances (see quirksWrapW above).
-        else if (cv.quirksWrapW > rb.availWidth)
-            rb.metrics.lines = DashAwareWordWrap(block.Text, cv.quirksWrapW, cv.dashWrapFace, rb.metrics.blockFontSize);
+        // On a page whose lines are measured in its own face, a block holding a word wider than its box keeps
+        // the box: its words wrap on spaces and after dashes first, and a word that alone overflows a line is
+        // cut where the box ends - where every line of the page was wrapped at the page's widest such word
+        // instead and ran past the sheet's edge with it. A text holding characters the page face lacks is cut by
+        // the widths of the face each of its lines is drawn in.
+        else if (WrapsOnThePageFace(cv) && MaxSpaceWordWidth(block.Text, cv.dashWrapFace, rb.metrics.blockFontSize) > rb.availWidth)
+            rb.metrics.lines = NeedsUnicode(block.Text)
+                ? WrapByDrawnFace(block.Text, rb.availWidth, cv.dashWrapFace, rb.metrics.blockFontSize)
+                : MeasuredWordWrap(block.Text, rb.availWidth, cv.dashWrapFace, rb.metrics.blockFontSize, wordFirst: true, dashBreaks: true);
         // The escaped-attr dialect draws serif — break lines on the real
         // Times advances, not the 0.52-em estimate (17 % narrow).
         else if (cv.profile.escapedAttrDoc)
@@ -433,10 +459,7 @@ internal static partial class HtmlToPdfConverter
         // declared width wraps to that box, which owes the page body nothing.
         // (a dialect whose page margins already mirror the body inset - the pt-styled
         // fragment's 96/96 - wraps at the content box itself: probed, its 401.7 pt line fits)
-        if (cv.profile.uaStdSerif && !cv.marginsExplicit && !cv.profile.bodyZeroMargin && !block.IsTable
-            && !cv.profile.msoFilteredDoc && cv.flow.declaredBoxDepth == 0 && !cv.profile.wrapperBoxDoc
-            && !(cv.profile.ptStyledFragment || cv.profile.redlineDiffDoc || cv.profile.floatBothSidesDoc))
-            rb.availWidth -= UaBodyMarginPt;
+        rb.availWidth -= UaBodyWrapInsetPt(cv, block);
         // Browser-UA flow: an enclosing div's width:N% narrows the wrap box.
         if (cv.profile.uaStdSerif && block.WidthFrac > 0)
             rb.availWidth = Math.Min(rb.availWidth, cv.flow.contentWidth * block.WidthFrac);

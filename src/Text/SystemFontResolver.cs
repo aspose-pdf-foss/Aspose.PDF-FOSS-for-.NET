@@ -253,9 +253,8 @@ internal static partial class SystemFontResolver
     /// <summary>A candidate file in <paramref name="dir"/>, matched exactly and then
     /// case-insensitively. Windows resolved every candidate case-blind for free (NTFS),
     /// so names like "SegoeUI.ttf" found segoeui.ttf there and returned NULL on a
-    /// case-sensitive file system - probed: "SegoeUI-Bold" resolved the regular Segoe
-    /// face on Windows and nothing on Linux, with the same font files installed. The
-    /// sibling FindFontFile has carried this exact retry all along.</summary>
+    /// case-sensitive file system: the same font files resolved on Windows and not on
+    /// Linux. The sibling FindFontFile has carried this exact retry all along.</summary>
     private static string? FindCandidateInDir(string dir, string fileName)
     {
         if (!CanNameAFile(fileName)) return null;
@@ -436,75 +435,81 @@ internal static partial class SystemFontResolver
 
     /// <summary>The file Windows ships for a well-known family and style: the names in
     /// C:\Windows\Fonts do not follow the family-name convention, so the generic
-    /// candidates miss them. Null when the family is not one of the mapped ones.</summary>
-    private static string? WindowsShortFileName(string family, bool bold, bool italic) =>
-        (family, bold, italic) switch
+    /// candidates miss them. The family is matched with its spaces and hyphens left out, the
+    /// way a PDF's font name spells it ("SegoeUI-Bold", "MS-UI-Gothic") as well as the way the
+    /// face names itself ("Segoe UI"): a spelling the table did not list found no file of its
+    /// style, and "SegoeUI-Bold" was drawn in the regular segoeui.ttf. Letter case is left out too,
+    /// a style sheet being free to write `tahoma` or `segoe ui`: the lower-case spelling found no
+    /// bold file, and its bold text was drawn in the regular face. Null when the family is not one
+    /// of the mapped ones.</summary>
+    internal static string? WindowsShortFileName(string family, bool bold, bool italic) =>
+        (family.Replace(" ", "").Replace("-", "").ToLowerInvariant(), bold, italic) switch
         {
             // CJK system faces (collection files with non-family file names).
-            ("MS Gothic", _, _) or ("MS-Gothic", _, _) or ("MSGothic", _, _) => "msgothic.ttc",
+            ("msgothic", _, _) => "msgothic.ttc",
             // msgothic.ttc is a COLLECTION: MS Gothic, MS PGothic and MS UI Gothic ride
             // in one file, and only the first is fixed-width. A PDF that names the
             // PROPORTIONAL face had no mapping at all, so the resolve failed outright and
             // the caller substituted MS Gothic - measuring every Latin advance at the
             // fixed half-em and the ideographic space at 1.000 instead of 0.664.
             // ExtractFromTtc matches the exact face from the family name carried below.
-            ("MS PGothic", _, _) or ("MS-PGothic", _, _) or ("MSPGothic", _, _) => "msgothic.ttc",
-            ("MS UI Gothic", _, _) or ("MS-UI-Gothic", _, _) or ("MSUIGothic", _, _) => "msgothic.ttc",
-            ("MS PMincho", _, _) or ("MS-PMincho", _, _) or ("MSPMincho", _, _) => "msmincho.ttc",
-            ("MS Mincho", _, _) or ("MS-Mincho", _, _) or ("MSMincho", _, _) => "msmincho.ttc",
-            ("Yu Gothic", _, _) or ("YuGothic", _, _) => "YuGothR.ttc",
-            ("Meiryo", _, _) => "meiryo.ttc",
-            ("SimSun", _, _) => "simsun.ttc",
+            ("mspgothic", _, _) => "msgothic.ttc",
+            ("msuigothic", _, _) => "msgothic.ttc",
+            ("mspmincho", _, _) => "msmincho.ttc",
+            ("msmincho", _, _) => "msmincho.ttc",
+            ("yugothic", _, _) => "YuGothR.ttc",
+            ("meiryo", _, _) => "meiryo.ttc",
+            ("simsun", _, _) => "simsun.ttc",
             // NSimSun is the second face of the SimSun collection.
-            ("NSimSun", _, _) or ("NSim Sun", _, _) => "simsun.ttc",
-            ("SimHei", _, _) or ("Sim Hei", _, _) => "simhei.ttf",
-            ("Microsoft YaHei", _, _) or ("MicrosoftYaHei", _, _) or ("Microsoft-YaHei", _, _) => "msyh.ttc",
-            ("Malgun Gothic", _, _) => "malgun.ttf",
+            ("nsimsun", _, _) => "simsun.ttc",
+            ("simhei", _, _) => "simhei.ttf",
+            ("microsoftyahei", _, _) => "msyh.ttc",
+            ("malgungothic", _, _) => "malgun.ttf",
             // Symbol faces ship under clipped 8.3-era names.
-            ("Wingdings", _, _) => "wingding.ttf",
-            ("Webdings", _, _) => "webdings.ttf",
-            ("Arial Narrow", false, false) => "ARIALN.TTF",
-            ("Arial Narrow", true, false) => "ARIALNB.TTF",
-            ("Arial Narrow", false, true) => "ARIALNI.TTF",
-            ("Arial Narrow", true, true) => "ARIALNBI.TTF",
-            ("Arial Black", _, _) => "ariblk.ttf",
-            ("Trebuchet MS", false, false) => "trebuc.ttf",
-            ("Trebuchet MS", true, false) => "trebucbd.ttf",
-            ("Trebuchet MS", false, true) => "trebucit.ttf",
-            ("Trebuchet MS", true, true) => "trebucbi.ttf",
-            ("Tahoma", false, _) => "tahoma.ttf",
-            ("Tahoma", true, _) => "tahomabd.ttf",
-            ("Verdana", false, false) => "verdana.ttf",
-            ("Verdana", true, false) => "verdanab.ttf",
-            ("Verdana", false, true) => "verdanai.ttf",
-            ("Verdana", true, true) => "verdanaz.ttf",
-            ("Calibri", false, false) => "calibri.ttf",
-            ("Calibri", true, false) => "calibrib.ttf",
-            ("Calibri", false, true) => "calibrii.ttf",
-            ("Calibri", true, true) => "calibriz.ttf",
-            ("Palatino Linotype", false, false) or ("PalatinoLinotype", false, false) => "pala.ttf",
-            ("Palatino Linotype", true, false) or ("PalatinoLinotype", true, false) => "palab.ttf",
-            ("Palatino Linotype", false, true) or ("PalatinoLinotype", false, true) => "palai.ttf",
-            ("Palatino Linotype", true, true) or ("PalatinoLinotype", true, true) => "palabi.ttf",
-            ("Georgia", false, false) => "georgia.ttf",
-            ("Georgia", true, false) => "georgiab.ttf",
-            ("Georgia", false, true) => "georgiai.ttf",
-            ("Georgia", true, true) => "georgiaz.ttf",
-            ("Comic Sans MS", false, false) => "comic.ttf",
-            ("Comic Sans MS", true, false) => "comicbd.ttf",
-            ("Comic Sans MS", false, true) => "comici.ttf",
-            ("Comic Sans MS", true, true) => "comicz.ttf",
-            ("Cambria", false, false) => "cambria.ttc",
-            ("Cambria", true, _) => "cambriab.ttf",
-            ("Segoe UI Emoji", _, _) or ("SegoeUIEmoji", _, _) => "seguiemj.ttf",
-            ("Segoe UI Symbol", _, _) or ("SegoeUISymbol", _, _) => "seguisym.ttf",
-            ("Segoe UI Historic", _, _) or ("SegoeUIHistoric", _, _) => "seguihis.ttf",
-            ("SimSun-ExtB", _, _) or ("SimSunExtB", _, _) or ("SimSun ExtB", _, _) => "simsunb.ttf",
-            ("SimSun-ExtG", _, _) or ("SimSunExtG", _, _) or ("SimSun ExtG", _, _) => "SimsunExtG.ttf",
-            ("Segoe UI", false, false) => "segoeui.ttf",
-            ("Segoe UI", true, false) => "segoeuib.ttf",
-            ("Segoe UI", false, true) => "segoeuii.ttf",
-            ("Segoe UI", true, true) => "segoeuiz.ttf",
+            ("wingdings", _, _) => "wingding.ttf",
+            ("webdings", _, _) => "webdings.ttf",
+            ("arialnarrow", false, false) => "ARIALN.TTF",
+            ("arialnarrow", true, false) => "ARIALNB.TTF",
+            ("arialnarrow", false, true) => "ARIALNI.TTF",
+            ("arialnarrow", true, true) => "ARIALNBI.TTF",
+            ("arialblack", _, _) => "ariblk.ttf",
+            ("trebuchetms", false, false) => "trebuc.ttf",
+            ("trebuchetms", true, false) => "trebucbd.ttf",
+            ("trebuchetms", false, true) => "trebucit.ttf",
+            ("trebuchetms", true, true) => "trebucbi.ttf",
+            ("tahoma", false, _) => "tahoma.ttf",
+            ("tahoma", true, _) => "tahomabd.ttf",
+            ("verdana", false, false) => "verdana.ttf",
+            ("verdana", true, false) => "verdanab.ttf",
+            ("verdana", false, true) => "verdanai.ttf",
+            ("verdana", true, true) => "verdanaz.ttf",
+            ("calibri", false, false) => "calibri.ttf",
+            ("calibri", true, false) => "calibrib.ttf",
+            ("calibri", false, true) => "calibrii.ttf",
+            ("calibri", true, true) => "calibriz.ttf",
+            ("palatinolinotype", false, false) => "pala.ttf",
+            ("palatinolinotype", true, false) => "palab.ttf",
+            ("palatinolinotype", false, true) => "palai.ttf",
+            ("palatinolinotype", true, true) => "palabi.ttf",
+            ("georgia", false, false) => "georgia.ttf",
+            ("georgia", true, false) => "georgiab.ttf",
+            ("georgia", false, true) => "georgiai.ttf",
+            ("georgia", true, true) => "georgiaz.ttf",
+            ("comicsansms", false, false) => "comic.ttf",
+            ("comicsansms", true, false) => "comicbd.ttf",
+            ("comicsansms", false, true) => "comici.ttf",
+            ("comicsansms", true, true) => "comicz.ttf",
+            ("cambria", false, false) => "cambria.ttc",
+            ("cambria", true, _) => "cambriab.ttf",
+            ("segoeuiemoji", _, _) => "seguiemj.ttf",
+            ("segoeuisymbol", _, _) => "seguisym.ttf",
+            ("segoeuihistoric", _, _) => "seguihis.ttf",
+            ("simsunextb", _, _) => "simsunb.ttf",
+            ("simsunextg", _, _) => "SimsunExtG.ttf",
+            ("segoeui", false, false) => "segoeui.ttf",
+            ("segoeui", true, false) => "segoeuib.ttf",
+            ("segoeui", false, true) => "segoeuii.ttf",
+            ("segoeui", true, true) => "segoeuiz.ttf",
             _ => null,
         };
 

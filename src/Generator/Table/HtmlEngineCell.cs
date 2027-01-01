@@ -10,6 +10,19 @@ namespace Aspose.Pdf;
 
 public partial class Table
 {
+    /// <summary>The markup without the end tags of elements it never opens (a mistyped
+    /// `&lt;/test&gt;` closing an `&lt;i&gt;`): a browser drops such a tag, and the text keeps its styling
+    /// instead of the whole cell falling back to unstyled text.</summary>
+    private static string WithoutStrayEndTags(string html)
+    {
+        if (html.IndexOf("</", StringComparison.Ordinal) < 0) return html;
+        return SafeRegex.Replace(StrayEndTagRegex, html, m =>
+            SafeRegex.IsMatch(HtmlEngineTagRegex, m.Value)
+            || html.IndexOf("<" + m.Groups[1].Value, StringComparison.OrdinalIgnoreCase) >= 0 ? m.Value : "");
+    }
+
+    private static readonly Regex StrayEndTagRegex = new(@"</([A-Za-z][A-Za-z0-9]*)\s*>", RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout);
+
     /// <summary>Parse an HtmlFragment whose markup uses only the b/strong/small/div/br
     /// family into HTML-engine cell lines: serif runs (bold via b/strong, 10pt via small
     /// — nested smalls do NOT compound), greedy kerned wrap at <paramref name="availWidth"/>,
@@ -26,6 +39,7 @@ public partial class Table
         hc.breakWords = breakWords;
         hc.plainText = plainText;
         if (string.IsNullOrEmpty(hc.html)) return null;
+        hc.html = WithoutStrayEndTags(hc.html);
         // Markup-free text is the legacy (inherited-face) path unless the caller's
         // dialect sets every HtmlFragment through the engine.
         if (hc.html.IndexOf('<') < 0 && !hc.plainText) return null;

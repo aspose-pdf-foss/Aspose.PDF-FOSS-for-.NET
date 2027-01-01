@@ -168,6 +168,7 @@ public sealed partial class GdiPlusPageRenderer
         finally
         {
             _vectorTarget = false;
+            ReleasePrintedFaces();
             _layoutToSheet.Dispose();
             _layoutToSheet = null;
             target.EndContainer(container);

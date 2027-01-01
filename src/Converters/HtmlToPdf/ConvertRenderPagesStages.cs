@@ -312,7 +312,7 @@ internal static partial class HtmlToPdfConverter
                 block.InputWidth = block.InputWidthFrac * percentBase;
                 block.InputWidthFrac = 0;
             }
-            RenderBlock(cv, options, cv.inlineSvgs, block);
+            if (!LayOutColumnMarker(cv, block)) RenderBlock(cv, options, cv.inlineSvgs, block);
         }
         // Unbalanced band/box markers must not leak a narrowed content box past the flow.
         cv.marginLeft = cv.flowMarginLeft;
@@ -434,6 +434,9 @@ internal static partial class HtmlToPdfConverter
                 }
         // The UA flow's links draw in the UA link ink, underlined (probed: pure-blue
         // runs with a 0.1 em stroke 0.1 em under the baseline, the face inherited).
+        // (…or in the ink the sheet's own anchor rule states.)
+        var linkInk = cv.css.TryGetValue("a", out var anchorRule) && anchorRule.TryGetValue("color", out var anchorColor)
+            && ParseCssColor(StripImportant(anchorColor).Trim()) is { } sheetInk ? sheetInk : WikiLinkInk;
         if (cv.profile.uaStdSerif && !cv.wikiExportDoc && !cv.profile.dwFormDoc)
 #pragma warning disable S3267 // the if's null test narrows the item for the body - a Where predicate does not carry that null state into the loop
             foreach (var ub in cv.blocks)
@@ -446,11 +449,11 @@ internal static partial class HtmlToPdfConverter
                     foreach (var (aS, aL, _) in ub.Anchors)
                     {
                         ub.UnderlineRuns.Add((aS, aL));
-                        ub.ColorRuns.Add((aS, aL, WikiLinkInk));
+                        ub.ColorRuns.Add((aS, aL, linkInk));
                         uLinked += aL;
                     }
                     if (uLinked >= ub.Text.TrimEnd().Length)
-                        ub.ForeColor = WikiLinkInk;
+                        ub.ForeColor = linkInk;
                 }
     }
 
@@ -721,7 +724,7 @@ internal static partial class HtmlToPdfConverter
         if (cv.titleMatch.Success)
             cv.doc.Info.Title = DecodeEntities(cv.titleMatch.Groups[1].Value).Trim();
 
-        ApplyCssPageMargins(cv);
+        ReassertCssPageMargins(cv);
         cv.flow.contentWidth = cv.pageWidth - cv.marginLeft - cv.marginRight;
         if (Environment.GetEnvironmentVariable("ASPOSE_TRACE_PAGEW") == "1") Console.Error.WriteLine($"[flowbox] page={cv.pageWidth:0.##} ml={cv.marginLeft:0.##} mr={cv.marginRight:0.##} mt={cv.marginTop:0.##} cw={cv.flow.contentWidth:0.##}");
         // The certificate dialect's vertical page margin: the page's own 72 plus the UA
@@ -934,9 +937,11 @@ internal static partial class HtmlToPdfConverter
             if (widestImg > 0)
             {
                 // The widened filtered sheet closes at the bare UA right margin
-                // (96 + image + 90, measured); other flows keep their own.
-                var widenRight = cv.profile.msoFilteredDoc ? 90.0 : cv.marginRight;
-                var widenPage = cv.marginLeft + widestImg + widenRight;
+                // (96 + image + 90, measured); other flows keep their own - and a sheet whose own
+                // @page rule states its side margins is measured against those, which go back on
+                // the sheet once the flow has seated its own.
+                var widenRight = cv.profile.msoFilteredDoc ? 90.0 : cv.cssPageRule?.MarginRightPt ?? cv.marginRight;
+                var widenPage = (cv.cssPageRule?.MarginLeftPt ?? cv.marginLeft) + widestImg + widenRight;
                 if (widenPage > cv.pageWidth)
                 {
                     cv.pageWidth = widenPage;

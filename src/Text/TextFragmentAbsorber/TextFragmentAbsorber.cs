@@ -144,6 +144,9 @@ public sealed partial class TextFragmentAbsorber
 
     private System.Text.RegularExpressions.Regex[]? _regexes;
 
+    /// <summary>True when the absorber looks for a phrase or a pattern; false when it takes every fragment.</summary>
+    internal bool SearchesForText => !string.IsNullOrEmpty(_searchPhrase) || _regexes is { Length: > 0 };
+
     /// <summary>True when a Regex-based ctor carried RegexOptions.IgnoreCase —
     /// case-insensitive matching then applies whatever the search options say.</summary>
     private bool _regexIgnoreCase;

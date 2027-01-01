@@ -93,6 +93,13 @@ public sealed partial class Document
             LinkDuplicateStreams();
         }
 
+        // Content a weaker deflate left larger is deflated again: by an optimization that reads every
+        // stream's data to link the duplicates, and by one asked to compress the content streams.
+        if (options.LinkDuplicateStreams || options.CompressAllContentStreams)
+        {
+            RedeflateContentStreams();
+        }
+
         // Unused objects are left out by the save, which walks from the trailer as the document is
         // then: what the steps above orphaned (an unembedded /FontFile2 program, a linked-away
         // duplicate) falls out, and what is added after this call (a page copied in) is kept.

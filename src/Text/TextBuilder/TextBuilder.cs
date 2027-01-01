@@ -237,7 +237,26 @@ public sealed partial class TextBuilder
             Show(run, runX);
             penX = runX + runW;
         }
+        // An underlined line is ruled from its start to where its last run, or the stop a closing tab
+        // reached, ends - over the gaps its tabs opened too.
+        if (fragment.TextState.UnderlineRequested && penX - x >= 1)
+        {
+            builder.SaveState();
+            if (fg is not null) builder.SetStrokeColor(fg.R / 255.0, fg.G / 255.0, fg.B / 255.0);
+            builder.SetLineWidth(fontSize * UnderlineWidthEm);
+            builder.MoveTo(x, leaderY - fontSize * UnderlineBelowLeaderEm);
+            builder.LineTo(penX, leaderY - fontSize * UnderlineBelowLeaderEm);
+            builder.Stroke();
+            builder.RestoreState();
+            _page.UnregisterUnderlineFragment(fragment);
+        }
     }
+
+    /// <summary>The width of a tabbed line's underline, in ems.</summary>
+    private const double UnderlineWidthEm = 0.05;
+
+    /// <summary>How far under its leader a tabbed line's underline is ruled, in ems.</summary>
+    private const double UnderlineBelowLeaderEm = 0.08;
 
     /// <summary>
     /// Append a text paragraph to the page. The paragraph renders its lines

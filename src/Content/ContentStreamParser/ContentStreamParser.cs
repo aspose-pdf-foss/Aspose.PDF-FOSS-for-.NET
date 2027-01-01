@@ -138,7 +138,10 @@ internal sealed partial class ContentStreamParser
     /// into RGB. Built once per Parse from the optional colorSpaces argument
     /// rather than chasing the array via _reader on every fill.
     /// </summary>
-    private readonly Dictionary<string, (Functions.PdfFunction tint, string altSpace)> _tintColorSpaces = new();
+    private readonly Dictionary<string, (Functions.PdfFunction tint, string altSpace, PdfStream? cmykProfile)> _tintColorSpaces = new();
+    // Named [/ICCBased] spaces of a CMYK profile the library reads: their colours go through the
+    // profile's own table (see Devices.IccCmykProfile), where they took the generic CMYK conversion.
+    private readonly Dictionary<string, PdfStream> _iccCmykColorSpaces = new();
     // Named [/ICCBased] spaces whose profile is a scanner-class Lab-encoded
     // profile — scn components clamp to [0,1] and decode as
     // L = c0·100, a = c1·255−128, b = c2·255−128 (see IsLabEncodedIcc).
@@ -165,7 +168,7 @@ internal sealed partial class ContentStreamParser
 
     /// <summary>Named /Indexed spaces: the lookup table, the components of one entry and the base space its
     /// entries are read in (a device-space name, or the registered name of a tint space).</summary>
-    private readonly Dictionary<string, (byte[] lookup, int components, string baseSpace)> _indexedColorSpaces = new();
+    private readonly Dictionary<string, (byte[] lookup, int components, string baseSpace, PdfStream? cmykProfile)> _indexedColorSpaces = new();
 
     /// <summary>
     /// Names of page-resource colour spaces that resolve to a bare <c>/Pattern</c>
@@ -418,6 +421,11 @@ internal sealed partial class ContentStreamParser
         if (arr.Count >= 2 && (arr[0] as PdfName)?.Value == "ICCBased"
             && IsLabEncodedIcc(arr[1]))
         { _labEncColorSpaces.Add(name); return; }
+        if (arr.Count >= 2 && (arr[0] as PdfName)?.Value == "ICCBased")
+        {
+            if (Devices.IccCmykProfile.ProfileOf(arr, _reader) is { } profileStream) _iccCmykColorSpaces[name] = profileStream;
+            return;
+        }
         if (arr.Count >= 1 && (arr[0] as PdfName)?.Value == "Lab")
         { _labColorSpaces.Add(name); return; }
         if (arr.Count < 4) return;
@@ -447,7 +455,7 @@ internal sealed partial class ContentStreamParser
         if (Environment.GetEnvironmentVariable("ASPOSE_FOSS_CSDEBUG") == "1")
             Console.Error.WriteLine($"[cs] {name} family={familyName} alt={altSpace ?? "NULL"} tint={(tint is null ? "NULL" : tint.GetType().Name)}");
         if (altSpace is null || tint is null) return;
-        _tintColorSpaces[name] = (tint, altSpace);
+        _tintColorSpaces[name] = (tint, altSpace, altSpace == "DeviceCMYK" ? Devices.IccCmykProfile.ProfileOf(arr[2], _reader) : null);
     }
 
     /// <summary>An /Indexed space: its lookup table and the base space the entries are read in - a device
@@ -476,6 +484,6 @@ internal sealed partial class ContentStreamParser
             components = baseSpace switch { null => 0, "DeviceGray" => 1, "DeviceCMYK" => 4, _ => 3 };
         }
         if (baseSpace is null || components == 0) return;
-        _indexedColorSpaces[name] = (lookup, components, baseSpace);
+        _indexedColorSpaces[name] = (lookup, components, baseSpace, baseSpace == "DeviceCMYK" ? Devices.IccCmykProfile.ProfileOf(arr[1], _reader) : null);
     }
 }

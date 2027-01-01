@@ -121,9 +121,18 @@ internal static partial class XfaRenderer
 
     /// <summary>Place one box at top-left (x,y); paint if it is a leaf; recurse if a container.
     /// Returns its laid-out height.</summary>
+    /// <summary>Records the subforms a placed box lies in - itself, if it is one - as laid out on the page.</summary>
+    private static void NoteSubformsOnPage(Ctx ctx, XmlElement e)
+    {
+        if (ctx.Subforms is not { } onPage) return;
+        for (var box = e; box is not null; box = box.ParentNode as XmlElement)
+            if (box.LocalName == "subform" && !onPage.Add(box)) return;
+    }
+
     private static double Place(Ctx ctx, XmlElement e, double x, double y, string path, double availW = 0, double rowHeight = 0)
     {
         if (Hidden(e)) return 0;
+        NoteSubformsOnPage(ctx, e);
         // A field's auto width follows the probed minW + caption-reserve law; other
         // boxes keep the declared/derived width.
         double w = e.LocalName == "field" ? FlowWidth(ctx, e) : BoxW(e);
@@ -402,9 +411,12 @@ internal static partial class XfaRenderer
         // four empty dropdowns of minW 31.75-117.5 mm and reserves 18.9-54.6 mm each measure minW, and Designer
         // starts the next field where minW ends); one holding a value is the reserve plus the wider of minW and
         // its content (the same form's box holding "Foreign": minW + reserve; a long value: reserve + its width).
+        // A caption above or below the value is as wide as the field: the field grows to hold it on one line, as
+        // it grows to hold its value, where a caption wider than the minimum wrapped onto lines its strip has no
+        // room for and the value was drawn over them.
+        double content = plc is "top" or "bottom" ? StackedCaptionWidth(e) : 0;
         var val = FieldValueText(ctx, e);
-        if (string.IsNullOrEmpty(val)) return minW;
-        double content = 0;
+        if (string.IsNullOrEmpty(val)) return Math.Max(minW, content);
         var fs = FontSize(e);
         var (_, _, ml, mr) = Margins(e);
         foreach (var line in val.Split('\n'))
@@ -413,6 +425,24 @@ internal static partial class XfaRenderer
             if (lw > content) content = lw;
         }
         return Math.Max(minW, content) + reserve;
+    }
+
+    /// <summary>The width a caption above or below its field takes on one line, in its own face, with the field's
+    /// side insets; 0 for a field whose caption has no text.</summary>
+    private static double StackedCaptionWidth(XmlElement e)
+    {
+        var caption = InnerText(e, "caption");
+        if (string.IsNullOrWhiteSpace(caption)) return 0;
+        var (fs, bold) = CaptionFont(e);
+        var owner = CaptionFontOwner(e);
+        var family = ResolvedFamily(owner, bold);
+        double widest = 0;
+        foreach (var line in caption.Split('\n'))
+            widest = Math.Max(widest, family is null
+                ? TextWidth(line.Trim(), fs, bold, FontSerif(owner)) * CaptionWideFactor(e)
+                : FamTextWidth(line.Trim(), fs, family, bold) * FontHorizontalScale(owner));
+        var (_, _, ml, mr) = Margins(e);
+        return widest + ml + mr + TextCellSlack;
     }
 
     private static double BoxW(XmlElement e)

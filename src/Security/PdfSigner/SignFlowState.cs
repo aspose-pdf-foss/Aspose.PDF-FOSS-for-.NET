@@ -36,7 +36,9 @@ private sealed class SignFlowState
     public int sigValObjNum;
     public int sigFieldObjNum;
     public int acroFormObjNum;
-    public int dssCertObjNum;
+    // The evidence a long-term signature stores, and the first of the object numbers its streams take.
+    public LtvEvidence? ltv;
+    public int dssFirstObjNum;
     // The signed widget carries a TEXT BANNER, not the blank field's placeholder:
     // one is written for every signature, an invisible one applied to a
     // pre-existing field included (see SignatureBanner). Built before the field dict

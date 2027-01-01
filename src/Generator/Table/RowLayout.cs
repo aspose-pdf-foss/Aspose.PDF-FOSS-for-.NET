@@ -685,9 +685,10 @@ public partial class Table : BaseParagraph
             // A spaced grid's background covers the gaps too: the one above every
             // row, and the one under the last row on the page.
             var bgBelow = slice.RowIndex >= Rows.Count - 1 || _sliceClosesPage ? CellSpacingV : 0;
-            builder.SetFillColor(BackgroundColor);
+            var translucent = BeginFill(builder, BackgroundColor, page);
             builder.Rectangle(bgX, slice.TopY - slice.Height - bgBelow, bgW, slice.Height + CellSpacingV + bgBelow);
             builder.Fill();
+            EndFill(builder, translucent);
         }
 
         // A row painted as one band: its box across every column, between the grid
@@ -698,9 +699,10 @@ public partial class Table : BaseParagraph
             var inset = IsBordersCollapsed ? CollapsedSkeleton() / 2 : 0;
             double bandW = 0;
             foreach (var w in colWidths) bandW += w;
-            builder.SetFillColor(band);
+            var translucent = BeginFill(builder, band, page);
             builder.Rectangle(tableX + inset, slice.TopY - inset - slice.Height, bandW, slice.Height);
             builder.Fill();
+            EndFill(builder, translucent);
         }
 
         for (var col = 0; col < colWidths.Length; col++)

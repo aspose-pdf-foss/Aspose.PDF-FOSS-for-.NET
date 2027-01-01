@@ -231,7 +231,7 @@ public partial class Table
         var blockPitch = _columnPitch > 0 && blockBorder is not null;
         if (bgColor is not null)
         {
-            slc.builder.SetFillColor(bgColor);
+            var translucent = BeginFill(slc.builder, bgColor);
             // (a block whose rules stand inside its column width is filled whole, like its grid's cells)
             if (blockPitch && !RulesInsideColumnWidth)
             {
@@ -241,6 +241,7 @@ public partial class Table
             else
                 slc.builder.Rectangle(x, bottom, w, h);
             slc.builder.Fill();
+            EndFill(slc.builder, translucent);
         }
         if (blockBorder is null) return;
         if (blockPitch && RulesInsideColumnWidth)

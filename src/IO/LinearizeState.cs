@@ -48,6 +48,9 @@ private sealed class LinearizeState
     public RawObject? outlinesRoot;
     public int outlineObjectCount;
 
+    // The encryption the write applies to a plain body, or null for a file that is not encrypted.
+    public Encryption? enc;
+
     // Whether the save packs objects into object streams, and the objects it packs.
     public bool packObjects;
     public List<RawObject> packed = new();

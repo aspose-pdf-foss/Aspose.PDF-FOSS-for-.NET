@@ -10,26 +10,26 @@
 
     <!-- Package / release metadata -->
     <PackageId>Aspose.PDF.FOSS</PackageId>
-    <Version>26.12.0</Version>
+    <Version>27.1.0</Version>
     <Product>Aspose.PDF FOSS for .NET</Product>
     <PackageReleaseNotes>
-26.12.0 - scripting and layout release: form JavaScript, HTML-to-PDF layout, text extraction and large files.
+27.1.0 - editing, conversion and tagging release: text edits that stay in place, long-term signatures, HTML-to-PDF layout, SVG and HTML export, PDF/A and PDF/UA conversion.
 
-New: HtmlLoadOptions.WithoutExternalResources and DisableUseOfScripts; ExtGState.SetsSoftMask; Document.FlattenTransparency now flattens; HtmlSaveOptions.FixedLayout = false writes a flow document; Form.AutoRecalculate is honoured; PdfFileEditor.CopyLogicalStructure brings structure trees along; signature verification checks OCSP and CRL revocation.
-Form JavaScript: a built-in interpreter runs AcroForm calculate and format scripts as a viewer does, document-level scripts first, and XFA scripts the form runner cannot read; QR, Data Matrix and PDF417 barcode fields draw their symbols.
-HTML: absolutely positioned pages, CSS grid and columns, pages wider than the sheet and whole-page boxes lay out as a browser prints them; deeper selector chains, frames, rounded and dashed borders, repeated table heads, @font-face web fonts, backgrounds; fragments in headers, footers and floating boxes are set like body text.
-Text: fonts without Unicode data are read by glyph shape (Latin, Hebrew, Russian); better word gaps, rows and duplicate-text handling; edits change one occurrence, span lines and keep kerning; font changes cover whole phrases.
-Tables and tagging: the table absorber reads unruled columns, close rows and nested grids; auto-tagging keeps author tables and marks diagonal watermarks as artifacts; PDF/UA validation reports more.
-PDF to HTML and SVG: subset system fonts, condensed text, spot and Lab colours, soft masks, patterns and transparency groups in SVG.
-Signing and import: PFX chains sign with the keyed certificate and are embedded; custom and rotated signature appearances; imported widgets keep their field tree.
-PostScript and rendering: Type 42 and CID fonts downloaded by drivers draw; Group 4 fax images no longer shift a column; rotated images placed exactly.
-Large files: files of 64 MB or more are read in place, merges may exceed 2 GB; PDF/X-1a and PDF/X-3 conversion restates RGB in process inks.
+Please note: the members of PdfFormat have new numeric values - recompile code built against an earlier version, and check any format stored as a number. Hebrew text is now laid out from right to left by the library - pass it in reading order and stop reversing it. A page is rendered at the resolution asked for, however large, where a very large one came out at half of it.
+New: Font.SaveAsTrueType; FontInfo.IsSerif and IsFixedPitch; PolylineAnnotation.StartingStyle and EndingStyle; MarkedContentItem.IsInvisible and UnclippedRectangle; ICanvasContext and CanvasRecording, a drawing surface SoftwarePageRenderer.RenderPage plays a page onto; RadioButtonOptionField.Rect can be set.
+Text: replacing, erasing and recolouring change the text asked for and leave its neighbours alone, inside forms and on turned lines too; phrases are found across column pieces, stray blanks and right-to-left text.
+Signatures: a long-term signature stores the signer's chain with OCSP answers and revocation lists.
+HTML: CSS grids, columns, floated tables, framed blocks, web fonts and selector chains lay out closer to a browser; image alt text is kept.
+PDF to SVG and HTML: Type 3 text, blend modes, stencil masks, clipping text and vertical writing; photographs stay JPEG.
+PDF/A, PDF/UA and PDF/X: CMYK images, limits, soft masks and output intents are put right; auto-tagging reads more tables, lists, formulas and running heads.
+Forms and printing: PDF417, QR and Data Matrix fields in XFA forms, inherited MaxLen, margins on all four sides, and text sent to a printer as text on request.
+Merging and rendering: merged documents keep their bookmarks and tags; CMYK colours go through their own profile; large pages take less memory.
 
-Full release notes: https://github.com/aspose-pdf-foss/Aspose.PDF-FOSS-for-.NET/releases/tag/v26.12.0
+Full release notes: https://github.com/aspose-pdf-foss/Aspose.PDF-FOSS-for-.NET/releases/tag/v27.1.0
     </PackageReleaseNotes>
     <Authors>Aspose</Authors>
     <Company>Aspose Pty Ltd</Company>
-    <Copyright>Copyright (c) 2026 Aspose Pty Ltd</Copyright>
+    <Copyright>Copyright (c) 2027 Aspose Pty Ltd</Copyright>
     <Description>A free, open-source PDF library for .NET Framework 4.8, .NET Standard 2.0 and .NET 8+: read, create, modify, and render PDF documents. Some features are incomplete and the public API may change between releases.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/aspose-pdf-foss/Aspose.PDF-FOSS-for-.NET</PackageProjectUrl>
@@ -37,12 +37,13 @@ Full release notes: https://github.com/aspose-pdf-foss/Aspose.PDF-FOSS-for-.NET/
     <RepositoryType>git</RepositoryType>
     <PackageTags>pdf;aspose;pdf-library;acroform;pdf-a;document;foss</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReadmeSource>$(MSBuildProjectDirectory)/obj/package/README.md</PackageReadmeSource>
     <PackageIcon>icon.png</PackageIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- Packed into the NuGet package when/if `dotnet pack` is run; inert for plain builds. -->
-    <None Include="..\README.md" Pack="true" PackagePath="\" />
+    <None Include="$(PackageReadmeSource)" Pack="true" PackagePath="\" Visible="false" />
     <None Include="icon.png" Pack="true" PackagePath="\" />
   </ItemGroup>
 
@@ -148,6 +149,18 @@ Full release notes: https://github.com/aspose-pdf-foss/Aspose.PDF-FOSS-for-.NET/
 
   <Target Name="ForceAlwaysRecompile" BeforeTargets="CoreCompile">
     <Delete Files="@(IntermediateAssembly)" />
+  </Target>
+
+  <!-- The package's README: nuget.org shows HTML tags as text and drops relative links, so the folding
+       tags go, each fold's title in bold in their place, and the links lead to the release's files. -->
+  <Target Name="WritePackageReadme" BeforeTargets="GenerateNuspec">
+    <PropertyGroup>
+      <PackageReadmeText>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../README.md'))</PackageReadmeText>
+      <PackageReadmeText>$([System.Text.RegularExpressions.Regex]::Replace($(PackageReadmeText), '&lt;/?details&gt;\r?\n', ''))</PackageReadmeText>
+      <PackageReadmeText>$([System.Text.RegularExpressions.Regex]::Replace($(PackageReadmeText), '&lt;summary&gt;(.*?)&lt;/summary&gt;', '**$1**'))</PackageReadmeText>
+      <PackageReadmeText>$([System.Text.RegularExpressions.Regex]::Replace($(PackageReadmeText), '\]\((?!https?:|#)', ']($(PackageProjectUrl)/blob/v$(Version)/'))</PackageReadmeText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(PackageReadmeSource)" Lines="$([MSBuild]::Escape($(PackageReadmeText)))" Overwrite="true" />
   </Target>
 
 </Project>

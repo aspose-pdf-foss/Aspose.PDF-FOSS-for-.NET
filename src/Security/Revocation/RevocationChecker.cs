@@ -55,7 +55,7 @@ internal static class RevocationChecker
     /// <summary>The issuer certificate fetched from where the certificate says it is published (a DER certificate
     /// or a PKCS#7 bundle), when it is neither embedded nor known to this host; only one whose key verifies the
     /// certificate counts.</summary>
-    private static X509Certificate2? FetchIssuer(X509Certificate2 leaf, int timeoutMs)
+    internal static X509Certificate2? FetchIssuer(X509Certificate2 leaf, int timeoutMs)
     {
         foreach (var url in CertificateUrls.CaIssuers(leaf))
         {

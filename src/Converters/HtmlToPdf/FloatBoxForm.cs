@@ -83,6 +83,7 @@ internal static partial class HtmlToPdfConverter
         public HtmlLoadOptions? options;                       // …its resource loader, for the pictures
         public List<byte[]>? inlineSvgs;                       // …the drawings lifted out of the markup, by placeholder index
         public Dictionary<string, byte[]?> pictureBytes = new(StringComparer.Ordinal);
+        public Dictionary<int, Document?> inlineVectors = new();   // …each drawing's own vector page, by placeholder index
         public Stack<FbBox> positioned = new();                // …the positioned boxes open around the walk
         public bool positionedClaim;                           // the positioned claim: installed faces, positioned boxes paint over the flow
         public int unpagedDepth;                               // out-of-flow boxes laying out: no sheet bottom pushes their content
@@ -141,14 +142,14 @@ internal static partial class HtmlToPdfConverter
 
     /// <summary>Lay the body out and paint the sheets: pass 1 on the base width, whose rightmost ink
     /// sizes the sheet when it may grow; pass 2 lays out on the grown sheet.</summary>
-    private static void FbRenderSheets(FbState fb, double baseW, bool growToInk, bool printFit = false)
+    private static void FbRenderSheets(FbState fb, double baseW, bool growToInk, bool printFit = false, bool fitWholeWidth = false)
     {
         FbSetBands(fb);
         FbLayoutDocument(fb, baseW);
         var sheet = baseW;
         // (the print fit: a page overflowing the caller's sheet is laid out again on a sheet 1/s the size - FloatBoxPrintFit.cs)
         var (fit, reqW, reqH) = (1.0, baseW, fb.pageH);
-        if (printFit && FbPrintFitScale(fb, baseW) is var s && s < 1)
+        if (printFit && FbPrintFitScale(fb, baseW, fitWholeWidth) is var s && s < 1)
         {
             fit = s;
             FbEnlargeSheetForFit(fb, s);
@@ -217,10 +218,18 @@ internal static partial class HtmlToPdfConverter
         return why is null;
     }
 
+    /// <summary>The float formatter's reason for leaving a sheet of floats it would lay out to the column formatter.</summary>
+    private const string FbHandedToColumns = "a clearing pseudo-element or a forced break";
+
     /// <summary>Why the float-box arm declines a document, or null when it claims it.</summary>
     private static string? FbDeclines(ConvertState cv)
     {
         if (cv.marginsExplicit || cv.css is null || cv.css.Count == 0) return "margins or no sheet";
+        // (a page asked to be scaled to the sheet's width is the column formatter's, which draws its sheets at a scale)
+        if (cv.profile.scaleToPageWidth) return "scale to page width";
+        // (a sheet that closes a container with a clearing pseudo-element, or breaks the page where it says, is the
+        //  column formatter's too: this one generates no content and breaks no page)
+        if (SafeRegex.IsMatch(cv.html, @":{1,2}(?:after|before)\s*\{[^}]*\bclear\s*:|(?:page-)?break-(?:before|after)\s*:\s*(?:always|page)\b", RegexOptions.IgnoreCase)) return FbHandedToColumns;
         // (a Transitional doctype that names its system identifier is standards mode - probed)
         if (ReadsInQuirksMode(cv.html) && !ReadsInLimitedQuirks(cv.html)) return "quirks";
         if (SafeRegex.IsMatch(cv.html, @"<(img|iframe|svg|object|embed)\b", RegexOptions.IgnoreCase)) return "replaced content";
@@ -305,7 +314,9 @@ internal static partial class HtmlToPdfConverter
         fb.sheetW = sheetW;
         var x = fb.marginLeft + fb.bodyMarginPt;
         var w = sheetW - fb.marginLeft - fb.marginRight - 2 * fb.bodyMarginPt;
-        var st = FbStyleOf(fb, fb.body, FbRootStyle());
+        // (the column claim: what the sheet states for the html element - its face, size, colour - is the body's to inherit)
+        var root = fb.columns && fb.body.Parent is { Tag: "html" } html ? FbStyleOf(fb, html, FbRootStyle()) : FbRootStyle();
+        var st = FbStyleOf(fb, fb.body, root);
         // (the column claim: a width the sheet states for the body is the body's box - `body { width: 612pt }` -
         // whatever the sheet's own width; a sheet that may grow then grows to its ink)
         if (fb.columns && FbPropsOf(fb, fb.body, w) is { WidthAuto: false, WidthPt: > 0 } bodyProps) w = bodyProps.WidthPt;

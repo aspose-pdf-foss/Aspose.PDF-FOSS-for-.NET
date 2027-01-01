@@ -1,4 +1,4 @@
-namespace Aspose.Pdf.Converters;
+﻿namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
@@ -19,11 +19,16 @@ internal static partial class HtmlToPdfConverter
     /// <summary>When the measured row crosses the bottom margin and is a paragraph row - one
     /// wrapped text cell, optionally beside shorter label cells that fit above the cut - cut
     /// the paragraph after the lines that fit and queue the rest as the next row; true when
-    /// the row was cut (re-measure it).</summary>
-    private static bool TrySplitMetricRowByLines(MetricRowsState mr, int ri)
+    /// the row was cut (re-measure it).
+    /// <para><paramref name="overTall"/>: the row has had its chance to move to a fresh page and is taller than a
+    /// whole one. Kept in one piece its lines past the page's bottom were never drawn, so it is cut wherever it
+    /// stands - at a page's top too, its paragraph's own padding staying with the part it belongs to - and where
+    /// no line fits under what the page already holds, it opens the next page and is cut there.</para></summary>
+    private static bool TrySplitMetricRowByLines(MetricRowsState mr, int ri, bool overTall = false)
     {
         if (mr.cursor.y - mr.s - mr.rowBoxH >= mr.marginBottom) return false;
-        if (mr.cursor.y >= mr.pageHeight - mr.marginTop - 1e-3) return false;
+        var atPageTop = mr.cursor.y >= mr.pageHeight - mr.marginTop - 1e-3;
+        if (overTall ? mr.s + mr.rowBoxH <= mr.pageHeight - mr.marginTop - mr.marginBottom : atPageTop) return false;
         if (ri < mr.mps.rowHeights.Count && mr.mps.rowHeights[ri] > 0) return false;
         if (mr.rowSpanExtra.Any(extra => extra > 0)) return false;
 
@@ -41,7 +46,8 @@ internal static partial class HtmlToPdfConverter
             }
             if (mc.SubTables is { Count: > 0 } || mc.DivSegs is { Count: > 0 } || mc.Flow is { Count: > 0 }
                 || mc.ImgHPt > 0 || mc.Bg is not null || mc.HeightPt > 0 || mc.RowSpan > 1
-                || mc.BorderBottomW > 0 || mc.BorderTopW > 0)
+                // (a ruled cell is cut only where it must be: its rules then close the row's first and last part)
+                || (!overTall && (mc.BorderBottomW > 0 || mc.BorderTopW > 0)))
                 return false;
             if (textCell is null || mc.Lines.Length > textCell.Lines.Length)
             {
@@ -54,9 +60,16 @@ internal static partial class HtmlToPdfConverter
 
         var lineH = CellLineOf(mr.mps, mr.stdSerif, mr.wrapperStacks, mr.face, mr.fm, textCell,
             textCell.FontSize ?? mr.mps.fontSize);
-        if (lineH <= 0 || Math.Abs(textCell.ContentH - textCell.Lines.Length * lineH) > 1e-6) return false;
-        var room = mr.cursor.y - mr.s - 2 * mr.p - mr.marginBottom;
-        var keep = (int)Math.Floor(room / lineH + 1e-9);
+        var (padTop, padBottom) = overTall ? (textCell.PadTopPt, textCell.PadBottomPt) : (0, 0);
+        if (lineH <= 0 || Math.Abs(textCell.ContentH - textCell.Lines.Length * lineH - padTop - padBottom) > 1e-6) return false;
+        int LinesThatFit() => (int)Math.Floor((mr.cursor.y - mr.s - 2 * mr.p - padTop - mr.marginBottom) / lineH + 1e-9);
+        var keep = LinesThatFit();
+        if (overTall && keep < 1 && !atPageTop)
+        {
+            mr.cursor.page = MetricNextPage(mr, mr.cursor.page);
+            mr.cursor.y = mr.pageHeight - mr.marginTop - mr.mps.continuationInsetPt;
+            keep = LinesThatFit();
+        }
         if (keep < 1 || keep >= textCell.Lines.Length) return false;
         // A label taller than the part that stays would be cut itself, and a cut label is not
         // something the reference ever draws: keep such a row whole.
@@ -65,16 +78,22 @@ internal static partial class HtmlToPdfConverter
         var rest = textCell.CloneShallow();
         rest.Lines = textCell.Lines[keep..];
         rest.Text = string.Join(" ", rest.Lines);
-        rest.ContentH = rest.Lines.Length * lineH;
+        rest.ContentH = rest.Lines.Length * lineH + padBottom;
         textCell.Lines = textCell.Lines[..keep];
-        textCell.ContentH = keep * lineH;
+        textCell.ContentH = keep * lineH + padTop;
+        if (overTall) { rest.PadTopPt = 0; textCell.PadBottomPt = 0; }
         var continuation = new List<MetricCell>(mr.r.Count);
         foreach (var mc in mr.r)
         {
             if (ReferenceEquals(mc, textCell)) { continuation.Add(rest); continue; }
             // A label belongs to the part that stayed behind: carrying it into the continuation
             // would draw it twice, once beside each half of its own paragraph.
-            continuation.Add(labels.Contains(mc) ? BlankMetricCell(mc) : mc);
+            continuation.Add(labels.Contains(mc) ? BlankMetricCell(mc) : overTall ? mc.CloneShallow() : mc);
+        }
+        if (overTall)
+        {
+            foreach (var mc in mr.r) mc.BorderBottomW = 0;
+            foreach (var mc in continuation) mc.BorderTopW = 0;
         }
         mr.rows.Insert(ri + 1, continuation);
         mr.rowSpanExtra = new double[mr.rows.Count];

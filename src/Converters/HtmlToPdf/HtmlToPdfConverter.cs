@@ -247,6 +247,9 @@ internal static partial class HtmlToPdfConverter
         // BorderRadiusPt — while the content flows inside it. ExplicitHeight
         // carries the content height; zero width = no such box.
         public double BorderBoxWPt;
+        // ...and its content height where no text block opens the box (it is empty, or holds a picture
+        // only): the marker of the element's opening strokes it there.
+        public double BorderBoxHPt;
         public double BorderRadiusPt;
         // text-align:center from a class/type rule — honored by the metric flow only.
         public bool AlignCenter;
@@ -327,6 +330,9 @@ internal static partial class HtmlToPdfConverter
         // to the span - collapsed-coordinate ranges with their size in points. A line
         // holding one takes the CSS line box of its largest run.
         public System.Collections.Generic.List<(int Start, int Length, double Pt)>? SizeRuns;
+        // Inline RISE runs: a sup or sub element's text stands above or below the line's baseline by
+        // its rise in points (up positive), collapsed-coordinate ranges as the size runs are.
+        public System.Collections.Generic.List<(int Start, int Length, double Pt)>? RiseRuns;
         // Span-scoped face runs (the Word export's Symbol / Wingdings list label and its Times New
         // Roman filler on an Arial line): the run draws in its own family, the rest in the block's.
         public System.Collections.Generic.List<(int Start, int Length, string Fam)>? FamilyRuns;
@@ -424,6 +430,10 @@ internal static partial class HtmlToPdfConverter
         // the image is INLINE (no display:block, not floated): a <br> right after it ends the
         // image's own line and spends no line box
         public bool ImageInline;
+        /// <summary>A horizontal rule on the styled flow: the sheet stated its margins (they stand in MarginTop and
+        /// MarginBottom, in place of the UA's half em), and the width of the stated-width block it stands in (0 = the flow's).</summary>
+        public bool RuleMarginsStated;
+        public double RuleBoxWidthPt;
         // …and it follows an inline image of the same inline run: it sits beside it on that image's line
         public bool ImageJoinsRow;
         public string ImageSrc = "";
@@ -435,6 +445,10 @@ internal static partial class HtmlToPdfConverter
         // (the height follows the declared one or the picture's aspect). Zero = none.
         public double ImageWidthFrac;
         public double ImageHeight;
+        // The width and the height the element round an inline drawing states, in points (0 = none
+        // stated): what the drawing's percentage sides are shares of.
+        public double ImageHostWidthPt;
+        public double ImageHostHeightPt;
         // The picture's own CSS border (its style's border shorthand naming a visible style): its
         // width in points and its colour. The box the picture occupies grows by it on every side.
         public double ImageBorderPt;

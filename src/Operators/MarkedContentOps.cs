@@ -27,6 +27,10 @@ public sealed class BDC : Operator
     /// <summary>Gets the property list attached to the sequence, or null when there is none.</summary>
     public Aspose.Pdf.Facades.BDCProperties? Properties { get; private set; }
 
+    /// <summary>The content this operator was parsed from when a plain enumeration of content
+    /// not yet read in handed it out - a throw-away copy, not the operator the content holds.</summary>
+    internal OperatorCollection? EnumeratedFrom { get; set; }
+
     /// <summary>Gives the sequence the marked-content id <paramref name="mcid"/>, keeping whatever
     /// else its property list said: what tagging a sequence into a structure element needs.</summary>
     internal void Retag(int mcid)

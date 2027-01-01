@@ -103,6 +103,7 @@ public sealed partial class ParagraphAbsorber
         if (GridDebug) Console.Error.WriteLine($"[grid] rows {rowMin}..{rowMax} n={frags.Count} vRun={sh.vRun} filled={rows.Count}");
         if (rowMin <= rowMax)
         {
+            var gaps = new List<int>();
             var emptyStart = int.MinValue; // rows/columns may be negative in a text frame
             for (var r = rowMin; r <= rowMax + 1; r++)
             {
@@ -111,10 +112,52 @@ public sealed partial class ParagraphAbsorber
                 else if (!empty && emptyStart != int.MinValue)
                 {
                     if (r - emptyStart >= sh.vRun)
+                    {
                         cuts.Add(emptyStart + (r - emptyStart) / 2.0);
+                        gaps.Add(r - emptyStart);
+                    }
                     emptyStart = int.MinValue;
                 }
             }
+            KeepSpacedLinesTogether(frags, cuts, gaps);
         }
     }
+
+    /// <summary>How many line gaps of one width make a page's line spacing.</summary>
+    private const int SpacedLinesMinGaps = 3;
+
+    /// <summary>How far, in points, a gap may stray from the line spacing and still be it.</summary>
+    private const double SpacedLineGapTolerance = 1.0;
+
+    /// <summary>Prose set with wide line spacing - double spacing, or the grid of a CJK document - leaves a band of
+    /// white under every line wide enough to cut a section at. Such a gap is the spacing of a paragraph's lines,
+    /// not a break, when the band above it is one line running to the region's right edge (a line that stops
+    /// short ends its paragraph) and the same gap stands under at least two other such lines: no cut there.</summary>
+    private static void KeepSpacedLinesTogether(List<TextFragment> frags, List<double> cuts, List<int> gaps)
+    {
+        if (cuts.Count < SpacedLinesMinGaps) return;
+        var right = frags.Max(f => f.Rectangle?.URX ?? 0);
+        var full = new bool[cuts.Count];
+        for (var i = 0; i < cuts.Count; i++)
+        {
+            var above = i + 1 < cuts.Count ? cuts[i + 1] : double.MaxValue; // the cuts run up the page
+            var cut = cuts[i];
+            var band = frags.Where(f => Baseline(f) > cut && Baseline(f) < above).ToList();
+            if (band.Count == 0) continue;
+            var fs = band.Max(f => f.FontSize > 0 ? f.FontSize : 12);
+            var oneLine = band.Max(Baseline) - band.Min(Baseline) < 0.5 * fs;
+            full[i] = oneLine && right - band.Max(f => f.Rectangle?.URX ?? 0) <= ShortLineGapEm * fs;
+        }
+        // The line spacing: the gap under a full line that the most such gaps match within the tolerance (a
+        // line's box is its face's, so one spacing leaves gaps a point or two apart).
+        var fullGaps = Enumerable.Range(0, cuts.Count).Where(i => full[i]).Select(i => gaps[i]).ToList();
+        var spacing = fullGaps.Select(g => (gap: g, count: fullGaps.Count(o => Math.Abs(o - g) <= SpacedLineGapTolerance)))
+            .OrderByDescending(g => g.count).FirstOrDefault();
+        if (spacing.count < SpacedLinesMinGaps) return;
+        for (var i = cuts.Count - 1; i >= 0; i--)
+            if (full[i] && Math.Abs(gaps[i] - spacing.gap) <= SpacedLineGapTolerance)
+                cuts.RemoveAt(i);
+    }
+
+    private static double Baseline(TextFragment f) => f.PositionOrNull?.YIndent ?? f.Rectangle?.LLY ?? 0;
 }

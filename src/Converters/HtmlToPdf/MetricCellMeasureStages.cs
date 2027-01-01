@@ -617,8 +617,8 @@ internal static partial class HtmlToPdfConverter
     /// <summary>The UA grid's automatic layout goes further: a spanning cell's whole MAX-content
     /// (its longest unwrapped line, a nested grid's widest row) grows the free columns it
     /// crosses, equally, as far as the table's box has room - the grid shrink-wraps to the widest
-    /// of its rows before anything wraps (measured: `Named Insured: MATERIAL HANDLING EQUIPMENT
-    /// ERECTORS INC.` spanning two columns of 76.7 and 0 pt draws on one line, the grid 324.8 wide).</summary>
+    /// of its rows before anything wraps (measured: `Named Insured: NORTHERN MILLSTONE CARRIERS
+    /// SOCIETY.` spanning two columns of 76.7 and 0 pt draws on one line, the grid 324.8 wide).</summary>
     private static void SpreadSpanningMaxContent(MetricTableState mt)
     {
         if (!mt.stdSerif || mt.uaPctGrid) return;

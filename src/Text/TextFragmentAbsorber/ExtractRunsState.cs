@@ -121,6 +121,13 @@ private sealed class ExtractRunsState
     public PdfDictionary resourceDict = null!;
     public PdfReader reader = null!;
     public List<RawTextRun> result = null!;
+    // Marked content: how deep the reader stands in spans and in a property list, the text a property list
+    // names for its span, and the open spans that state their text (see SpanText.cs).
+    public int markedDepth;
+    public int propertyDepth;
+    public bool propertyIsActualText;
+    public string? propertyActualText;
+    public readonly Stack<(string Text, int Depth, int FirstRun)> openSpans = new();
     public int depth;
     public Matrix? inheritedCtm;
     public List<RawFillRect>? fillRects;
@@ -129,6 +136,11 @@ private sealed class ExtractRunsState
     public List<RawCoverRect>? coverRects;
     public (double Llx, double Lly, double Urx, double Ury)? inheritedClip;
     public bool strictFonts;
+    // The spot colour space (Separation, DeviceN) `cs` / `CS` selected, whose tints `scn` / `SCN`
+    // carry; null in any other space. Part of the graphics state: saved by q, restored by Q.
+    public PdfArray? fillSpot;
+    public PdfArray? strokeSpot;
+    public Stack<(PdfArray? fill, PdfArray? stroke)> spotStack = new();
     public HashSet<object>? seenForms;
     public List<string>? missingFontKeys;
 }

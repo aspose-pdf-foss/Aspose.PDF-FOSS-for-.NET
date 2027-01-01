@@ -200,8 +200,8 @@ internal static partial class PdfAValidator
                     Fail("ActionType", $"Action type '{actionType}' is not allowed in PDF/E-1.");
             }
 
-        if (!document.HasMetadata
-            || string.IsNullOrEmpty(document.Metadata?.Get("pdfe:ISO_PDFEVersion")))
+        if (!document.WritesXmpPacket
+            || string.IsNullOrEmpty(document.PacketMetadata?.Get("pdfe:ISO_PDFEVersion")))
             Fail("Metadata", "Missing pdfe:ISO_PDFEVersion in XMP metadata (required for PDF/E-1).");
 
         foreach (var page in document.Pages)

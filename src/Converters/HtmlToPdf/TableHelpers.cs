@@ -538,7 +538,7 @@ internal static partial class HtmlToPdfConverter
     /// <summary>The presentational <c>align</c> attribute of a row or cell, or null
     /// when it names nothing this layout understands.</summary>
     private static HorizontalAlignment? ParseAlignAttr(string v) =>
-        v.Trim().ToLowerInvariant() switch
+        StripImportant(v).ToLowerInvariant() switch
         {
             "right" => HorizontalAlignment.Right,
             "center" => HorizontalAlignment.Center,
@@ -625,7 +625,7 @@ internal static partial class HtmlToPdfConverter
             if (VoidTags.Contains(tag) || m.Value.EndsWith("/>", StringComparison.Ordinal)
                 || !IsHiddenElement(tag, ParseAttributes(m.Groups[2].Value), css)) continue;
             var end = MatchingCloseEnd(html, tag, m.Index + m.Length);
-            if (end < 0) continue;
+            if (end < 0 || HiddenInPlaceTextSpan(html, m, end, css)) continue;
             sb.Append(html, pos, m.Index - pos);
             pos = end;
         }

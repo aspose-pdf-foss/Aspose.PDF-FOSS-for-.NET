@@ -36,9 +36,10 @@ public partial class Table : BaseParagraph
             foreach (var w in tk.colWidths) totalWidth += w;
             var totalHeight = CalculateTotalHeight(tk.colWidths);
 
-            tk.builder.SetFillColor(BackgroundColor);
+            var translucent = BeginFill(tk.builder, BackgroundColor, tk.page);
             tk.builder.Rectangle(tk.tableX, tk.tableTopY - totalHeight, totalWidth, totalHeight);
             tk.builder.Fill();
+            EndFill(tk.builder, translucent);
         }
 
         tk.currentY = tk.tableTopY;
@@ -132,6 +133,7 @@ public partial class Table : BaseParagraph
         double leftOff;
         if (Left > 0) leftOff = Left + (Margin?.Left ?? 0);
         else leftOff = FlowLeftOffset > 0 ? FlowLeftOffset : (Margin?.Left ?? 0);
+        _pinnedPageEdgeWidth = Left > 0 ? Math.Max(0, page.LayoutFrameWidth - leftOff) : 0;
         // The columns run to the page's RIGHT content margin when the page declares
         // one (a 16.7/13.3 mm margin pair keeps a 510 pt grid whole); a page without
         // an explicit right margin mirrors the flow's left content offset, falling

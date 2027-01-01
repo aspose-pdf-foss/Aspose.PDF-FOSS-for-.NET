@@ -301,21 +301,27 @@ public sealed partial class PdfToHtmlConverter
         // document must not depend on reaching the sidecar for its OWN appearance.
         // The CSS text is only complete after every page has rendered, so a
         // placeholder is patched in at the end.
-        var embedCss = options?.PartsEmbeddingMode
+        // Body-only markup is the page content alone - no document shell, so no place for a style block: the
+        // stylesheet stays a file beside the fonts and the page graphics.
+        var bodyOnly = options?.HtmlMarkupGenerationMode == HtmlSaveOptions.HtmlMarkupGenerationModes.WriteOnlyBodyContent;
+        var embedCss = !bodyOnly && options?.PartsEmbeddingMode
             is HtmlSaveOptions.PartsEmbeddingModes.EmbedCssOnly
             or HtmlSaveOptions.PartsEmbeddingModes.EmbedAllIntoHtml;
         var sb = new StringBuilder();
-        sb.AppendLine(DocTypeDeclaration());
-        sb.AppendLine(HtmlOpenTag());
-        sb.AppendLine("<head>");
-        sb.AppendLine(CharsetMeta());
-        sb.AppendLine(TitleElement());
-        if (embedCss)
-            sb.AppendLine($"{StyleOpenTag()}{CssPlaceholder(0)}{StyleCloseTag()}");
-        else
-            sb.AppendLine($"<link rel=\"stylesheet\" type=\"text/css\" href=\"{cssUrl}\" />");
-        sb.AppendLine("</head>");
-        sb.AppendLine("<body>");
+        if (!bodyOnly)
+        {
+            sb.AppendLine(DocTypeDeclaration());
+            sb.AppendLine(HtmlOpenTag());
+            sb.AppendLine("<head>");
+            sb.AppendLine(CharsetMeta());
+            sb.AppendLine(TitleElement());
+            if (embedCss)
+                sb.AppendLine($"{StyleOpenTag()}{CssPlaceholder(0)}{StyleCloseTag()}");
+            else
+                sb.AppendLine($"<link rel=\"stylesheet\" type=\"text/css\" href=\"{cssUrl}\" />");
+            sb.AppendLine("</head>");
+            sb.AppendLine("<body>");
+        }
 
         imagesUrl ??= filesUrl;
         var imageSink = new ExternalImageSink(sidecars, imagesUrl)
@@ -339,21 +345,39 @@ public sealed partial class PdfToHtmlConverter
                 pngBackground, htmlPageNumber: pos, options: options, dispatchPngBackground: false,
                 inlineSvg: inlineSvg);
 
-        sb.AppendLine("</body></html>");
+        if (!bodyOnly) sb.AppendLine("</body></html>");
 
         if (embedCss)
         {
             var css = new StringBuilder("\n").Append(BuildBaseCss(doc, pageList, namer, styleReg, options));
             var fontMode = options?.FontSavingMode ?? HtmlSaveOptions.FontSavingModes.AlwaysSaveAsWOFF;
+            var firstFontFile = sidecars.Count;
             foreach (var font in EmitFontSidecars(doc, pageList, sidecars, fontMode, options))
 #pragma warning disable S1075 // the URL path separator of a generated CSS url(), not a file path
                 css.Append(FontFaceCss(font, filesUrl + "/", fontMode));
 #pragma warning restore S1075
+            // Every part in one file: a font file no strategy took over is carried in its @font-face rule.
+            if (inlineSvg) InlineFontFiles(css, sidecars, firstFontFile, filesUrl);
             return sb.ToString().Replace(CssPlaceholder(0), css.ToString());
         }
 
         FinalizeExternalCss(doc, pageList, namer, styleReg, sidecars, options, cssUrl);
         return sb.ToString();
+    }
+
+    /// <summary>Replaces each reference of the stylesheet to a font file written from <paramref name="first"/> on
+    /// by the file itself as a <c>data:</c> URI, and takes those files off the list of files to write.</summary>
+    private static void InlineFontFiles(StringBuilder css, List<SidecarFile> sidecars, int first, string filesUrl)
+    {
+        for (var k = sidecars.Count - 1; k >= first; k--)
+        {
+            var file = sidecars[k];
+            var data = $"\"data:{MimeFor(file.Name)};base64,{System.Convert.ToBase64String(file.Content)}\"";
+            css.Replace($"\"{filesUrl}/{file.Name}\"", data);
+            if (file.Name.EndsWith(EotExtension, StringComparison.Ordinal))
+                css.Replace($"\"{filesUrl}/{file.Name}{EotLegacyQuery}\"", data);
+            sidecars.RemoveAt(k);
+        }
     }
 
     /// <summary>

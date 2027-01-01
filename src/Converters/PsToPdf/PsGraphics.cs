@@ -63,28 +63,50 @@ internal sealed class PsGraphics
     /// <summary>Push a copy of the current state.</summary>
     public void GSave() => _stack.Add(State.Clone());
 
-    /// <summary>Pop the most recently saved state, if any.</summary>
+    /// <summary>Where in the stack the states stand that a <c>save</c> put there. Such a state is the floor of
+    /// what <c>grestore</c> and <c>grestoreall</c> reach: they take it up again and leave it stacked, and only
+    /// the matching <c>restore</c> pops it (PLRM 4.2).</summary>
+    private readonly List<int> _saved = new();
+
+    /// <summary>Stack the current state for a <c>save</c>; the answer names it for the matching <c>restore</c>.</summary>
+    public int SaveState()
+    {
+        _stack.Add(State.Clone());
+        _saved.Add(_stack.Count - 1);
+        return _stack.Count - 1;
+    }
+
+    /// <summary>The state as the <c>save</c> that stacked it at <paramref name="at"/> found it, that state and
+    /// every one stacked since popped.</summary>
+    public void RestoreState(int at)
+    {
+        if (at < 0 || at >= _stack.Count) return;
+        State = _stack[at];
+        _stack.RemoveRange(at, _stack.Count - at);
+        _saved.RemoveAll(index => index >= at);
+    }
+
+    /// <summary>Pop the most recently saved state, if any. The state a <c>save</c> stacked is taken up and stays.</summary>
     public void GRestore()
     {
         if (_stack.Count == 0) return;
-        State = _stack[_stack.Count - 1];
-        _stack.RemoveAt(_stack.Count - 1);
+        var top = _stack.Count - 1;
+        if (_saved.Count > 0 && _saved[_saved.Count - 1] == top)
+        {
+            State = _stack[top].Clone();
+            return;
+        }
+        State = _stack[top];
+        _stack.RemoveAt(top);
     }
 
-    /// <summary>Pop every saved state down to the given depth.</summary>
+    /// <summary>Pop every state stacked since the last <c>save</c> - or, with none, every state - and take up
+    /// the one beneath them.</summary>
     public void GRestoreAll()
     {
-        while (_stack.Count > 0) GRestore();
-    }
-
-    /// <summary>How many states are stacked, so that <c>restore</c> can unwind to the
-    /// depth its matching <c>save</c> recorded.</summary>
-    public int StackDepth => _stack.Count;
-
-    /// <summary>Unwind the state stack to a recorded depth.</summary>
-    public void UnwindTo(int depth)
-    {
-        while (_stack.Count > depth) GRestore();
+        var floor = _saved.Count > 0 ? _saved[_saved.Count - 1] + 1 : 0;
+        while (_stack.Count > floor) GRestore();
+        if (floor > 0) State = _stack[floor - 1].Clone();
     }
 
     /// <summary>Map a user-space point through the CTM.</summary>

@@ -631,6 +631,10 @@ public sealed class PdfBookmarkEditor : IDisposable
         if (action is Annotations.GoToRemoteAction remote)
             bm.RemoteFile = remote.StoredFile?.Name;
         PopulatePageDisplay(bm, item);
+        // A destination the bookmark names is displayed as the name's own destination says.
+        if (bm.PageDisplay is null && destinationName.Length > 0
+            && namedDests[destinationName] is Annotations.ExplicitDestination named)
+            SetPageDisplay(bm, named);
         return bm;
     }
 
@@ -652,8 +656,11 @@ public sealed class PdfBookmarkEditor : IDisposable
         if (destObj is not Core.PdfArray arr) return;
 
         var dest = Annotations.ExplicitDestination.FromArray(arr, reader);
-        if (dest is null) return;
+        if (dest is not null) SetPageDisplay(bm, dest);
+    }
 
+    private static void SetPageDisplay(Bookmark bm, Annotations.ExplicitDestination dest)
+    {
         bm.PageDisplay = dest.Type;
         switch (dest)
         {

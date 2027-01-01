@@ -305,7 +305,7 @@ internal static partial class HtmlToPdfConverter
                 * (tlhm.Groups[2].Value.Equals("pt", StringComparison.OrdinalIgnoreCase) ? 1 : PxPt);
         // The attribute grid honours the cell's own side padding (the Word export's
         // `padding-left:5.4pt; padding-right:5.4pt`): the text insets by it and wraps
-        // inside it (measured on the kit-lot grid: `(1) 1003870` breaks in its 54.55 pt
+        // inside it (measured on the kit-lot grid: `(1) 2040610` breaks in its 54.55 pt
         // column only once both pads are charged to the line).
         // …and so does every UA grid cell (the letter's `padding-right:3px` city cell).
         if (mt.mps.bordered || mt.stdSerif)
@@ -375,6 +375,22 @@ internal static partial class HtmlToPdfConverter
             // geometry and per-side borders
             if (mt.wrapperStacks)
                 ApplyCellClassBag(mt.mps, mt.stdSerif, cell, cnr);
+            else if (mt.classPaint)
+                ApplyCellClassBag(mt.mps, mt.stdSerif, cell, ClassPaint(cnr));
         }
+        if (!mt.classPaint) return;
+        // (…and a rule that reaches the cell's class through its section, its row or its table - `.t-grid-header
+        //  .t-header { color: #fff }` - paints over the class's own)
+        var scopes = (mt.mps.sectionClasses ?? Enumerable.Empty<string>()).Concat(mt.mps.rowClasses ?? Enumerable.Empty<string>())
+            .Concat(mt.mps.tableClassNames);
+        foreach (var scope in scopes)
+            foreach (var cn in cell.ClassNames)
+                if (mt.css.TryGetValue("." + scope + " ." + cn, out var scopedRule))
+                    ApplyCellClassBag(mt.mps, mt.stdSerif, cell, ClassPaint(scopedRule));
     }
+
+    /// <summary>A class rule's paint alone: its fill and its ink.</summary>
+    private static Dictionary<string, string> ClassPaint(IReadOnlyDictionary<string, string> rule) =>
+        rule.Where(d => d.Key.ToLowerInvariant() is "background" or "background-color" or "color")
+            .ToDictionary(d => d.Key, d => d.Value, StringComparer.OrdinalIgnoreCase);
 }

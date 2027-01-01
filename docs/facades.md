@@ -32,7 +32,9 @@ reaches the printer as drawing commands - glyph outlines, paths and the page's o
 so the printer rasterises it at its own resolution. A page is sent as a rendered image
 instead when `PrintAsImage` is set, when `PrintAsGrayscale` is set, or when it holds content
 composited from pixels (transparency groups, blend modes, soft masks); that image is rendered
-at `Resolution` DPI, with bare paper left transparent. `PrintPageDialog` raises no dialog
+at `Resolution` DPI, with bare paper left transparent. With
+`RenderingOptions.SystemFontsNativeRendering` set on the viewer, text in a font installed on
+the machine is sent as text, so the file a PDF or XPS printer writes can be searched. `PrintPageDialog` raises no dialog
 because the library has no windowing dependency. One job needs no printer at all:
 `PrintDocumentWithSettings` with `PrinterSettings.PrintToFile` set and a `.pdf`
 `PrintFileName` writes the selected page range, once per copy, straight to that file.

@@ -19,7 +19,8 @@ public partial class Table
         if (ct.LineOffset >= rc.slice.LineStart + rc.slice.LineCount
             || ct.LineOffset + ct.LineCount <= rc.slice.LineStart) return true;
         var innerT = ct.Table;
-        if (ct.Slices is null)
+        // (a repeating header row drawn again on a continuation page draws its grid again there)
+        if (ct.Slices is null || rc.slice.Repeated)
         {
             // First covering slice: build the grid ONCE against the same
             // page bounds as this host build, so it breaks where the page
@@ -99,8 +100,9 @@ public partial class Table
             else gridBottom = _curPageBottom;
             try
             {
+                // (under repeating header rows the grid opens its continuation pages below them)
                 ct.Slices = innerT.BuildMultiPage(_buildPage!, tabTopY,
-                    gridBottom, _curFreshTopMargin);
+                    gridBottom, _curFreshTopMargin + (rc.slice.RowIndex >= _curRepeatCount ? _curRepeatedBandRoom : 0));
             }
             catch { ct.Slices = new List<byte[]>(); }
             ct.Consumed = 0;

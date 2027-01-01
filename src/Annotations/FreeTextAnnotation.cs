@@ -339,7 +339,8 @@ public partial class FreeTextAnnotation : MarkupAnnotation
         get => Dict.GetName("IT") switch
         {
             "FreeTextCallout" => FreeTextIntent.FreeTextCallout,
-            "FreeTextTypeWriter" => FreeTextIntent.FreeTextTypeWriter,
+            // The specification spells the name FreeTextTypeWriter; documents made by viewers carry FreeTextTypewriter.
+            "FreeTextTypeWriter" or "FreeTextTypewriter" => FreeTextIntent.FreeTextTypeWriter,
             _ => FreeTextIntent.Undefined,
         };
         set

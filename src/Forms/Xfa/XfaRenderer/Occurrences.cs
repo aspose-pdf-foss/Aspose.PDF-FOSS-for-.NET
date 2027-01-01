@@ -71,7 +71,8 @@ internal static partial class XfaRenderer
     /// template counterpart. Counterparts pair by (tag, name) in sibling order —
     /// the expanded template's instance list and the packet's recorded instances
     /// run parallel. The packet's <c>presence</c> is taken only with <paramref name="presence"/>,
-    /// for a conversion asked to render the form as signed - in the state a viewer saved it.
+    /// for a conversion asked to render the form as signed - in the state a viewer saved it - or a form whose
+    /// own script restores that state (see <see cref="RestoresItsSavedState"/>).
     /// The default conversion shows what the template's own presence attribute and the
     /// template's scripts say, whatever state a viewer saved (measured on two forms: a block
     /// the packet hides is drawn, a template-hidden block the packet shows is not).</summary>
@@ -130,6 +131,13 @@ internal static partial class XfaRenderer
             OverlayFormValues(t, f, presence);
         }
     }
+
+    /// <summary>True when a script of the form puts the saved state back: a form whose state is restored manually asks
+    /// for the differences the packet records (getDeltas) and restores each as it opens, so a viewer shows it as it
+    /// was saved - the pages a button added, the blocks a choice hid.</summary>
+    private static bool RestoresItsSavedState(XmlElement template) =>
+        template.GetElementsByTagName("script").OfType<XmlElement>().Any(s =>
+            s.InnerText.Contains(".getDeltas(", StringComparison.Ordinal) && s.InnerText.Contains(".restore(", StringComparison.Ordinal));
 
     /// <summary>Gives a template box the colour of the fill the packet records in its border: a script colours a
     /// box at run time (the dark cells of a code drawn as a grid), and the packet keeps that colour.</summary>
@@ -272,8 +280,17 @@ internal static partial class XfaRenderer
         }
         // No instance holds the field (a master page's header, a field of the root): its
         // reference starts at the record. Without a saved form state the strict resolver
-        // alone decides, as before.
-        if (!ctx.StrictBinding && ctx.DataRoot is not null) return ReferencedValue(e, null, ctx.DataRoot);
+        // alone decides, but for a field of a master page, whose path that resolver does not
+        // follow into the page set: its reference is read from the record, strictly - one node.
+        if ((!ctx.StrictBinding || OnMasterPage(e)) && ctx.DataRoot is not null) return ReferencedValue(e, null, ctx.DataRoot);
         return null;
+    }
+
+    /// <summary>True for a box of a master page: one a page area holds.</summary>
+    private static bool OnMasterPage(XmlElement e)
+    {
+        for (var a = e.ParentNode as XmlElement; a is not null; a = a.ParentNode as XmlElement)
+            if (a.LocalName == "pageArea") return true;
+        return false;
     }
 }

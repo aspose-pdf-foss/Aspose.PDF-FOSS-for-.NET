@@ -14,7 +14,8 @@ internal static partial class HtmlToPdfConverter
     private const string HeadScanPattern =
         @"<!--[\s\S]*?-->|<(title|style|script|noscript|template)\b[^>]*>[\s\S]*?</\1\s*>"
         + @"|<(?<flow>(?:h[1-6]|p|div|table|ul|ol|dl|img|span|a|b|i|u|strong|em|br|hr|form|pre|blockquote|center|font"
-        + @"|section|article|header|footer|nav|main|label|input|button|iframe|svg|textarea|select))\b";
+        + @"|section|article|header|footer|nav|main|label|input|button|iframe|svg|textarea|select))\b"
+        + @"|<[^>]*>|(?<text>[^<\s])";
 
     /// <summary>The document a frame filling the body carries in its srcdoc attribute, decoded; the page itself when the body holds anything else.</summary>
     /// <remarks>Such a page draws nothing of its own: the frame IS its content, so the frame's document converts as the page.</remarks>
@@ -28,7 +29,7 @@ internal static partial class HtmlToPdfConverter
         return string.IsNullOrWhiteSpace(inner) ? html : inner;
     }
 
-    /// <summary>The markup with its head closed where a flow element opens inside it - a heading written before the body - and the body opened there, as the parser reads it.</summary>
+    /// <summary>The markup with its head closed where a flow element opens inside it - a heading written before the body - or where text is written straight into it, and the body opened there, as the parser reads it.</summary>
     internal static string CloseHeadAtFlowContent(string html)
     {
         var head = SafeRegex.Match(html, @"<head\b[^>]*>([\s\S]*?)</head\s*>", RegexOptions.IgnoreCase);
@@ -36,7 +37,7 @@ internal static partial class HtmlToPdfConverter
         var inner = head.Groups[1];
         foreach (Match scan in SafeRegex.Matches(inner.Value, HeadScanPattern, RegexOptions.IgnoreCase))
         {
-            if (!scan.Groups["flow"].Success) continue;
+            if (!scan.Groups["flow"].Success && !scan.Groups["text"].Success) continue;
             var flowAt = inner.Index + scan.Index;
             var afterHead = html[(head.Index + head.Length)..];
             // The body tag written later keeps its attributes but opens here; a second one is ignored.

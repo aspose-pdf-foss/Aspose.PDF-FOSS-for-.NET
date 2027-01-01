@@ -47,7 +47,7 @@ public sealed partial class TextReplacer
         bool hasPresentationForms = false;
         foreach (var ch in text)
         {
-            if ((ch >= '\uFB50' && ch <= '\uFDFF') || (ch >= '\uFE70' && ch <= '\uFEFF'))
+            if ((ch >= '\uFB50' && ch <= '\uFDFF') || (ch >= '\uFE70' && ch < '\uFEFF')) // U+FEFF is a mark, no letter
             {
                 hasPresentationForms = true;
                 break;

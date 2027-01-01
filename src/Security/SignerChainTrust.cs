@@ -97,8 +97,56 @@ internal static class SignerChainTrust
         return null;
     }
 
-    private static bool IsSelfSigned(X509Certificate2 cert)
+    internal static bool IsSelfSigned(X509Certificate2 cert)
         => string.Equals(cert.Subject, cert.Issuer, StringComparison.Ordinal) && SignatureVerifies(cert, cert);
+
+    private const string Md5WithRsa = "1.2.840.113549.1.1.4", RsaEncryption = "1.2.840.113549.1.1.1";
+
+    /// <summary>The certificate's RSA public key, or null for a key of another kind. A modulus written without the
+    /// leading zero that keeps an ASN.1 INTEGER positive - certificate tools of the 1990s wrote their roots so - is
+    /// refused by the platform's reader as a negative number; it is read here as the unsigned number it stands for,
+    /// as the operating system's own verifier reads it.</summary>
+    private static RSA? RsaPublicKey(X509Certificate2 cert)
+    {
+        try
+        {
+            return cert.GetRSAPublicKey();
+        }
+        catch (Exception)
+        {
+            if (cert.PublicKey.Oid.Value != RsaEncryption) return null;
+            var key = new Asn1Reader(cert.GetPublicKey()).ReadSequence();
+            var parameters = new RSAParameters
+            {
+                Modulus = OcspClient.Magnitude(key.ReadIntegerBytes()),
+                Exponent = OcspClient.Magnitude(key.ReadIntegerBytes()),
+            };
+            var rsa = RSA.Create();
+            rsa.ImportParameters(parameters);
+            return rsa;
+        }
+    }
+
+    /// <summary>Whether a certificate is the end of its chain: self-signed, an old root that signed itself with MD5
+    /// included. A root's own signature vouches for nothing - trust in it comes from the store that holds it - so
+    /// this says only that nobody stands above the certificate; whether it is trusted is asked elsewhere.</summary>
+    internal static bool EndsItsChain(X509Certificate2 cert)
+    {
+        if (!string.Equals(cert.Subject, cert.Issuer, StringComparison.Ordinal)) return false;
+        if (SignatureVerifies(cert, cert)) return true;
+        try
+        {
+            var outer = new Asn1Reader(cert.RawData).ReadSequence();
+            var tbs = outer.ReadRawTlv();
+            if (outer.ReadSequence().ReadOid() != Md5WithRsa) return false;
+            var signature = outer.ReadBitString();
+            return RsaPublicKey(cert) is { } rsa && rsa.VerifyData(tbs, signature, HashAlgorithmName.MD5, RSASignaturePadding.Pkcs1);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Verify <paramref name="child"/>'s signature with <paramref name="issuer"/>'s
     /// public key: Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signature }.</summary>
@@ -126,7 +174,7 @@ internal static class SignerChainTrust
         {
             var hash = HashFor(sigAlgOid);
             if (hash is null) return false;
-            if (signer.GetRSAPublicKey() is { } rsa)
+            if (RsaPublicKey(signer) is { } rsa)
                 return rsa.VerifyData(data, signature, hash.Value, RSASignaturePadding.Pkcs1);
             if (signer.GetECDsaPublicKey() is { } ec)
                 return Compat.VerifyDataDer(ec, data, signature, hash.Value);
@@ -140,7 +188,8 @@ internal static class SignerChainTrust
 
     private static HashAlgorithmName? HashFor(string sigAlgOid) => sigAlgOid switch
     {
-        "1.2.840.113549.1.1.5" or "1.2.840.10045.4.1" => HashAlgorithmName.SHA1,
+        // 1.3.14.3.2.29 is the older name of SHA-1 with RSA, as test certificate tools of the 2000s wrote it.
+        "1.2.840.113549.1.1.5" or "1.3.14.3.2.29" or "1.2.840.10045.4.1" => HashAlgorithmName.SHA1,
         "1.2.840.113549.1.1.11" or "1.2.840.10045.4.3.2" => HashAlgorithmName.SHA256,
         "1.2.840.113549.1.1.12" or "1.2.840.10045.4.3.3" => HashAlgorithmName.SHA384,
         "1.2.840.113549.1.1.13" or "1.2.840.10045.4.3.4" => HashAlgorithmName.SHA512,

@@ -46,7 +46,7 @@ public sealed partial class Document
             var (fl, fb, fr, ft) = ip.img.Border is { } fixedBorder ? FlowLayout.BorderBands(fixedBorder) : (0, 0, 0, 0);
             var fixedBox = new Rectangle(fixedAt.LLX - fl, fixedAt.LLY - fb, fixedAt.URX + fr, fixedAt.URY + ft);
             var fixedPaint = FlowLayout.BuildBlockPaint(ip.img.Border, fixedBox, ip.img.BackgroundColor, new FlowLayout.BlockFill(fixedBox, null, null));
-            ip.flow.PlaceImageFrame(ip.frames![0], fixedAt, fixedPaint, ip.embedBlackWhite);
+            ip.flow.PlaceImageFrame(ip.frames![0], fixedAt, fixedPaint, ip.embedBlackWhite, VectorArtwork(ip, fixedAt));
             return;
         }
         ip.availW = ip.page.LayoutFrameWidth - ip.marginLeft - ip.marginRight;

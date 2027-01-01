@@ -40,9 +40,10 @@ public partial class Table : BaseParagraph
         tk.bgColor = tk.cell.BackgroundColor ?? tk.row.BackgroundColor;
         if (tk.bgColor is not null)
         {
-            tk.builder.SetFillColor(tk.bgColor);
+            var translucent = BeginFill(tk.builder, tk.bgColor, tk.page);
             tk.builder.Rectangle(tk.cellX, tk.cellTopY - tk.rowHeight, tk.cellWidth, tk.rowHeight);
             tk.builder.Fill();
+            EndFill(tk.builder, translucent);
         }
 
         // Draw cell border

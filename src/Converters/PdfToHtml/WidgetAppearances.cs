@@ -35,7 +35,7 @@ public sealed partial class PdfToHtmlConverter
         if (reader.Resolve(pageDict.Get("Annots")) is not PdfArray annots) return null;
         var forms = new PdfDictionary();
         var content = new StringBuilder();
-        bool? needsAppearances = null;
+        Forms.WidgetRenderAppearance.FormFacts? formFacts = null;
         foreach (var item in annots)
         {
             var annot = reader.ResolveDict(item);
@@ -46,8 +46,8 @@ public sealed partial class PdfToHtmlConverter
             PdfStream? form;
             if (subtype == "Widget")
             {
-                needsAppearances ??= Forms.WidgetRenderAppearance.FormNeedsAppearances(reader);
-                form = Forms.WidgetRenderAppearance.Build(annot, reader, needsAppearances.Value)
+                formFacts ??= new Forms.WidgetRenderAppearance.FormFacts(reader);
+                form = Forms.WidgetRenderAppearance.Build(annot, reader, formFacts)
                     ?? AppearanceStreams.Normal(annot, reader);
             }
             else

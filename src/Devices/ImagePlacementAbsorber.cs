@@ -388,6 +388,10 @@ public sealed class ImagePlacementAbsorber
     /// <summary>When true, the absorber walks pages without mutating any state. Stored only.</summary>
     public bool IsReadOnlyMode { get; set; }
 
+    // The forms being read now, outermost first: one that draws itself, directly or through
+    // another, is read once, not inside itself.
+    private readonly HashSet<PdfStream> _openForms = new();
+
     /// <summary>
     /// Parse a content stream, tracking graphics state and processing Do operators.
     /// When a Form XObject is encountered, recursively parse its content stream.
@@ -438,7 +442,7 @@ public sealed class ImagePlacementAbsorber
                     depth == 0 ? pageLevelSeen : null, sourcePattern);
                 SetSource(placement, source, resources, previousEnd, parser.OperatorEnd, formUse);
             }
-            else if (subtype == "Form")
+            else if (subtype == "Form" && _openForms.Add(xobjStream))
             {
                 // Recurse into the Form XObject's content stream.
                 // The Form's content is drawn with the current CTM applied.
@@ -458,12 +462,16 @@ public sealed class ImagePlacementAbsorber
                     formCtm = MultiplyMatrices(fm, formCtm);
                 }
 
-                var formBytes = reader.DecodeStream(xobjStream);
-                var formResources = reader.ResolveDict(xobjStream.Dict.Get("Resources")) ?? resources;
+                try
+                {
+                    var formBytes = reader.DecodeStream(xobjStream);
+                    var formResources = reader.ResolveDict(xobjStream.Dict.Get("Resources")) ?? resources;
 
-                var ordinal = FormDrawingOrdinal(formUse, depth, pageLevelSeen, xobjName);
-                ParseContentStream(formBytes, formResources, reader, page, formCtm, depth + 1, pageLevelSeen,
-                    source: xobjStream, formUse: formUse?.Inside(xobjName, ordinal));
+                    var ordinal = FormDrawingOrdinal(formUse, depth, pageLevelSeen, xobjName);
+                    ParseContentStream(formBytes, formResources, reader, page, formCtm, depth + 1, pageLevelSeen,
+                        source: xobjStream, formUse: formUse?.Inside(xobjName, ordinal));
+                }
+                finally { _openForms.Remove(xobjStream); }
             }
         };
 

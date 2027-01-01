@@ -36,7 +36,10 @@ public partial class Table
 
         // Two passes over the same row: the repeating prefix [0, repeat) and
         // the slice's own chunk [colStart, colEnd). A repeat-prefix cell keeps
-        // its text in EVERY slice; a chunk cell only where it starts.
+        // its text in EVERY slice; a chunk cell where it starts -- and, in a row
+        // the table repeats on every page, in each slice its span is cut over:
+        // the heading of the columns a slice continues stands over them there too.
+        var repeatedRow = r < RepeatingRowsCount;
         for (var range = 0; range < 2; range++)
         {
             var rs = range == 0 ? 0 : sl.colStart;
@@ -71,7 +74,7 @@ public partial class Table
                     SpanCutLeft = cellStart < rs,
                     SpanCutRight = cellEnd > re,
                 };
-                if (isStart)
+                if (isStart || repeatedRow)
                     bandCell.Paragraphs = cell.Paragraphs;
                 bandRow.Cells.Add(bandCell);
             }

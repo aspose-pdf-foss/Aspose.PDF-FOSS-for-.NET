@@ -466,21 +466,27 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         xStart = 0; xEnd = ctx.PixelW; yStart = 0; yEnd = ctx.PixelH;
         if (ctx.ClipMask is null) return (xStart, xEnd, yStart, yEnd);
 
+        // The rows come from the mask's first and last set byte; in each of them only the part
+        // left of the leftmost and right of the rightmost column found so far can widen the
+        // box, so a clip is not read pixel by pixel for every shading drawn through it.
         var mask = ctx.ClipMask;
-        int minX = ctx.PixelW, maxX = -1, minY = ctx.PixelH, maxY = -1;
-        for (var y = 0; y < ctx.PixelH; y++)
+        var (from, to) = PaintedStretch(mask, ctx.PixelW);
+        var first = Compat.IndexOfNonZero(mask, from, to);
+        if (first < 0) { xEnd = 0; yEnd = 0; return (xStart, xEnd, yStart, yEnd); }
+        int minY = first / ctx.PixelW, maxY = Compat.LastIndexOfNonZero(mask, from, to) / ctx.PixelW;
+        int minX = ctx.PixelW, maxX = -1;
+        for (var y = minY; y <= maxY; y++)
         {
             var rowBase = y * ctx.PixelW;
-            for (var x = 0; x < ctx.PixelW; x++)
+            var left = Compat.IndexOfNonZero(mask, rowBase, rowBase + minX);
+            if (left >= 0) minX = left - rowBase;
+            for (var x = ctx.PixelW - 1; x > maxX; x--)
             {
                 if (mask[rowBase + x] == 0) continue;
-                if (x < minX) minX = x;
-                if (x > maxX) maxX = x;
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
+                maxX = x;
+                break;
             }
         }
-        if (maxX < 0) { xEnd = 0; yEnd = 0; return (xStart, xEnd, yStart, yEnd); }
         xStart = minX; xEnd = maxX + 1;
         yStart = minY; yEnd = maxY + 1;
         return (xStart, xEnd, yStart, yEnd);
@@ -502,7 +508,8 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
     /// (Gray/RGB/CMYK); anything exotic falls back to mid-grey so the gradient
     /// still paints something rather than leaving the region blank.
     /// </summary>
-    internal static (byte r, byte g, byte b) ComponentsToRgb(double[] components, string csName, Functions.PdfFunction? tint = null, string? altName = null)
+    internal static (byte r, byte g, byte b) ComponentsToRgb(double[] components, string csName, Functions.PdfFunction? tint = null, string? altName = null,
+        CmykTable? cmyk = null)
     {
         byte r = default;
         byte g = default;
@@ -514,7 +521,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
             var alt = tint.Evaluate(components);
             if (alt is not null)
             {
-                (r, g, b) = ComponentsToRgb(alt, altName);
+                (r, g, b) = ComponentsToRgb(alt, altName, cmyk: cmyk);
                 return (r, g, b);
             }
         }
@@ -536,7 +543,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
             // (CmykToRgbLut): a gradient authored in the same ink as an adjacent flat
             // fill must land on the same RGB, and the naïve subtractive formula
             // lands far off that mark (oversaturated, zero blue for Y=1 inks).
-            var (rb, gb, bb) = Aspose.Pdf.Devices.CmykToRgbLut.Convert(
+            var (rb, gb, bb) = (cmyk ?? CmykToRgbLut.Generic).Convert(
                 components[0], components[1], components[2], components[3]);
             r = rb; g = gb; b = bb;
             return (r, g, b);

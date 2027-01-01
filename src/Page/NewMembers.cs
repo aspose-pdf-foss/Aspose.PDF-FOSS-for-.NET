@@ -207,6 +207,13 @@ public sealed partial class Page
         return sb.ToString();
     }
 
+    /// <summary>Gives a page that draws off an ancestor's resources its own before its content is edited: an edit looks
+    /// fonts and forms up on the page itself, and adds to them there.</summary>
+    internal void TakeInheritedResources()
+    {
+        if (!Dict.ContainsKey("Resources")) GetOrCreateOwnResources();
+    }
+
     /// <summary>This page's own /Resources dictionary, creating one seeded from
     /// the inherited entries when the page draws off an ancestor's resources —
     /// a fresh empty dict would shadow the inherited fonts/images.</summary>

@@ -14,6 +14,8 @@ internal static partial class ScanlineFiller
     // GlyphRasterizer's supersampling factor and is the common GDI+ default.
     private const int SubSamples = 4;
 
+    [ThreadStatic] private static int[]? _rowCoverage;
+
     /// <summary>
     /// Fill a polygon defined by the edge table into an RGBA pixel buffer with AA.
     /// When <paramref name="clipMask"/> is non-null, every pixel column with a 0 byte
@@ -57,7 +59,10 @@ internal static partial class ScanlineFiller
         // Per-row sf.coverage accumulator. Each pixel collects contributions from up to
         // SubSamples sub-scanlines, each sub-scanline contributing [0, 255] (horizontal
         // area sf.coverage). Final alpha = accumulator / SubSamples, capped at 255.
-        sf.coverage = new int[sf.pixelW];
+        // The accumulator is the thread's own, left clear by the fill before: a page of half a
+        // million small figures otherwise takes a row of the canvas's width for each.
+        if (_rowCoverage is null || _rowCoverage.Length < sf.pixelW) _rowCoverage = new int[sf.pixelW];
+        sf.coverage = _rowCoverage;
         sf.hits = new List<EdgeHit>(Math.Min(edges.Count, 64));
         sf.active = new List<Edge>(Math.Min(edges.Count, 64));
         sf.pending = 0;
@@ -72,6 +77,8 @@ internal static partial class ScanlineFiller
         {
             FillScanlineRow(sf, y);
         }
+        if (sf.maxTouchedX >= 0)
+            Array.Clear(sf.coverage, sf.rowXMin, Math.Min(sf.maxTouchedX - sf.rowXMin + 1, sf.coverage.Length - sf.rowXMin));
     }
 
     /// <summary>
@@ -183,12 +190,13 @@ internal static partial class ScanlineFiller
     /// Paint the filled interior of the polygon as a 1-byte-per-pixel stencil (255 = inside).
     /// Used for clip masks. Binary (no AA): a clip mask that softens edges would let
     /// content bleed through the clipped boundary at partial opacity, which is not what
-    /// the PDF clipping model prescribes.
+    /// the PDF clipping model prescribes. Answers the rows it may have painted in, from the first
+    /// up to the one past the last, so that a caller need not search the whole mask for them.
     /// </summary>
-    public static void BuildMask(EdgeTable edgeTable, byte[] mask, int pixelW, int pixelH, bool evenOdd)
+    public static (int rowStart, int rowEnd) BuildMask(EdgeTable edgeTable, byte[] mask, int pixelW, int pixelH, bool evenOdd)
     {
         var edges = edgeTable.Edges;
-        if (edges.Count == 0) return;
+        if (edges.Count == 0) return (0, 0);
 
         // Sort edges by YMin once, then sweep a "pending" pointer alongside an active
         // edge list. Per-row cost drops from O(|edges|) to O(|active edges|), which
@@ -202,7 +210,9 @@ internal static partial class ScanlineFiller
         double yMaxD = double.MinValue;
         foreach (var yMax in edges.Select(e => e.YMax).Where(yMax => yMax > yMaxD)) yMaxD = yMax;
 
-        var yStart = Math.Max(0, (int)Math.Floor(yMinD));
+        // A figure wholly under the canvas starts at the canvas's foot: the rows answered are rows
+        // of the mask, and whoever reads them indexes the mask by them.
+        var yStart = Math.Min(pixelH, Math.Max(0, (int)Math.Floor(yMinD)));
         var yEnd = Math.Min(pixelH, (int)Math.Ceiling(yMaxD));
 
         var active = new List<Edge>(Math.Min(edges.Count, 64));
@@ -242,6 +252,7 @@ internal static partial class ScanlineFiller
             else
                 MaskNonZero(hits, mask, pixelW, y);
         }
+        return (yStart, Math.Max(yStart, yEnd));
     }
 
     /// <summary>
@@ -400,8 +411,7 @@ internal static partial class ScanlineFiller
         {
             var x0 = Math.Max(0, (int)Math.Ceiling(hits[i].X));
             var x1 = Math.Min(pixelW - 1, (int)Math.Floor(hits[i + 1].X));
-            var row = y * pixelW;
-            for (var x = x0; x <= x1; x++) mask[row + x] = 255;
+            if (x1 >= x0) Compat.Fill(mask, (byte)255, y * pixelW + x0, x1 - x0 + 1);
         }
     }
 
@@ -419,8 +429,7 @@ internal static partial class ScanlineFiller
             {
                 var x0 = Math.Max(0, (int)Math.Ceiling(startX));
                 var x1 = Math.Min(pixelW - 1, (int)Math.Floor(hits[i].X));
-                var row = y * pixelW;
-                for (var x = x0; x <= x1; x++) mask[row + x] = 255;
+                if (x1 >= x0) Compat.Fill(mask, (byte)255, y * pixelW + x0, x1 - x0 + 1);
             }
         }
     }

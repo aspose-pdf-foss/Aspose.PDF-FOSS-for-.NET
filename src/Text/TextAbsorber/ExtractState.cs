@@ -57,6 +57,8 @@ private sealed class ExtractState
     // scales (n2) make text-space tx values incomparable between runs whose Tm
     // differs, so sideways gap math runs in device coordinates.
     public double lastRunEndDevX;
+    /// <summary>Where the last run of a turned line starts, on the axis the line advances along.</summary>
+    public double lastTurnedStartX = double.NaN;
     // True page-space end of the previous run for UPRIGHT text
     // (tmE + (tx + w − tlmX)·tmAr). tx-space deltas are only meaningful while the
     // Tm is unchanged; a document that re-sets a SCALED Tm per glyph (fontSize 1,

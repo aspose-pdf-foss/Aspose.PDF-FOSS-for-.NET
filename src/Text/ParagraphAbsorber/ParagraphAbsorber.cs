@@ -194,12 +194,18 @@ public sealed partial class ParagraphAbsorber
             270 => new Frame(0, -1, 1, 0, 0, mbH),
             _ => Frame.Identity,
         };
+        // Sections are reported in reading order, taken where the text reads left to right:
+        // in the reported space, but for a turned page whose fragments all read upright -
+        // text drawn turned against the page's /Rotate - in the fragments' own frame,
+        // where the reported space would run its lines down the page.
+        var orderUpright = rotate != 0 && !validFragments.Any(IsVerticalFragment);
+        if (orderUpright)
+            sections = InReadingOrder(sections);
         if (rotate != 0)
             foreach (var section in sections)
                 MapSection(section, display);
-
-        // Sections are reported in reading order, in the reported (display) space.
-        sections = InReadingOrder(sections);
+        if (!orderUpright)
+            sections = InReadingOrder(sections);
 
         // A section rectangle is reported on the integer point grid: the union of
         // its line boxes rounded OUTWARD (floor of the lower-left, ceiling of the

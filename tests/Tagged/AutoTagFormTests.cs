@@ -114,6 +114,26 @@ public class AutoTagFormTests
     }
 
     [Fact]
+    public void AnImageOfAFormDrawnUnderAClipStandsWhereItShows()
+    {
+        // The page clips to a frame, then draws the form: its picture, set wider than the frame, shows only inside it.
+        using var doc = Tag(Build(Prose + Picture, PageBox, "q 100 400 120 150 re W n /Fx1 Do Q\n"));
+        var image = Assert.Single(doc.TaggedContent.StructTreeRootElement.GetMarkedContent(), i => i.Kind == MarkedContentKind.Image);
+        Assert.Equal((100, 400, 220, 550), (image.Rectangle.LLX, image.Rectangle.LLY, image.Rectangle.URX, image.Rectangle.URY));
+        var whole = Assert.IsType<Rectangle>(image.UnclippedRectangle);
+        Assert.Equal((72, 400, 272, 550), (whole.LLX, whole.LLY, whole.URX, whole.URY));
+    }
+
+    [Fact]
+    public void AnImageOfAFormDrawnUnderAClipToItsOwnEdgesStandsWhole()
+    {
+        using var doc = Tag(Build(Prose + Picture, PageBox, "q 72 400 200 150 re W n /Fx1 Do Q\n"));
+        var image = Assert.Single(doc.TaggedContent.StructTreeRootElement.GetMarkedContent(), i => i.Kind == MarkedContentKind.Image);
+        Assert.Null(image.UnclippedRectangle);
+        Assert.Equal((72, 272), (image.Rectangle.LLX, image.Rectangle.URX));
+    }
+
+    [Fact]
     public void ContentOfAFormDrawnOnceIsMarkedInsideTheForm()
     {
         using var doc = Tag(Build(Prose + Picture, PageBox, DrawFx1));

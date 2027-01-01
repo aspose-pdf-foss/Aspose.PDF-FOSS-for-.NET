@@ -66,6 +66,8 @@ internal static partial class HtmlToPdfConverter
     {
         RenderMetricRow(mr, ri);
     }
+        // (a sheet-boxed grid closes with its last row's rule, under that row's box)
+        if (mps.sheetBoxCells && mr.rows.Count > 0) cursor.y -= GridRulePt;
         // A CSS-framed table (no border attribute) strokes its declared sides around the
         // box it laid out - a natural box hugs its columns, a declared one fills its width.
         var naturalW = (nCols + 1) * s;

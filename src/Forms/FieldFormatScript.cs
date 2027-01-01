@@ -6,50 +6,35 @@ using Aspose.Pdf.IO;
 namespace Aspose.Pdf.Forms;
 
 /// <summary>
-/// Minimal Acrobat-JS formatter that runs the small set of built-in
-/// <c>AFNumber_Format</c> / <c>AFDate_FormatEx</c> / <c>AFTime_Format</c> /
-/// <c>AFPercent_Format</c> calls embedded in PDF form fields'
-/// <c>/AA/F</c> Format action. Doesn't run a full JS engine — pattern-
-/// matches the well-known signatures and applies the equivalent .NET
-/// format to the input value before the appearance stream is stamped.
-///
-/// Coverage is intentionally narrow: only the calls produced by Acrobat
-/// when the user picks a built-in format from the field properties UI.
-/// Custom JS that mutates <c>event.value</c> in arbitrary ways is not
-/// emulated and the original value flows through unchanged.
+/// A form field's <c>/AA/F</c> Format action, run on the form's script host as the viewer runs it before the
+/// appearance stream is stamped; plus the viewer's built-in formats (<c>AFNumber_Format</c>, <c>AFPercent_Format</c>,
+/// <c>AFDate_FormatEx</c>, <c>AFTime_Format</c>...) the host's built-in functions call.
 /// </summary>
 internal static class FieldFormatScript
 {
-    /// <summary>Apply the field's /AA/F format action to <paramref name="rawValue"/>
-    /// if one is present. Returns <paramref name="rawValue"/> unchanged when no
-    /// format action exists or the script isn't a recognised built-in.</summary>
+    /// <summary>Apply the field's /AA/F format action to <paramref name="rawValue"/>: the text its script makes of
+    /// the value; <paramref name="rawValue"/> unchanged when the field has no format action or its script does not
+    /// run to its end or changes nothing.</summary>
     internal static string Apply(PdfDictionary fieldDict, PdfReader reader, string rawValue)
     {
         var script = ExtractFormatScript(fieldDict, reader);
         if (script is null) return rawValue;
-        // The script itself, run as the viewer runs it; the built-in readings cover what it does not finish.
         var name = FieldCalculateScript.FullName(fieldDict, reader);
-        if (AcroFormScriptHost.For(reader).Format(fieldDict, name, script, rawValue) is { } scripted) return scripted;
-        return TryApply(script, rawValue) is { } formatted ? formatted : rawValue;
+        return AcroFormScriptHost.For(reader).Format(fieldDict, name, script, rawValue) ?? rawValue;
     }
 
-    /// <summary>Whether <paramref name="rawValue"/> is acceptable for the field's
-    /// /AA/F format action. An empty value (clearing the field) is always allowed;
-    /// a field with no format action — or one driven by custom JavaScript rather
-    /// than a recognised built-in formatter — accepts any value. A recognised
-    /// built-in formatter (AFDate/AFTime/AFNumber/AFPercent) rejects a value it
-    /// cannot parse, leaving the prior value
-    /// in place.</summary>
+    /// <summary>Whether <paramref name="rawValue"/> is acceptable for the field's /AA/F format action. An empty
+    /// value (clearing the field) is always allowed, and so is any value of a field with no format action; a value
+    /// one of the viewer's built-in formats the script calls cannot read (text that is no date under a date format)
+    /// is rejected, leaving the prior value in place.</summary>
     internal static bool IsValueValid(PdfDictionary fieldDict, PdfReader? reader, string rawValue)
     {
         if (reader is null || string.IsNullOrEmpty(rawValue)) return true;
         var script = ExtractFormatScript(fieldDict, reader);
-        if (script is null || !IsBuiltInFormatter(script)) return true;
-        return TryApply(script, rawValue) is not null;
+        if (script is null) return true;
+        var name = FieldCalculateScript.FullName(fieldDict, reader);
+        return AcroFormScriptHost.For(reader).Accepts(fieldDict, name, script, rawValue);
     }
-
-    private static bool IsBuiltInFormatter(string script)
-        => SafeRegex.IsMatch(script, @"AF(Date|Time|Number|Percent)_Format");
 
     private static string? ExtractFormatScript(PdfDictionary fieldDict, PdfReader reader)
     {
@@ -77,48 +62,6 @@ internal static class FieldFormatScript
             PdfStream stream => Compat.Latin1.GetString(reader.DecodeStream(stream)),
             _ => null,
         };
-    }
-
-    /// <summary>Recognise the built-in Acrobat formatters and apply them.</summary>
-    internal static string? TryApply(string script, string rawValue)
-    {
-        if (string.IsNullOrEmpty(script)) return null;
-
-        // AFDate_FormatEx("<pattern>") — most common date formatter.
-        var date = SafeRegex.Match(script, @"AFDate_FormatEx\s*\(\s*""([^""]*)""\s*\)");
-        if (date.Success)
-            return TryFormatDate(date.Groups[1].Value, rawValue);
-
-        // AFDate_Format(idx) — index into Acrobat's built-in date format list.
-        var dateIdx = SafeRegex.Match(script, @"AFDate_Format\s*\(\s*(\d+)\s*\)");
-        if (dateIdx.Success && int.TryParse(dateIdx.Groups[1].Value, out var di))
-            return TryFormatDate(BuiltInDatePattern(di), rawValue);
-
-        // AFTime_Format(idx) — index into the built-in time format list.
-        var timeIdx = SafeRegex.Match(script, @"AFTime_Format\s*\(\s*(\d+)\s*\)");
-        if (timeIdx.Success && int.TryParse(timeIdx.Groups[1].Value, out var ti))
-            return TryFormatDate(BuiltInTimePattern(ti), rawValue);
-
-        // AFNumber_Format(nDec, sepStyle, negStyle, currStyle, strCurrency, bCurrencyPrepend):
-        // the first two args drive the digits, the rest the sign and the currency string.
-        var num = SafeRegex.Match(script, NumberFormatCall);
-        if (num.Success
-            && int.TryParse(num.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var nDec)
-            && int.TryParse(num.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sepStyle))
-        {
-            int.TryParse(num.Groups[3].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var negStyle);
-            return TryFormatNumber(nDec, sepStyle, negStyle, UnescapeScriptString(num.Groups[4].Value),
-                num.Groups[5].Value == "true", rawValue);
-        }
-
-        // AFPercent_Format(nDec, sepStyle)
-        var pct = SafeRegex.Match(script, @"AFPercent_Format\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)");
-        if (pct.Success
-            && int.TryParse(pct.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pDec)
-            && int.TryParse(pct.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pSep))
-            return TryFormatPercent(pDec, pSep, rawValue);
-
-        return null;
     }
 
     /// <summary>Acrobat's built-in date format strings indexed 0–6 (matches the
@@ -317,25 +260,10 @@ internal static class FieldFormatScript
             : "-" + formatted;
     }
 
-    private const string NumberFormatCall =
-        @"AFNumber_Format\s*\(\s*(-?\d+)\s*,\s*(-?\d+)"
-        + @"(?:\s*,\s*(-?\d+)\s*,\s*-?\d+\s*,\s*""((?:[^""\\]|\\.)*)""\s*,\s*(true|false))?";
-
     // AFNumber_Format negStyle values.
     private const int NegativeMinus = 0;
     private const int NegativeParentheses = 2;
     private const int NegativeRedParentheses = 3;
-
-    /// <summary>The text of a script string literal: \uXXXX and \xXX escapes and escaped characters resolved.</summary>
-    private static string UnescapeScriptString(string literal)
-    {
-        if (literal.IndexOf('\\') < 0) return literal;
-        return SafeRegex.Replace(literal, @"\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|(.))", m =>
-            m.Groups[3].Success
-                ? m.Groups[3].Value
-                : ((char)int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value,
-                    NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString());
-    }
 
     internal static string? TryFormatPercent(int nDec, int sepStyle, string raw)
     {

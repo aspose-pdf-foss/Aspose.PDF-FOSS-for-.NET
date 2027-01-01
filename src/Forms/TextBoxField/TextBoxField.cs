@@ -39,10 +39,9 @@ public partial class TextBoxField : Field
         // A /MaxLen-limited text field stores at most that many characters —
         // an over-long assignment is truncated, exactly as typing past the
         // limit would be.
-        if (value is not null
-            && Reader.Resolve(Dict.Get("MaxLen")) is Aspose.Pdf.Core.PdfInteger ml
-            && ml.Value > 0 && value.Length > ml.Value)
-            value = value.Substring(0, (int)ml.Value);
+        var limit = MaxLen;
+        if (value is not null && limit > 0 && value.Length > limit)
+            value = value.Substring(0, limit);
         base.SetValue(value);
         // /V holds the raw typed value (per PDF convention). The visible
         // appearance uses what the field's /AA/F Format JavaScript would
@@ -177,6 +176,7 @@ public partial class TextBoxField : Field
         {
             var kid = new PdfDictionary();
             kid.Set("Subtype", new PdfName("Widget"));
+            kid.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
             kid.Set("Rect", MakeRectArray(rects[i]));
             kids.Add(kid);
         }
@@ -217,6 +217,7 @@ public partial class TextBoxField : Field
         var dict = new PdfDictionary();
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("Widget"));
+        dict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         dict.Set("FT", new PdfName("Tx"));
         dict.Set("Rect", MakeRectArray(rect));
         dict.Set("DA", new PdfString(Compat.Latin1.GetBytes("/Helv 12 Tf 0 g")));
@@ -263,10 +264,11 @@ public partial class TextBoxField : Field
     }
 
     /// <summary>Gets or sets the maximum number of characters the field holds (the /MaxLen entry); 0 means no limit.
-    /// A longer value is truncated when it is assigned.</summary>
+    /// A longer value is truncated when it is assigned. The entry is inheritable: a field that states none takes
+    /// the limit of the nearest field above it.</summary>
     public int MaxLen
     {
-        get => (int)Dict.GetInt("MaxLen");
+        get => (int)GetInheritedInt("MaxLen");
         set => Dict.Set("MaxLen", new Aspose.Pdf.Core.PdfInteger(value));
     }
     public bool IsMultiline => (FieldFlags & (1 << 12)) != 0;
@@ -286,6 +288,10 @@ public partial class TextBoxField : Field
     /// Text justification: 0 = Left, 1 = Center, 2 = Right.
     /// </summary>
     public int Justification => (int)Dict.GetInt("Q");
+
+    /// <summary>Set on a field whose appearance is laid out only to be painted - a page render, a flatten - and
+    /// never written into the file as the field's own: its comb keeps the dividers visible under the value.</summary>
+    internal bool KeepsCombDividers { get; set; }
 
     /// <summary>Bit 25 of /Ff (Comb): when set, the field is divided into
     /// MaxLen equal-width combs. Requires Multiline=false and MaxLen>0.</summary>

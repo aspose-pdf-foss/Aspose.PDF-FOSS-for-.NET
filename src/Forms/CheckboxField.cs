@@ -31,6 +31,7 @@ public class CheckboxField : Field
     {
         var d = new PdfDictionary();
         d.Set("FT", new PdfName("Btn"));
+        d.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         if (rect is not null)
         {
             var arr = new PdfArray();

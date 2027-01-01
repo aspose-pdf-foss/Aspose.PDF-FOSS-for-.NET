@@ -38,8 +38,11 @@ public partial class TextStamp
             ApplyStampSpacing(cb);
             ApplyStampOutline(cb);
             for (var li = 0; li < cb.rows.Count; li++)
+            {
+                SetRowJustification(cb.builder, cb.rows[li], cb.blockWidth - cb.rowWidths[li], li, cb.rows.Count);
                 cb.builder.SetTextMatrix(1, 0, 0, 1, RowLocalX(cb, li), RowLocalY(cb, li))
                        .ShowTextBytes(cb.rows[li]);
+            }
             cb.builder.EndText();
         }
         if (cb.hasBg) cb.builder.RestoreState(); // close the inner save
@@ -78,6 +81,32 @@ public partial class TextStamp
         cb.builder.SetTextRenderingMode(FillAndStrokeTextRenderMode);
     }
 
+    /// <summary>The space added to each word gap of a row so that the row spans its block: a justified
+    /// stamp stretches every row but the last, a fully justified one the last as well; 0 for any other
+    /// alignment, a row of one word, or a row that already fills the block.</summary>
+    private double JustifiedGapShare(byte[] row, double pad, int li, int rowCount)
+    {
+        var stretched = TextAlignment == HorizontalAlignment.FullJustify
+            || (TextAlignment == HorizontalAlignment.Justify && li < rowCount - 1);
+        if (!stretched || pad <= 0) return 0;
+        // (the gaps between words: spaces that stand inside the row, not at its ends)
+        int first = 0, last = row.Length - 1;
+        while (first <= last && row[first] == SpaceCode) first++;
+        while (last >= first && row[last] == SpaceCode) last--;
+        var gaps = 0;
+        for (var i = first; i <= last; i++)
+            if (row[i] == SpaceCode) gaps++;
+        return gaps == 0 ? 0 : pad / gaps;
+    }
+
+    /// <summary>Sets the word spacing a row is shown with: the stamp's own, and a justified row's share of
+    /// the room its block leaves it on top.</summary>
+    private void SetRowJustification(Content.ContentStreamBuilder builder, byte[] row, double pad, int li, int rowCount)
+    {
+        if (TextAlignment is not (HorizontalAlignment.Justify or HorizontalAlignment.FullJustify)) return;
+        builder.SetWordSpacing((TextState?.WordSpacing ?? 0) + JustifiedGapShare(row, pad, li, rowCount));
+    }
+
     /// <summary>A row's left edge within the (un-scaled) block per TextAlignment; the cm
     /// scale above stretches these local offsets to the scaled block width.</summary>
     private double RowLocalX(StampContentState cb, int li)
@@ -113,6 +142,7 @@ public partial class TextStamp
             var x = RowLocalX(cb, li);
             var y = RowLocalY(cb, li);
             var row = cb.rows[li];
+            var gapShare = JustifiedGapShare(row, cb.blockWidth - cb.rowWidths[li], li, cb.rows.Count);
             var start = 0;
             for (var i = 0; i <= row.Length; i++)
             {
@@ -124,7 +154,7 @@ public partial class TextStamp
                     words.Add((word, x, y));
                     x += MeasureRow(word, cb.baseFontName, cb.fontSize);
                 }
-                if (i < row.Length) x += spaceAdvance;
+                if (i < row.Length) x += spaceAdvance + (i > 0 ? gapShare : 0);
                 start = i + 1;
             }
         }
@@ -272,7 +302,7 @@ public partial class TextStamp
                 ? Math.Max(0.0, cb.advanceDim - cb.wrapLead - cb.wrapTrail)
                 : 0.0;
         cb.rows = (cb.wrapWidth > 0 && (modeWraps || WordWrap))
-            ? WrapEncoded(cb.encoded, cb.baseFontName, cb.fontSize, cb.wrapWidth)
+            ? WrapEncoded(cb.encoded, cb.baseFontName, cb.fontSize, cb.wrapWidth, BreaksWords)
             : SplitRows(cb.encoded);
 
         cb.rowWidths = cb.rows.Select(r => MeasureRow(r, cb.baseFontName, cb.fontSize)).ToList();
@@ -285,7 +315,11 @@ public partial class TextStamp
             ? new Rectangle(0, 0, cb.blockWidth, cb.mb.Height)
             : null;
 
-        cb.scaleX = (Width > 0 && cb.blockWidth > 0) ? Width / cb.blockWidth : 1.0;
+        // An unscaled wrapped stamp is drawn at its natural size and placed by its own width: only a
+        // scaled one is fitted to the Width (rows of 780 pt at a
+        // Width of 300 are placed under `1 0 0 1 -92.47 y cm` unscaled, `0.3846 0 0 1 147.5 y cm` scaled).
+        var fitsWidth = Width > 0 && cb.blockWidth > 0 && (Scale || !cb.wrapping);
+        cb.scaleX = fitsWidth ? Width / cb.blockWidth : 1.0;
         cb.scaledBlockWidth = cb.blockWidth * cb.scaleX;
 
         cb.lineHeight = cb.fontSize;

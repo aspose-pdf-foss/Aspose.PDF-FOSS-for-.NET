@@ -65,9 +65,6 @@ public sealed class OutlineBuilder
         foreach (var (builder, objNum, _, _, _) in allItems)
             objMap[builder] = objNum;
 
-        // Get page object refs for destinations
-        var pageRefs = BuildPageRefs();
-
         // Write each outline item
         foreach (var (builder, objNum, parent, siblingIdx, siblingCount) in allItems)
         {
@@ -94,13 +91,16 @@ public sealed class OutlineBuilder
                 dict.Set("Count", new PdfInteger(builder.IsOpen ? count : -count));
             }
 
-            // /Dest — page destination [pageRef /Fit]
-            if (builder.PageIndex >= 0 && builder.PageIndex < pageRefs.Count)
+            // /Dest: the page by its index, which the save swaps for a reference to the page -
+            // a page added in memory has no object to refer to before then.
+            if (builder.PageIndex >= 0 && builder.PageIndex < _document.Pages.Count)
             {
+                var page = _document.Pages[builder.PageIndex + 1];
                 var dest = new PdfArray();
-                dest.Add(pageRefs[builder.PageIndex]);
+                dest.Add(new PdfInteger(builder.PageIndex));
                 dest.Add(new PdfName("Fit"));
                 dict.Set("Dest", dest);
+                _document.PendingDestinationPages.Add((dest, page));
             }
 
             // /C — color
@@ -134,43 +134,6 @@ public sealed class OutlineBuilder
         outlinesDict.Set("Count", new PdfInteger(_items.Count));
         _document.AddNewObject(outlinesObjNum, outlinesDict, registerOverlay: true);
         _document.Catalog.Set("Outlines", new PdfIndirectRef(outlinesObjNum, 0));
-    }
-
-    private List<PdfObject> BuildPageRefs()
-    {
-        // Build indirect refs to each page object
-        var refs = new List<PdfObject>();
-        var catalog = _document.Reader.Catalog;
-        var pagesDict = _document.Reader.ResolveDict(catalog.Get("Pages"));
-        if (pagesDict is null) return refs;
-
-        CollectPageRefs(pagesDict, _document.Reader, refs);
-        return refs;
-    }
-
-    private static void CollectPageRefs(PdfDictionary node, PdfReader reader, List<PdfObject> result)
-    {
-        var type = node.GetName("Type");
-        if (type == "Page")
-        {
-            // We need an indirect ref — find it from kids array
-            result.Add(node); // placeholder, will use direct dict ref
-            return;
-        }
-
-        var kids = reader.Resolve(node.Get("Kids")) as PdfArray;
-        if (kids is null) return;
-        foreach (var kid in kids)
-        {
-            if (kid is PdfIndirectRef)
-                result.Add(kid); // keep the indirect ref
-            else
-            {
-                var kidDict = reader.ResolveDict(kid);
-                if (kidDict is not null)
-                    CollectPageRefs(kidDict, reader, result);
-            }
-        }
     }
 
     private static int CountDescendants(OutlineItemBuilder item)

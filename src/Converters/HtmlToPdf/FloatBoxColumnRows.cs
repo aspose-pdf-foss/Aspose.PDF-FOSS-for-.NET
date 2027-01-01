@@ -440,9 +440,18 @@ internal static partial class HtmlToPdfConverter
     private static byte[]? FbInlineDrawing(FbState fb, string src)
     {
         if (!src.StartsWith(FbInlineSvgScheme, StringComparison.Ordinal) || fb.inlineSvgs is not { } svgs) return null;
-        return int.TryParse(src[FbInlineSvgScheme.Length..], out var index) && index >= 0 && index < svgs.Count
-            ? ImageRasterizer.RasterizeSvg(svgs[index]) : null;
+        if (!int.TryParse(src[FbInlineSvgScheme.Length..], out var index) || index < 0 || index >= svgs.Count) return null;
+        // (the raster sizes the box; the drawing's own vector page, kept beside it, is what paints - FbStampInPaintOrder)
+        var (png, _, _, vector) = ImageRasterizer.RasterizeSvgWithDocument(svgs[index]);
+        fb.inlineVectors[index] = vector;
+        return png;
     }
+
+    /// <summary>The vector page of the inline drawing a placeholder picture stands for; null for any other picture.</summary>
+    private static Page? FbInlineVectorPage(FbState fb, HtmlNode? el)
+        => el?.Attrs is not null && el.Attrs.TryGetValue("src", out var src) && src.StartsWith(FbInlineSvgScheme, StringComparison.Ordinal)
+            && int.TryParse(src[FbInlineSvgScheme.Length..], out var index) && fb.inlineVectors.TryGetValue(index, out var vector)
+            && vector is { Pages.Count: > 0 } ? vector.Pages[1] : null;
 
     /// <summary>Is the picture an inline drawing with nothing in it - a canvas no script of the page draws on, a bare
     /// root - which keeps its box and stamps no picture (a browser shows an empty canvas as nothing)?</summary>
@@ -508,7 +517,28 @@ internal static partial class HtmlToPdfConverter
         var (page, py) = FbPageOf(fb, box.ContentY);
         if (page >= fb.pageObjs.Count || box.P.WidthPt <= 0 || box.P.HeightPt <= 0 || FbBlankDrawing(fb, box.Node)) return;
         FbFlushPageOps(fb, page);
-        FbStampAt(fb, box.Picture!, page, box.ContentX, fb.pageH - py - box.P.HeightPt, box.P.WidthPt, box.P.HeightPt);
+        var y = fb.pageH - py - box.P.HeightPt;
+        // (an inline drawing paints its own paths and text, as the block flow's does - TryStampVectorImage - and its raster
+        //  only where that import fails: a page drawn as svg stays sharp and a tenth of the raster's size)
+        if (FbInlineVectorPage(fb, box.Node) is { } vectorPage && FbStampVector(fb, vectorPage, page, box.ContentX, y, box.P.WidthPt, box.P.HeightPt)) return;
+        FbStampAt(fb, box.Picture!, page, box.ContentX, y, box.P.WidthPt, box.P.HeightPt);
+    }
+
+    private static bool FbStampVector(FbState fb, Page vectorPage, int page, double x, double y, double w, double h)
+    {
+        try
+        {
+            new PdfPageStamp(vectorPage)
+            {
+                XIndent = x, YIndent = y, Width = w, Height = h,
+                CarryAnnotations = false, PromoteFontsToPage = false, BBoxOutsetPt = EdgeStrokeOutsetPt,
+            }.ApplyTo(fb.pageObjs[page]);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NotSupportedException or FormatException or System.IO.IOException)
+        {
+            return false;
+        }
     }
 
     /// <summary>What a box of the column claim paints beside its lines: a loaded picture is stamped

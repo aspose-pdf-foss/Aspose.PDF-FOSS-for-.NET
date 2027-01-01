@@ -1,3 +1,4 @@
+using Aspose.Pdf.Core;
 using Aspose.Pdf.Scripting;
 
 namespace Aspose.Pdf.Forms;
@@ -28,12 +29,30 @@ internal sealed partial class AcroFormScriptHost
 
     private int Int(object?[] args, int index) => (int)_engine.ToInteger(JsEngine.Arg(args, index));
 
+    /// <summary>A built-in format of the running script could not read the value it was given.</summary>
+    private bool _formatRejected;
+
+    /// <summary>Whether the field's format script accepts a value: false when one of the viewer's built-in formats it
+    /// calls cannot read the value as its kind (text that is no date under a date format). A script that does not run
+    /// to its end, or formats with no built-in, accepts any value.</summary>
+    public bool Accepts(PdfDictionary fieldDict, string fieldName, string script, string rawValue)
+    {
+        lock (_gate)
+        {
+            _formatRejected = false;
+            var ran = Run("Format", fieldDict, fieldName, script, rawValue) is not null;
+            return !(ran && _formatRejected);
+        }
+    }
+
     /// <summary>Formats the event's value; an empty value, or one the format cannot read, stays as it is.</summary>
     private object? SetFormatted(Func<string, string?> format)
     {
         if (_engine.Global.Get("event") is not JsObject evt) return JsUndefined.Value;
         var raw = _engine.ToString(evt.Get("value"));
-        if (raw.Length > 0 && format(raw) is { } formatted) evt.Set("value", formatted);
+        if (raw.Length == 0) return JsUndefined.Value;
+        if (format(raw) is { } formatted) evt.Set("value", formatted);
+        else _formatRejected = true;
         return JsUndefined.Value;
     }
 }

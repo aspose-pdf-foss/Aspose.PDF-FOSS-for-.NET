@@ -139,6 +139,8 @@ internal static partial class HtmlToPdfConverter
         if (ib.joinsRow) flow.y = Math.Min(flow.y, flow.imageRowBottomY);
         else flow.imageRowTopY = rowTop;
         (flow.imageRowPage, flow.imageRowEndX, flow.imageRowBottomY) = (flow.page, ib.imgX + ib.w, flow.y);
+        // (the band column and the form dialect have spent their own line tail under the picture already)
+        flow.lastBlockWasImage = !(profile.floatBandDoc && bandStack.Count > 0) && !profile.formHorizontalDoc;
         return true;
     }
 
@@ -349,6 +351,10 @@ internal static partial class HtmlToPdfConverter
     /// The real cases measured span two and three bands; the guard is set well clear of them.</summary>
     private const int OverflowImageMaxBands = 16;
 
+    /// <summary>How far past the room it has a picture may reach and still fit: a picture the size of its
+    /// page, its sides stated in pixels, comes back from them a rounding off the page's own height.</summary>
+    private const double ImageFitTolerancePt = 0.01;
+
     private static bool BreakPageForImage(ImageBlockState ib, byte[] bytes, Block block, HtmlFlowCursor flow, HtmlDocProfile profile, Document doc, Core.PdfDictionary docFontDict, Stack<(double SavedML, double SavedCW, double TopY, double MinEndY, Page StartPage)> bandStack, double marginBottom, double marginLeft, double marginTop, double pageHeight, double pageWidth)
     {
         // An image TALLER THAN A WHOLE CONTENT BAND can never be made to fit by breaking the
@@ -362,10 +368,10 @@ internal static partial class HtmlToPdfConverter
         // defect upstream, not a tall picture, and repeating it per band turns one sheet into
         // hundreds (measured: a synthesised 124815 pt strip took a 2-page document to 179).
         // Such a height keeps the ordinary break, which bounds the damage to one sheet.
-        var tallerThanAnyPage = bandH > 0 && ib.h > bandH
+        var tallerThanAnyPage = bandH > 0 && ib.h > bandH + ImageFitTolerancePt
             && ib.h <= bandH * OverflowImageMaxBands;
-        if ((profile.msoFilteredDoc || tallerThanAnyPage)
-            && flow.y - ib.h - ib.padTop - ib.padBottom < marginBottom)
+        var overflows = flow.y - ib.h - ib.padTop - ib.padBottom < marginBottom - ImageFitTolerancePt;
+        if ((profile.msoFilteredDoc || tallerThanAnyPage) && overflows)
         {
             flow.y -= ib.padTop;
             var crossX = block.ImageCentered
@@ -389,7 +395,7 @@ internal static partial class HtmlToPdfConverter
             }
             CrossDraw(flow.page, flow.y, clipTop: false);
             var crossTop = flow.y;
-            while (crossBand > 0 && crossTop - ib.h < marginBottom - 0.01)
+            while (crossBand > 0 && crossTop - ib.h < marginBottom - ImageFitTolerancePt)
             {
                 flow.page = doc.Pages.Add(pageWidth, pageHeight);
                 EnsureFonts(flow.page, docFontDict);
@@ -401,7 +407,7 @@ internal static partial class HtmlToPdfConverter
             flow.lastWasHardBreak = false;
             return false;   // the block is laid out; the loop this came from would continue
         }
-        if (flow.y - ib.h - ib.padTop - ib.padBottom < marginBottom)
+        if (overflows)
         {
             // Inside a float column the overflow is clipped, not paginated.
             if (profile.floatBandDoc && bandStack.Count > 0)

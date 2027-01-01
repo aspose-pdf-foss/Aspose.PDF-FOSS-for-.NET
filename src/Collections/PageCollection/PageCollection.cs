@@ -98,6 +98,10 @@ public sealed partial class PageCollection : IEnumerable<Page>
     // and the int refs already written into destination arrays).
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PdfReader, Dictionary<int, int>> _importPageSlots = new();
 
+    // A /Resources dictionary a page tree node holds directly (not behind a reference) and its pages
+    // inherit: imported once per source node, as one shared object - by the node's object number.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PdfReader, Dictionary<int, PdfIndirectRef>> _inheritedResources = new();
+
     // Total slots allocated and the highest slot number, tracked outside the weak table so
     // object-number allocation and the writer's reservation don't need to enumerate it.
     private int _slotCount;
@@ -181,11 +185,13 @@ public sealed partial class PageCollection : IEnumerable<Page>
         // Accept behaviour).
         OwnerDocument?.LayOutXfaForm();
         visitor.TextFragments.Clear();
-        // One dedup set for the WHOLE walk, exactly as Visit(Document) does: a Form
-        // XObject shared by every page (a running header, say) is ONE piece of content
-        // in ONE stream, so it yields ONE result — editing it edits every page that
+        // Taking every fragment, one dedup set for the WHOLE walk, exactly as Visit(Document)
+        // does: a Form XObject shared by every page (a running header, say) is ONE piece of
+        // content in ONE stream, so it yields ONE result — editing it edits every page that
         // draws it. Without the shared set the same header came back once per page.
-        var seenForms = new Text.TextFragmentAbsorber.FormDedupSet();
+        // LOOKING FOR text, each page is its own run, as in Visit(Document) again: a phrase a
+        // shared letterhead holds is on every page that draws it, and is found on each.
+        var seenForms = visitor.SearchesForText ? null : new Text.TextFragmentAbsorber.FormDedupSet();
         foreach (var page in this.Where(page => page is not null))
             visitor.VisitInternal(page, tolerantFonts: true, seenForms: seenForms);
     }
@@ -274,9 +280,15 @@ public sealed partial class PageCollection : IEnumerable<Page>
 
     /// <summary>
     /// Add all pages from another page collection (cross-document merge).
-    /// Safe for self-copy (doc.Pages.Add(doc.Pages)).
+    /// Safe for self-copy (doc.Pages.Add(doc.Pages)). When the other document is tagged and this one is
+    /// tagged too (or has no pages yet), the added pages bring their logical structure with them.
     /// </summary>
-    public void Add(PageCollection otherPages)
+    public void Add(PageCollection otherPages) => Add(otherPages, carryStructure: true);
+
+    /// <param name="otherPages">The pages to add.</param>
+    /// <param name="carryStructure">Whether a tagged source's structure comes with its pages; a caller
+    /// that decides that itself (PdfFileEditor's CopyLogicalStructure) passes false.</param>
+    internal void Add(PageCollection otherPages, bool carryStructure)
     {
         // Flush the source document's pending generator content (Paragraphs, Headers,
         // Footers) into its page content streams before importing, so DOM paragraphs
@@ -298,19 +310,16 @@ public sealed partial class PageCollection : IEnumerable<Page>
         var snapshot = new List<Page>();
         foreach (var page in otherPages.Where(page => page is not null))
             snapshot.Add(page);
+        var pagesBefore = Count;
 
         foreach (var page in snapshot)
         {
-            // Expected behaviour (probed): the merge resolves source pages strictly
-            // via the DECLARED xref — a kid whose object never loaded (an
-            // unresolved placeholder) or that only exists thanks to the full-scan
-            // xref recovery is NOT copied, and the SOURCE collection permanently
-            // reports that slot as null afterwards (its Count stays unchanged).
+            // The merge resolves source pages strictly via the DECLARED xref: a kid whose
+            // object never loaded (an unresolved placeholder) or that only exists thanks to
+            // the full-scan xref recovery is NOT copied. The source collection is left as it
+            // was - a merge reads it, and its pages are all still there to walk afterwards.
             if (page.IsUnresolvedStub || !page.Reader.IsObjectDeclaredReachable(page.SourceObjectNumber))
-            {
-                otherPages.PoisonUnresolvedSlot(page);
                 continue;
-            }
             EnsurePages();
             var clonedDict = ClonePageForImport(page.Dict, page.Reader);
             clonedDict.Remove("Parent");
@@ -318,6 +327,14 @@ public sealed partial class PageCollection : IEnumerable<Page>
             BindImportedPageSlot(added, page.Reader, page.SourceObjectNumber);
             ImportFormFieldsFromPage(clonedDict, page.Dict, page.Reader);
         }
+
+        // A tagged document's pages keep their tags in a tagged one: left behind, the marked content of
+        // the added pages names no element, so the result says it is tagged and a reader of its tags
+        // skips every added page.
+        if (carryStructure && !ReferenceEquals(otherPages, this)
+            && otherPages.OwnerDocument is { HasStructTree: true } source
+            && OwnerDocument is { } target && (pagesBefore == 0 || target.HasStructTree))
+            target.MergeLogicalStructure(source, pagesBefore);
     }
 
     /// <summary>
@@ -857,11 +874,13 @@ public sealed partial class PageCollection : IEnumerable<Page>
         // OptimizeResources prune that shared dict to the union of their usage.
         if (!clone.ContainsKey("Resources"))
         {
-            var rawRes = ResolveInheritedRawValue(sourceDict, "Resources", sourceReader);
+            var rawRes = ResolveInheritedRawValue(sourceDict, "Resources", sourceReader, out var holder);
             if (rawRes is not null)
             {
                 if (sourceReader == _reader)
                     clone.Set("Resources", rawRes);
+                else if (rawRes is PdfDictionary && holder > 0)
+                    clone.Set("Resources", SharedInheritedResources(rawRes, sourceReader, holder));
                 else
                 {
                     var remap = GetOrCreateCloneCache(sourceReader);
@@ -871,11 +890,34 @@ public sealed partial class PageCollection : IEnumerable<Page>
         }
     }
 
+    /// <summary>The one imported copy of a /Resources dictionary that page tree node
+    /// <paramref name="holder"/> holds directly, as an object of its own: every page imported from
+    /// under that node refers to it, where each took a copy of its own - a merged document of many
+    /// pages under one node grew by the dictionary once per page.</summary>
+    private PdfIndirectRef SharedInheritedResources(PdfObject resources, PdfReader sourceReader, int holder)
+    {
+        var shared = _inheritedResources.GetValue(sourceReader, static _ => new Dictionary<int, PdfIndirectRef>());
+        if (shared.TryGetValue(holder, out var reference)) return reference;
+        var copy = RemapObject(resources, sourceReader, GetOrCreateCloneCache(sourceReader));
+        var number = ImportObjNumBase();
+        _importedObjects.Add((number, copy));
+        _reader.RegisterOverlayObject(number, copy);
+        reference = new PdfIndirectRef(number, 0);
+        shared[holder] = reference;
+        return reference;
+    }
+
     /// <summary>Walk the source page's parent chain for <paramref name="key"/> and
     /// return the RAW value (an indirect reference is returned unresolved) so the
     /// clone cache can dedupe a reference shared by several pages.</summary>
-    internal static PdfObject? ResolveInheritedRawValue(PdfDictionary dict, string key, PdfReader reader)
+    internal static PdfObject? ResolveInheritedRawValue(PdfDictionary dict, string key, PdfReader reader) =>
+        ResolveInheritedRawValue(dict, key, reader, out _);
+
+    /// <summary>As <see cref="ResolveInheritedRawValue(PdfDictionary, string, PdfReader)"/>, and the object
+    /// number of the page tree node holding the value (0 when that node is no object of its own).</summary>
+    private static PdfObject? ResolveInheritedRawValue(PdfDictionary dict, string key, PdfReader reader, out int holder)
     {
+        holder = 0;
         var parentObj = dict.Get("Parent");
         var visited = new HashSet<int>();
         while (parentObj is not null)
@@ -884,7 +926,11 @@ public sealed partial class PageCollection : IEnumerable<Page>
             if (parent is null) break;
             if (parentObj is PdfIndirectRef iref && !visited.Add(iref.ObjectNumber)) break;
             var val = parent.Get(key);
-            if (val is not null) return val;
+            if (val is not null)
+            {
+                holder = parentObj is PdfIndirectRef node ? node.ObjectNumber : 0;
+                return val;
+            }
             parentObj = parent.Get("Parent");
         }
         return null;

@@ -40,7 +40,11 @@ internal static partial class HtmlToPdfConverter
         // authored page itself (595.28 + 7.2 → 602.5 on the quarter-point grid).
         // The engine's A4 basis is the true 595.276 — our 595.0 default page
         // stands in for it, so the widen resolves against the real sheet.
-        if (cv.edgeToEdgeDoc && cv.blocks.Exists(b => b.IsTable))
+        // (probed: it is a `table-layout: fixed` table that grows the sheet - its full-width box stands its
+        //  borders outside the content width; the same page with auto tables alone, bordered or not, keeps
+        //  the authored width, as an 800 pt sheet of a borderless two-column grid does)
+        if (cv.edgeToEdgeDoc && cv.blocks.Exists(b => b.IsTable)
+            && SafeRegex.IsMatch(cv.html, @"table-layout\s*:\s*fixed", RegexOptions.IgnoreCase))
         {
             const double A4TruePt = 210.0 / 25.4 * 72.0;   // 595.276
             var widenBase = Math.Abs(cv.pageWidth - 595.0) < 0.5 ? A4TruePt : cv.pageWidth;
@@ -300,7 +304,9 @@ internal static partial class HtmlToPdfConverter
         var traceInk = Environment.GetEnvironmentVariable("ASPOSE_TRACE_PAGEW") == "1";
         foreach (var b in cv.blocks)
         {
-            if (b.IsTable || b.IsHardBreak || b.IsHorizontalRule) continue;
+            // (a break is no ink - but for the marker of a painted or framed box that states its width and
+            //  holds no text: a box round a drawing, or an empty one)
+            if (b.IsTable || b.IsHorizontalRule || (b.IsHardBreak && !PaintsADeclaredBox(b))) continue;
             double ink;
             if (b.Pre is { } pre) ink = pre.Clips ? 0 : pre.WidestPt;
             else if (b.IsImage) ink = ImageInk(b);
@@ -312,6 +318,10 @@ internal static partial class HtmlToPdfConverter
         }
         return widest;
     }
+
+    /// <summary>The block paints or frames a box of a declared width.</summary>
+    private static bool PaintsADeclaredBox(Block b) =>
+        b.BgBoxWidthPt > 0 && (b.BackgroundColor is not null || (b.BorderColor is not null && b.BorderWidth > 0 && !b.BorderTopOnly));
 
     /// <summary>An in-flow image at its declared width plus the engine's allowance; a
     /// positioned, percent-capped or undeclared image contributes nothing.</summary>

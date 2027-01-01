@@ -28,7 +28,7 @@ internal sealed partial class PdfReader
     // images is never held twice.
     private const int MaxCachedDecodedLength = 16 << 20;
     private const int MaxDecodedCacheBytes = 128 << 20;
-    private readonly Dictionary<PdfStream, DecodedStream> _decoded = new(ReferenceEqualityComparer.Instance);
+    private Dictionary<PdfStream, DecodedStream> _decoded = new(ReferenceEqualityComparer.Instance);
     private int _decodedCacheBytes;
 
     private sealed record DecodedStream(byte[] Raw, PdfObject? Filter, PdfObject? Parms, int ObjectNumber, int Generation, byte[] Data)
@@ -124,7 +124,7 @@ internal sealed partial class PdfReader
 
         // Decrypt stream if needed (but not XRef streams or the Encrypt dict); replaced data
         // is what a writer put there, in plaintext, never the file's ciphertext.
-        if (_decryptor is not null && objectNumber > 0 && !stream.DataReplaced)
+        if (_decryptor is not null && objectNumber > 0 && !stream.DataReplaced && !IsPlainMetadata(stream.Dict))
         {
             // Check for /Crypt filter — if present, the crypt filter name overrides the default
             string? cryptFilterName = null;
@@ -144,10 +144,43 @@ internal sealed partial class PdfReader
                     cryptFilterName = "Identity";
             }
 
-            data = _decryptor.DecryptStream(data, objectNumber, generation, cryptFilterName);
+            var decrypted = _decryptor.DecryptStream(data, objectNumber, generation, cryptFilterName);
+            if (!StoredUnencrypted(stream.Dict, data, decrypted)) data = decrypted;
         }
 
         return data;
+    }
+
+    /// <summary>ISO 32000-1 7.6.3.2: with /EncryptMetadata false the document's metadata stream is stored as it is,
+    /// whatever cipher the file's other streams take - it was read through RC4 all the same, and came out as noise.</summary>
+    private bool IsPlainMetadata(PdfDictionary dict) =>
+        _decryptor is { EncryptMetadata: false } && dict.GetName("Type") == "Metadata";
+
+    /// <summary>Whether a deflated stream of an encrypted file was left out of the encryption by its producer: what
+    /// the decryption makes of its bytes is no deflate data, and the bytes as stored are - whole. Such a stream is
+    /// read as stored (a report's fonts kept their character maps so, and its header came out as control codes).</summary>
+    /// <remarks>
+    /// "No deflate data" is judged by inflating, not by the two header bytes alone: what a cipher makes of bytes
+    /// it never encrypted is noise, and one run of noise in five hundred opens like a zlib stream. Judged by
+    /// its header, such a stream was taken for an encrypted one and read as that noise.
+    /// </remarks>
+    internal static bool StoredUnencrypted(PdfDictionary dict, byte[] stored, byte[] decrypted)
+    {
+        var filter = dict.Get("Filter") is PdfArray { Count: > 0 } chain ? chain[0] : dict.Get("Filter");
+        if (filter is not PdfName { Value: "FlateDecode" or "Fl" }) return false;
+        if (!HasZlibHeader(stored)) return false;
+        if (HasZlibHeader(decrypted) && InflatesWhole(decrypted)) return false;
+        return InflatesWhole(stored);
+    }
+
+    private static bool InflatesWhole(byte[] data) =>
+        Filters.ManagedInflater.InflateAll(data, zlibWrapper: true, out var complete).Length > 0 && complete;
+
+    /// <summary>RFC 1950: the deflate method in the first byte, and the two bytes a multiple of 31.</summary>
+    private static bool HasZlibHeader(byte[] data)
+    {
+        const int deflateMethod = 8, methodMask = 0x0F, headerCheck = 31;
+        return data.Length >= 2 && (data[0] & methodMask) == deflateMethod && ((data[0] << 8) | data[1]) % headerCheck == 0;
     }
 
     /// <summary>Decode at most <paramref name="maxBytes"/> of a stream's leading content

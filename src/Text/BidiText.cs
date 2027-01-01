@@ -56,7 +56,7 @@ internal static class BidiText
             else if (IsStrongL(c) || IsDigit(c))
             {
                 // A left run swallows letters, digits, and separator chars that sit
-                // between two digits (dates 14/10/2018, sums 1,464.83, times 13:15).
+                // between two digits (dates 21/03/2031, sums 2,718.28, times 13:15).
                 while (i < n)
                 {
                     char ch = logical[i];

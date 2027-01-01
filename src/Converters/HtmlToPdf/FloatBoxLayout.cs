@@ -24,6 +24,8 @@ internal static partial class HtmlToPdfConverter
         public byte[]? Picture;                                // a loaded picture's encoded bytes (the column claim)
         public FbScale? Xform;                                 // an out-of-flow box's scale about its origin (FloatBoxTransform.cs)
         public List<FbPendingPlacement>? Pending;              // out-of-flow boxes sized by this box's height, to place again once it is known
+        public double LastChildMb;                             // the last block child's bottom margin, as the children's layout ended on it
+        public double TrailingMb;                              // that margin where it collapses through this box's bottom into the box's own
         public double ContentX => X + P.Border.L + P.Pad.L;
         public double ContentY => Y + P.Border.T + P.Pad.T;
         public double ContentW => W - P.ChromeH;
@@ -98,6 +100,7 @@ internal static partial class HtmlToPdfConverter
         var flow = new FbFlow { Collapsed = collapsedTop };
         FbWalkInline(fb, parent, el, st, cx, cw, ref cursor, bfc, flow);
         FbFlushFlow(fb, parent, flow, cx, cw, ref cursor, bfc);
+        parent.LastChildMb = flow.PendingMb;
         cursor += flow.PendingMb;
         flow.PendingMb = 0;
     }
@@ -172,7 +175,7 @@ internal static partial class HtmlToPdfConverter
     private static void FbLayoutBlockChild(FbState fb, FbBox parent, HtmlNode c, FbStyle cst, FbBoxProps p, double cx, double cw, ref double cursor, FbBfc bfc, FbFlow flow)
     {
         FbFlushFlow(fb, parent, flow, cx, cw, ref cursor, bfc);
-        if (FbForcedBreak(fb, c, "before")) FbBreakToNextSheet(fb, ref cursor, flow);
+        if (FbForcedBreak(fb, c, "before") && !FbLeadsTheDocument(c)) FbBreakToNextSheet(fb, ref cursor, flow);
         // (quirks, probed: the gap above a block is the largest adjoining margin - its own top, the
         //  pending bottom, and the margin its container already spent above ITS top when nothing
         //  separates them; a plain block passes what it spent on to its first content)
@@ -193,6 +196,13 @@ internal static partial class HtmlToPdfConverter
         {
             // an empty block: its own margins collapse together and with its neighbours
             flow.PendingMb = Math.Max(flow.PendingMb, Math.Max(p.Margin.T, p.Margin.B));
+            // (an empty block that clears - the clearfix a container closes with - still takes the flow
+            //  below the floats it clears, so the container holds them)
+            if (p.Clear != "none" && FbClearBottom(bfc, p.Clear) is var cleared && cleared > cursor + FbEpsilon)
+            {
+                cursor = cleared;
+                flow.PendingMb = 0;
+            }
             box.Y = cursor;
             parent.Kids.Add(box);
             return;
@@ -205,7 +215,7 @@ internal static partial class HtmlToPdfConverter
         }
         parent.Kids.Add(box);
         cursor = box.Y + box.H;
-        flow.PendingMb = p.Margin.B;
+        flow.PendingMb = FbCollapsedMargin(p.Margin.B, box.TrailingMb);
         flow.Collapsed = 0;
         FbApplyRelativeOffset(fb, box, c, cw, parent.P.HeightAuto ? 0 : parent.P.HeightPt);
         if (FbForcedBreak(fb, c, "after")) FbBreakToNextSheet(fb, ref cursor, flow);
@@ -259,6 +269,15 @@ internal static partial class HtmlToPdfConverter
         if (p.Positioned) fb.positioned.Push(box);
         FbLayoutChildren(fb, box, el, st, box.ContentX, contentW, ref cursor, inner, isBfc ? 0 : collapsedTop);
         if (p.Positioned) fb.positioned.Pop();
+        // (the last child's bottom margin is the box's own where nothing stands between the two - no bottom
+        //  border or padding, no stated height, no formatting context of its own: it leaves the content and
+        //  collapses with the box's bottom margin, so a paragraph closing a wrapper and the heading opening
+        //  the next one stand the larger of their margins apart, not the sum)
+        if ((fb.quirks || fb.columns) && !isBfc && p.HeightAuto && p.Border.B <= 0 && p.Pad.B <= 0 && box.LastChildMb > 0)
+        {
+            cursor -= box.LastChildMb;
+            box.TrailingMb = box.LastChildMb;
+        }
         var contentH = cursor - box.ContentY;
         if (isBfc) contentH = Math.Max(contentH, inner.Bottom() - box.ContentY);
         box.H = p.ChromeV + (p.HeightAuto ? contentH : p.HeightPt);

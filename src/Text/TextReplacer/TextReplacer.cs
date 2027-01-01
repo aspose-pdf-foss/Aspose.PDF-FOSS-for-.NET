@@ -33,6 +33,12 @@ public sealed partial class TextReplacer
     /// <see cref="TargetX"/> to keep the cross-operator replacement inside the target region.</summary>
     internal bool AllowCrossOperator { get; set; }
 
+    /// <summary>When set, Replace changes nothing and tells through <see cref="Found"/> whether it would.</summary>
+    internal bool FindOnly { get; set; }
+
+    /// <summary>Whether a <see cref="FindOnly"/> pass met the text it was asked for.</summary>
+    internal bool Found { get; private set; }
+
     /// <summary>Number of replacements made in the last Replace call.</summary>
     public int ReplacementCount => _replacementCount;
 
@@ -95,6 +101,12 @@ public sealed partial class TextReplacer
     /// per-user, yet an assignment-free replace of the same run family-preserves).</summary>
     internal string? ForcedCidFallbackFamily { get; set; }
 
+    /// <summary>The family the caller asked to stand in for a font that cannot show the replacement
+    /// (<see cref="TextEditOptions.NoCharacterAction.UseCustomReplacementFont"/>): where a run has to change
+    /// its face it changes to this one first, before the source's own family and the Times default.
+    /// Unlike <see cref="ForcedCidFallbackFamily"/> it changes no run that can keep its font.</summary>
+    internal string? PreferredSubstituteFamily { get; set; }
+
     // When a subset-glyph fallback substitutes the whole run in a different face
     // (source family / Times), record that family so the caller can report it on
     // the fragment's TextState.Font (matching the default no-character behaviour
@@ -144,6 +156,10 @@ public sealed partial class TextReplacer
     /// well beyond this), loose enough to absorb origin-vs-glyph-start rounding.</summary>
     internal double TargetXTolerance { get; set; } = 4.0;
 
+    /// <summary>How far, in points, a run may start from the place asked for and still be the run that was read there: the
+    /// rounding of its numbers. Copies of a text drawn a hair apart to make it bold stand further from one another.</summary>
+    internal const double SamePlaceTolerance = 0.05;
+
     /// <summary>
     /// When set, a substring replace inside one shown string edits only the occurrence that starts
     /// at this page-space X (within <see cref="TargetXTolerance"/>), and a string whose occurrences all
@@ -151,6 +167,15 @@ public sealed partial class TextReplacer
     /// drawn as the start of a longer run must not rewrite every "n" the run and its line hold.
     /// </summary>
     internal double? OccurrenceX { get; set; }
+
+    /// <summary>When set, an edit scoped to a place edits only text drawn on this line of the page: words fanned out from
+    /// one point share their place and differ by its direction alone.</summary>
+    internal SourceLine? TargetLine { get; set; }
+
+    /// <summary>When true, a level line is told by the baseline of <see cref="TargetLine"/> in place of
+    /// <see cref="TargetY"/>: a text's position stands at its descent, which a large text or a deep face puts further off
+    /// its baseline than the next line of a small one.</summary>
+    internal bool OnTargetBaseline { get; set; }
 
     /// <summary>
     /// When true, a text-showing operator matches only if its entire shown text
@@ -209,6 +234,9 @@ public sealed partial class TextReplacer
         if (string.IsNullOrEmpty(search) && !MatchAnyOperator) return;
         _isRegex = isRegex;
         _regexPattern = isRegex ? new Regex(search, RegexOptions.None, RegexManager.MatchTimeout) : null;
+        // The text of a fragment keeps its no-break spaces; the runs of the page are read here with plain ones.
+        if (IsScopedToAPlace && !isRegex) search = search.Replace('\u00A0', ' ');
+        page.TakeInheritedResources();
         var reader = page.Reader;
         var processedXObjects = new HashSet<int>();
         // Operators held in Contents - added there, or read and kept - are the page's content as the caller
@@ -271,6 +299,7 @@ public sealed partial class TextReplacer
             foreach (var page in document.Pages)
             {
                 if (ReplaceFirstOnly && _replacementCount > 0) break;
+                page.TakeInheritedResources();
                 var reader = page.Reader;
 
                 // Walk page content first; XObjects are recursed via /Do.

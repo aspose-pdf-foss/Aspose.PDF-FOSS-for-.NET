@@ -41,7 +41,7 @@ public sealed partial class TextFragmentAbsorber
         bf.width = (run.Width > 0 ? run.Width : EstimateWidth(run.Text, run.FontSize)) * run.HScaling;
         // The box ends at the last glyph's advance: the character spacing that
         // follows it - and the word spacing too when that glyph is a space - is
-        // pen movement, not text. The expected box for "CHANCEN ERGREIFEN!"
+        // pen movement, not text. The expected box for "BOOTE BEREITHALTEN!"
         // at Tc -0.02 is 0.32 pt WIDER than the pen advance, and a justified
         // line's trailing space contributes no Tw to its box.
         if (run.Width > 0 && run.Text.Length > 0)

@@ -188,8 +188,11 @@ internal static partial class SvgToPdfConverter
         // target bounding box (about the bbox origin). User-space content
         // anchors at the TILE origin (the tile establishes the content
         // coordinate system, as browsers place it).
+        // A viewBox maps the content onto the tile instead, patternContentUnits aside.
         string contentPrefix = "";
-        if (pat.GetAttribute("patternContentUnits") == "objectBoundingBox")
+        if (PatternViewBox(pat, tw, th) is { } vb)
+            contentPrefix = $"{F(vb[0])} 0 0 {F(vb[3])} {F(tx + vb[4])} {F(ty + vb[5])} cm\n";
+        else if (pat.GetAttribute("patternContentUnits") == "objectBoundingBox")
             contentPrefix = $"{F(bbox[2])} 0 0 {F(bbox[3])} {F(bbox[0])} {F(bbox[1])} cm\n";
         else if (tx != 0 || ty != 0) contentPrefix = $"1 0 0 1 {F(tx)} {F(ty)} cm\n";
 
@@ -227,6 +230,18 @@ internal static partial class SvgToPdfConverter
         return name;
     }
 
+    /// <summary>The matrix a pattern's viewBox maps its content onto a tile of the given size by (the tile's own corner
+    /// aside); null when it states no usable viewBox.</summary>
+    private static double[]? PatternViewBox(XmlElement pat, double tileWidth, double tileHeight)
+    {
+        var parts = pat.GetAttribute("viewBox").Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 4) return null;
+        double vbW = ParseLength(parts[2]), vbH = ParseLength(parts[3]);
+        if (vbW <= 0 || vbH <= 0) return null;
+        return ViewBoxMatrix(tileWidth, tileHeight, ParseLength(parts[0]), ParseLength(parts[1]), vbW, vbH,
+            pat.GetAttribute("preserveAspectRatio"));
+    }
+
     private static void RenderImage(XmlElement elem, Ctx ctx, Dictionary<string, string> style, double[] ctm)
     {
         var href = Href(elem);
@@ -245,7 +260,7 @@ internal static partial class SvgToPdfConverter
             RegexOptions.Singleline | RegexOptions.IgnoreCase);
         if (dataUri.Success)
         {
-            try { data = System.Convert.FromBase64String(dataUri.Groups[2].Value.Trim()); }
+            try { data = HtmlToPdfConverter.Base64Payload(dataUri.Groups[2].Value.Trim()); }
             catch (FormatException) { return; }
         }
         else if (!href.StartsWith("http", StringComparison.OrdinalIgnoreCase) && ctx.BaseDir is not null)
@@ -291,7 +306,7 @@ internal static partial class SvgToPdfConverter
         var sb = ctx.Surface.Sb;
         sb.Append("q\n");
         ApplyTransform(elem, sb, ctm);
-        var opacity = ParseOpacity(style.GetValueOrDefault("opacity"));
+        var opacity = UnderItsGroups(ctx, ParseOpacity(style.GetValueOrDefault("opacity")));
         if (opacity < 0.999)
             sb.Append($"/{RegisterAlphaGs(ctx, opacity, opacity)} gs\n");
         // In the y-down user space the image box top is at dy; the unit image square
@@ -312,7 +327,7 @@ internal static partial class SvgToPdfConverter
         try
         {
             text = parameters.IndexOf(";base64", StringComparison.OrdinalIgnoreCase) >= 0
-                ? Encoding.UTF8.GetString(System.Convert.FromBase64String(payload.Trim()))
+                ? Encoding.UTF8.GetString(HtmlToPdfConverter.Base64Payload(payload.Trim()))
                 : Uri.UnescapeDataString(payload);
         }
         catch (FormatException)
@@ -450,6 +465,10 @@ internal static partial class SvgToPdfConverter
             href = el.GetAttribute("xlink:href");
         return href;
     }
+
+    /// <summary>A paint's opacity as its state is to say it: an opaque paint sets no state and keeps the one its
+    /// groups set; one that states an opacity sets its own, which then holds the groups' share as well.</summary>
+    private static double UnderItsGroups(Ctx ctx, double alpha) => alpha < 1 ? alpha * ctx.GroupAlpha : alpha;
 
     private static double ParseOpacity(string? v)
     {

@@ -119,7 +119,12 @@ public partial class TextAnnotation : MarkupAnnotation
     /// outlines stay black. A note without /C has no colour of its own: its body
     /// stays the stream's white, so flattened on a page it shows nothing, as
     /// the reference flattens it, instead of a black bar.</summary>
-    public override void UpdateAppearances()
+    public override void UpdateAppearances() => GenerateIconAppearance(atTop: false);
+
+    /// <summary>The icon appearance, with the icon in the box's lower-left corner - the appearance the annotation
+    /// keeps - or, <paramref name="atTop"/>, in its upper-left: a note that carries no appearance is shown by a
+    /// viewer with its icon at the rectangle's upper-left corner, and flattened it stays where it was shown.</summary>
+    internal void GenerateIconAppearance(bool atTop)
     {
         var rect = Rect;
         if (rect is null) return;
@@ -148,6 +153,10 @@ public partial class TextAnnotation : MarkupAnnotation
         {
             wrapped = content;
         }
+        var lift = atTop ? h - Math.Min(iconPt, Math.Min(w, h)) : 0;
+        if (lift > 0)
+            wrapped = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "q\n1 0 0 1 0 {0:0.####} cm\n{1}\nQ\n", lift, wrapped);
         var data = System.Text.Encoding.ASCII.GetBytes(wrapped);
         SetNormalAppearance(data, new Rectangle(0, 0, w, h));
     }

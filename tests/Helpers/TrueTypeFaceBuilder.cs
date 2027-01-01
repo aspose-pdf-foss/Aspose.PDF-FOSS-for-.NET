@@ -48,6 +48,31 @@ internal static class TrueTypeFaceBuilder
         return PdfBuilder.AssembleTrueTypeFont(tables);
     }
 
+    /// <summary>The minimal face whose glyphs of the capitals (and the bracket after them) stand for the Hebrew
+    /// letters, alef to tav: lower-case Latin, digits and Hebrew in one face.</summary>
+    internal static byte[] WithHebrewLetters()
+    {
+        var tables = Tables(PdfBuilder.BuildMinimalTrueTypeFont());
+        (int First, int Last, int Glyph)[] groups =
+            [(FirstChar, 'A' - 1, 1), ('Z' + 2, LastChar, 'Z' + 3 - FirstChar), (0x5D0, 0x5EA, 'A' + 1 - FirstChar)];
+        var cmap = new byte[12 + 16 + 12 * groups.Length];
+        Put16(cmap, 2, 1);
+        Put16(cmap, 4, WindowsPlatform);
+        Put16(cmap, 6, UnicodeFullEncoding);
+        Put32(cmap, 8, 12);
+        Put16(cmap, 12, 12);
+        Put32(cmap, 16, 16 + 12 * groups.Length);
+        Put32(cmap, 24, groups.Length);
+        for (var i = 0; i < groups.Length; i++)
+        {
+            Put32(cmap, 28 + 12 * i, groups[i].First);
+            Put32(cmap, 32 + 12 * i, groups[i].Last);
+            Put32(cmap, 36 + 12 * i, groups[i].Glyph);
+        }
+        tables["cmap"] = cmap;
+        return PdfBuilder.AssembleTrueTypeFont(tables);
+    }
+
     /// <summary>The minimal face with each listed character's glyph advancing by its own width (the others by
     /// 500 units), every character mapped by one (1,0) format 0 table - a Macintosh byte table, which keys the
     /// printable ASCII characters by their codes - and no Unicode one.</summary>

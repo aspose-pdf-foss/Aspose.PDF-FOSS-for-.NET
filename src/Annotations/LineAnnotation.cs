@@ -236,6 +236,29 @@ public partial class LineAnnotation : MarkupAnnotation
         return (px + dx / len * dist, py + dy / len * dist);
     }
 
+    /// <summary>A closed arrow head is an equilateral triangle: each side nine line widths, its tip on the vertex
+    /// (the head viewers draw - wings 9.0 pt from the tip, 60 degrees apart, on a 1 pt polyline).</summary>
+    private const double ClosedArrowSide = 9.0;
+    private const double ClosedArrowHalfAngle = System.Math.PI / 6;
+
+    /// <summary>An arrow head at (tipX,tipY) pointing away from (fromX,fromY), closed across its wings: filled
+    /// and stroked when <paramref name="fill"/> is set, stroked alone otherwise.</summary>
+    internal static void DrawClosedArrowHead(Content.ContentStreamBuilder b,
+        double fromX, double fromY, double tipX, double tipY, double w, bool fill)
+    {
+        double dx = tipX - fromX, dy = tipY - fromY;
+        double len = System.Math.Sqrt(dx * dx + dy * dy);
+        if (len < 1e-9) return;
+        double ux = dx / len, uy = dy / len;
+        double vx = -uy, vy = ux;
+        double back = ClosedArrowSide * w * System.Math.Cos(ClosedArrowHalfAngle), half = ClosedArrowSide * w * System.Math.Sin(ClosedArrowHalfAngle);
+        b.MoveTo(tipX - back * ux - half * vx, tipY - back * uy - half * vy);
+        b.LineTo(tipX, tipY);
+        b.LineTo(tipX - back * ux + half * vx, tipY - back * uy + half * vy);
+        b.ClosePath();
+        if (fill) b.FillAndStroke(); else b.Stroke();
+    }
+
     // Stroke an open-V arrow head at (tipX,tipY) pointing away from (fromX,fromY).
     internal static void DrawOpenArrowHead(Content.ContentStreamBuilder b,
         double fromX, double fromY, double tipX, double tipY, double w)
@@ -327,6 +350,9 @@ public partial class LineAnnotation : MarkupAnnotation
         set => Dict.Set("CP", new PdfName(value == CaptionPosition.Top ? "Top" : "Inline"));
     }
 
+    /// <summary>A colour's components are bytes; a PDF colour array holds them as shares of one.</summary>
+    private const double ColorByteScale = 255.0;
+
     /// <summary>Interior fill colour for the line's endings (/IC entry).</summary>
     public new Color? InteriorColor
     {
@@ -342,9 +368,9 @@ public partial class LineAnnotation : MarkupAnnotation
         {
             if (value is null) { Dict.Remove("IC"); return; }
             var arr = new PdfArray();
-            arr.Add(new PdfReal(value.R));
-            arr.Add(new PdfReal(value.G));
-            arr.Add(new PdfReal(value.B));
+            arr.Add(new PdfReal(value.R / ColorByteScale));
+            arr.Add(new PdfReal(value.G / ColorByteScale));
+            arr.Add(new PdfReal(value.B / ColorByteScale));
             Dict.Set("IC", arr);
         }
     }

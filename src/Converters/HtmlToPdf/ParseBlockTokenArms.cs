@@ -16,13 +16,14 @@ internal static partial class HtmlToPdfConverter
             // The UA sheet gives sub and sup `font-size: smaller`, which steps the size down
             // one place on the scale. Unlike <small> this cannot be a whole-block promotion:
             // the size belongs to the marked text only, and the text after the end tag is the
-            // block's own size again — so it opens a RUN the close tag ends.
-            pb.openSubSupRuns.Push(pb.currentText.Length);
+            // block's own size again — so it opens a RUN the close tag ends. A size the sheet
+            // gives the element (`sup { font-size: 8.5px }`) is the run's instead.
+            pb.openSubSupRuns.Push((pb.currentText.Length, tok.IsSelfClosing ? 0 : SheetInlineFontSizePt(pb, tok)));
         else if (pb.tagCmp is "span" or "font")
         {
             ParseSpanOrFontTag(pb, tok);
         }
-        else if (pb.tagCmp is "label")
+        else if (IsInlineTextBox(pb.tagCmp))
         {
             // A label is an inline box like a span, and the reference styles it the
             // same way, but it owns none of a span's block behaviour (the display:block
@@ -41,25 +42,19 @@ internal static partial class HtmlToPdfConverter
                 pb.openAnchors.Push((pb.currentText.Length, href));
             // The sheet's `a { color; font-family }` rule dresses the anchor's run the way a
             // <font color face> would (probed: `a { color: pink; font-family: 'Arial Black' }`
-            // draws the anchor ArialBlack 12 #ffc0cb at its UA size); the close restores it.
+            // draws the anchor ArialBlack 12 #ffc0cb at its UA size). It is a run of the anchor's
+            // own extent: a link within a sentence stays on the sentence's line.
             if (pb.browserUa && !tok.IsSelfClosing && pb.css is not null
                 && pb.css.TryGetValue("a", out var uaARule))
             {
-                var aTop = pb.styleStack.Peek();
                 string? aFam = null; Color? aFore = null;
                 if (uaARule.TryGetValue("font-family", out var aFamDecl)
                     && FirstFontFamily(aFamDecl) is { Length: > 0 } aFamName && WinMetricsFor(aFamName) is not null)
                     aFam = aFamName;
-                if (uaARule.TryGetValue("color", out var aColDecl) && ParseCssColor(aColDecl.Trim()) is { } aCol)
+                if (uaARule.TryGetValue("color", out var aColDecl) && ParseCssColor(StripImportant(aColDecl).Trim()) is { } aCol)
                     aFore = aCol;
                 if (aFam is not null || aFore is not null)
-                {
-                    Flush(pb, pb.controlBoxes, pb.uaBlockRhythm, pb.articleRhythm, pb.spanPtTypography, aTop);
-                    pb.uaFontSaves.Push((aTop.FontSize, aTop.ForeColor, aTop.FontFamily));
-                    pb.uaAnchorFrames++;
-                    if (aFam is not null) aTop.FontFamily = aFam;
-                    if (aFore is not null) aTop.ForeColor = aFore;
-                }
+                    pb.openAnchorDress.Push((pb.currentText.Length, aFore, aFam));
             }
         }
     }

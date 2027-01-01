@@ -71,6 +71,8 @@ internal static partial class HtmlToPdfConverter
         {
             if (mt.whiteSpans.Pop()) mt.mps.whiteDepth = Math.Max(0, mt.mps.whiteDepth - 1);
             if (mt.floatSpans.Count > 0 && mt.floatSpans.Pop()) mt.floatDepth = Math.Max(0, mt.floatDepth - 1);
+            if (mt.leadFloatDepth > 0) mt.leadFloatDepth--;
+            if (mt.underlineSpans.Count > 0 && mt.underlineSpans.Pop()) mt.mps.underlineDepth = Math.Max(0, mt.mps.underlineDepth - 1);
             // report cells: the span's typography ends here - and a UA cell's span styles what it
             // CONTAINS (probed on the cheque: an 8 px span's neighbour draws at the cell's 14 px)
             if ((mt.reportCells || mt.stdSerif) && mt.spanSaves.Count > 0 && mt.mps.cell is not null)

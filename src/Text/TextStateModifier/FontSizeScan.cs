@@ -47,7 +47,7 @@ internal sealed partial class TextStateModifier
                         var strBytes = t.BytesValue;
                         if (strBytes is not null)
                         {
-                            arrTexts.Append(DecodeTextString(strBytes, fz.currentToUnicode));
+                            arrTexts.Append(DecodeTextString(strBytes, fz.currentToUnicode, fz.currentCodes));
                             arrStringCount++;
                         }
                     }

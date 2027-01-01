@@ -46,6 +46,8 @@ internal static partial class HtmlToPdfConverter
     private sealed class FbFace
     {
         public string Family = "";
+        public int Weight = RegularWeight;                   // the weight and slope its rule declares it for
+        public bool Italic;
         public byte[] Ttf = null!;
         public Text.GlyphOutlineParser Glyphs = null!;
         public Text.TrueTypeParser Metrics = null!;
@@ -57,7 +59,8 @@ internal static partial class HtmlToPdfConverter
     private sealed class FbSheet
     {
         public List<FbSheetRule> Rules = new();
-        public Dictionary<string, FbFace> Faces = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, List<FbFace>> Faces = new(StringComparer.OrdinalIgnoreCase);   // a family's faces, in sheet order
+        public int FaceCount;
         public Dictionary<HtmlNode, Dictionary<string, string>> Computed = new();
         public Dictionary<HtmlNode, Dictionary<string, string>> Generated = new();   // a ::before / ::after node's declarations
         public HashSet<HtmlNode> GeneratedDone = new();
@@ -312,7 +315,9 @@ internal static partial class HtmlToPdfConverter
                 }
                 i = j;
                 if (name is "before" or "after") { rule.PseudoElement = name; continue; }
-                if (name is "first-line" or "first-letter" or "selection" or "placeholder") { rule.Unsupported = true; continue; }
+                // (a first letter's rule is kept for the one thing read off it: the case it states - TextTransformStages.cs)
+                if (name == "first-letter") { rule.PseudoElement = name; continue; }
+                if (name is "first-line" or "selection" or "placeholder") { rule.Unsupported = true; continue; }
                 (part.Pseudos ??= new List<string>()).Add(arg.Length > 0 ? name + "(" + arg + ")" : name);
                 continue;
             }
@@ -344,14 +349,19 @@ internal static partial class HtmlToPdfConverter
         return j;
     }
 
-    /// <summary>An @font-face block: its family and the first program the page's folder holds (a
-    /// WOFF is unwrapped; EOT, SVG and CFF programs are passed over).</summary>
+    /// <summary>An @font-face block: its family, the weight and slope it stands for, and the first program the page
+    /// carries (a WOFF is unwrapped; EOT and SVG programs are passed over). The first rule of a family, weight and
+    /// slope stands.</summary>
     private static void FbReadFontFace(FbSheet sheet, string body)
     {
         var (decls, _) = FbParseDecls(body);
         if (!decls.TryGetValue("font-family", out var famRaw) || !decls.TryGetValue("src", out var src)) return;
         var family = famRaw.Trim().Trim('"', '\'');
-        if (family.Length == 0 || sheet.Faces.ContainsKey(family)) return;
+        if (family.Length == 0) return;
+        var weight = FbFaceWeight(decls);
+        var italic = decls.TryGetValue("font-style", out var slope)
+            && (slope.Trim().StartsWith("italic", StringComparison.OrdinalIgnoreCase) || slope.Trim().StartsWith("oblique", StringComparison.OrdinalIgnoreCase));
+        if (sheet.Faces.TryGetValue(family, out var known) && known.Exists(f => f.Weight == weight && f.Italic == italic)) return;
         foreach (Match u in SafeRegex.Matches(src, @"url\(\s*[""']?([^)""']+?)[""']?\s*\)", RegexOptions.IgnoreCase))
         {
             var url = u.Groups[1].Value.Trim();
@@ -360,18 +370,47 @@ internal static partial class HtmlToPdfConverter
             if (lower.Contains(".eot") || lower.Contains(".svg") || lower.StartsWith("http:") || lower.StartsWith("https:") || lower.StartsWith("//")) continue;
             var bytes = LoadConverterImage(url, sheet.Options);
             if (bytes is null || bytes.Length < 12) continue;
-            var sfnt = TryReadWoff(bytes) ?? (bytes[0] == 0x00 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00 ? bytes : null);
+            var sfnt = TryReadWoff(bytes) ?? (FbIsFontProgram(bytes) ? bytes : null);
             if (sfnt is null) continue;
             try
             {
                 var metrics = new Text.TrueTypeParser(sfnt);
                 metrics.Parse();
-                var face = new FbFace { Family = family, Ttf = sfnt, Glyphs = new Text.GlyphOutlineParser(sfnt), Metrics = metrics, Res = "FF" + (sheet.Faces.Count + 1) };
-                sheet.Faces[family] = face;
+                var face = new FbFace
+                {
+                    Family = family, Weight = weight, Italic = italic, Ttf = sfnt, Glyphs = new Text.GlyphOutlineParser(sfnt),
+                    Metrics = metrics, Res = "FF" + ++sheet.FaceCount,
+                };
+                if (known is null) sheet.Faces[family] = known = new List<FbFace>();
+                known.Add(face);
                 return;
             }
             catch { /* an unreadable program: try the next source */ }
         }
+    }
+
+    /// <summary>An OpenType program as it stands: TrueType outlines (version 1.0) or PostScript ones ('OTTO').</summary>
+    private static bool FbIsFontProgram(byte[] bytes) =>
+        (bytes[0] == 0x00 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00) || Text.FontProgramFlavour.IsOpenTypeCff(bytes);
+
+    /// <summary>The weight an @font-face rule stands for: its number, `bold`, or the regular one.</summary>
+    private static int FbFaceWeight(Dictionary<string, string> decls)
+    {
+        if (!decls.TryGetValue("font-weight", out var raw)) return RegularWeight;
+        var first = raw.Trim().Split(' ')[0];
+        if (first.Equals("bold", StringComparison.OrdinalIgnoreCase)) return BoldWeight;
+        return int.TryParse(first, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var weight)
+            ? weight : RegularWeight;
+    }
+
+    /// <summary>The face of a sheet's family that draws a weight and slope: of those with the slope (of them all when
+    /// none has it) the one nearest in weight, the first declared of two as near.</summary>
+    private static FbFace FbSheetFace(List<FbFace> faces, bool bold, bool italic)
+    {
+        if (faces.Count == 1) return faces[0];
+        var sloped = faces.FindAll(f => f.Italic == italic);
+        var target = bold ? BoldWeight : RegularWeight;
+        return (sloped.Count > 0 ? sloped : faces).OrderBy(f => Math.Abs(f.Weight - target)).First();
     }
 
     // ── matching and the cascade ─────────────────────────────────────────────────────────────
@@ -379,7 +418,7 @@ internal static partial class HtmlToPdfConverter
     private static bool FbPartMatches(FbSelPart p, HtmlNode el)
     {
         if (el.Tag.Length == 0) return false;
-        if (p.Tag is not null && !p.Tag.Equals(el.Tag, StringComparison.OrdinalIgnoreCase)) return false;
+        if (p.Tag is not null && !p.Tag.Equals(FbSelectorTag(el), StringComparison.OrdinalIgnoreCase)) return false;
         if (p.Id is not null && !(el.Attrs is not null && el.Attrs.TryGetValue("id", out var id) && id.Trim() == p.Id)) return false;
         if (p.Classes is not null)
         {
@@ -415,17 +454,16 @@ internal static partial class HtmlToPdfConverter
         var paren = ps.IndexOf('(');
         var name = paren < 0 ? ps : ps[..paren];
         var arg = paren < 0 ? "" : ps[(paren + 1)..^1].Trim();
-        var siblings = FbElementSiblings(el);
-        var index = siblings.IndexOf(el);
+        // (the siblings are listed only for a pseudo-class that counts them, and once a parent - see FbElementSiblings)
         switch (name)
         {
-            case "first-child": return index == 0;
-            case "last-child": return index == siblings.Count - 1;
-            case "only-child": return siblings.Count == 1;
-            case "first-of-type": return FbTypeIndex(siblings, el) == 0;
-            case "last-of-type": return FbTypeIndex(siblings, el) == FbTypeCount(siblings, el) - 1;
-            case "nth-child": return FbNthMatches(arg, index + 1);
-            case "nth-of-type": return FbNthMatches(arg, FbTypeIndex(siblings, el) + 1);
+            case "first-child": return FbElementIndex(el) == 0;
+            case "last-child": return FbElementIndex(el) == FbElementSiblings(el).Count - 1;
+            case "only-child": return FbElementSiblings(el).Count == 1;
+            case "first-of-type": return FbTypeIndex(FbElementSiblings(el), el) == 0;
+            case "last-of-type": return FbTypeIndex(FbElementSiblings(el), el) == FbTypeCount(FbElementSiblings(el), el) - 1;
+            case "nth-child": return FbNthMatches(arg, FbElementIndex(el) + 1);
+            case "nth-of-type": return FbNthMatches(arg, FbTypeIndex(FbElementSiblings(el), el) + 1);
             case "root": return el.Parent is null || el.Parent.Tag.Length == 0;
             case "empty": return el.Children.Count == 0;
             case "link": return el.Tag == "a" && el.Attrs is not null && el.Attrs.ContainsKey("href");
@@ -436,12 +474,39 @@ internal static partial class HtmlToPdfConverter
         }
     }
 
+    /// <summary>The element children of an element's parent, the element among them. The list is read once a
+    /// parent and kept on it with each child's place - a rule that counts siblings is asked of every child, and
+    /// listing the children anew for each made a parent of forty thousand rows cost its square; a parent whose
+    /// children have changed in number since is listed again.</summary>
     private static List<HtmlNode> FbElementSiblings(HtmlNode el)
     {
+        if (el.Parent is not { } parent) return new List<HtmlNode> { el };
+        if (parent.FbElements is { } listed && parent.FbElementsOf == parent.Children.Count) return listed;
         var list = new List<HtmlNode>();
-        if (el.Parent is null) { list.Add(el); return list; }
-        foreach (var c in el.Parent.Children) if (c.Tag.Length > 0) list.Add(c);
+        foreach (var c in parent.Children)
+        {
+            // (text is no element, and neither is the box a ::before or ::after rule generated)
+            if (c.Tag.Length == 0 || c.Tag.StartsWith("::", StringComparison.Ordinal)) continue;
+            c.FbElementAt = list.Count;
+            list.Add(c);
+        }
+        parent.FbElements = list;
+        parent.FbElementsOf = parent.Children.Count;
         return list;
+    }
+
+    /// <summary>An element's place among its parent's element children.</summary>
+    private static int FbElementIndex(HtmlNode el)
+    {
+        FbElementSiblings(el);
+        return el.Parent is null ? 0 : el.FbElementAt;
+    }
+
+    private sealed partial class HtmlNode
+    {
+        public List<HtmlNode>? FbElements;                     // its element children, as last listed (FbElementSiblings)
+        public int FbElementsOf = -1;                          // …when it had this many children
+        public int FbElementAt = -1;                           // this node's place in its parent's list
     }
 
     private static int FbTypeIndex(List<HtmlNode> siblings, HtmlNode el)
@@ -486,13 +551,13 @@ internal static partial class HtmlToPdfConverter
             case '+':
             {
                 var sib = FbElementSiblings(el);
-                var ix = sib.IndexOf(el);
+                var ix = FbElementIndex(el);
                 return ix > 0 && FbSelectorMatches(parts, i - 1, sib[ix - 1]);
             }
             case '~':
             {
                 var sib = FbElementSiblings(el);
-                var ix = sib.IndexOf(el);
+                var ix = FbElementIndex(el);
                 for (var k = ix - 1; k >= 0; k--) if (FbSelectorMatches(parts, i - 1, sib[k])) return true;
                 return false;
             }
@@ -560,9 +625,15 @@ internal static partial class HtmlToPdfConverter
     }
 
     /// <summary>The keys an element's rules are filed under: any element, its tag, its id, each of its classes.</summary>
+    /// <summary>The tag the sheet's selectors see: an inline drawing's placeholder picture is still the page's `svg`
+    /// element (`svg { display: block }` stands it on no line of text, as in Chrome).</summary>
+    private static string FbSelectorTag(HtmlNode el)
+        => el.Tag.Equals("img", StringComparison.OrdinalIgnoreCase) && el.Attrs is not null
+            && el.Attrs.TryGetValue("src", out var src) && src.StartsWith(FbInlineSvgScheme, StringComparison.Ordinal) ? "svg" : el.Tag;
+
     private static List<string> FbRuleKeys(HtmlNode el)
     {
-        var keys = new List<string> { "", el.Tag.ToLowerInvariant() };
+        var keys = new List<string> { "", FbSelectorTag(el).ToLowerInvariant() };
         if (el.Attrs is null) return keys;
         if (el.Attrs.TryGetValue("id", out var id)) keys.Add("#" + id.Trim());
         if (el.Attrs.TryGetValue("class", out var cls))
@@ -624,23 +695,27 @@ internal static partial class HtmlToPdfConverter
         foreach (var which in new[] { "before", "after" })
         {
             var decls = FbCascade(sheet, el, which);
-            if (!decls.TryGetValue("content", out var content) || FbGeneratedText(content, el) is not { Length: > 0 } text) continue;
+            if (!decls.TryGetValue("content", out var content) || FbGeneratedText(content, el) is not { } text) continue;
+            // (an empty string still makes the box - `content: ''` is the clearing pseudo-element's usual spelling)
             var node = new HtmlNode { Tag = "::" + which, Parent = el };
-            node.Children.Add(new HtmlNode { Text = text, Parent = node });
+            if (text.Length > 0) node.Children.Add(new HtmlNode { Text = text, Parent = node });
             sheet.Generated[node] = decls;
             if (which == "before") el.Children.Insert(0, node); else el.Children.Add(node);
         }
     }
 
     /// <summary>A `content` value as text: quoted strings (CSS escapes decoded) and attr() parts
-    /// concatenated; null for none / normal / anything else.</summary>
+    /// concatenated - empty for an empty string, which still generates its box; null for none / normal /
+    /// anything else.</summary>
     private static string? FbGeneratedText(string content, HtmlNode el)
     {
         var v = content.Trim();
         if (v.Length == 0 || v.Equals("none", StringComparison.OrdinalIgnoreCase) || v.Equals("normal", StringComparison.OrdinalIgnoreCase)) return null;
         var sb = new StringBuilder();
+        var parts = 0;
         foreach (var groups in SafeRegex.Matches(v, @"""((?:[^""\\]|\\.)*)""|'((?:[^'\\]|\\.)*)'|attr\(\s*([\w-]+)\s*\)").Select(m => m.Groups))
         {
+            parts++;
             if (groups[3].Success)
             {
                 if (el.Attrs is not null && el.Attrs.TryGetValue(groups[3].Value, out var av)) sb.Append(av);
@@ -650,7 +725,7 @@ internal static partial class HtmlToPdfConverter
             sb.Append(SafeRegex.Replace(s, @"\\([0-9a-fA-F]{1,6})\s?|\\(.)", e =>
                 e.Groups[1].Success ? char.ConvertFromUtf32(System.Convert.ToInt32(e.Groups[1].Value, 16)) : e.Groups[2].Value));
         }
-        return sb.Length > 0 ? sb.ToString() : null;
+        return parts > 0 ? sb.ToString() : null;
     }
 
     // ── the sheet's faces ────────────────────────────────────────────────────────────────────

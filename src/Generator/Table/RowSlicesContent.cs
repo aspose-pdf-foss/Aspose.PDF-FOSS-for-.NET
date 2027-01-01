@@ -29,8 +29,8 @@ public partial class Table
         slc.pageImages = new List<(byte[] data, Rectangle rect)>();
         slc.pageBlocks = new List<(ReservedBlock block, ReservedPart part, Rectangle rect)>();
         slc.pageGraphs = new List<byte[]>();
-        slc.pageFootnotes = _measureOnly
-            ? null : new List<(Note note, double x, double baseline, double size)>();
+        // (a measuring pass lists them too: the flow asks it which notes a table's first page raises)
+        slc.pageFootnotes = new List<(Note note, double x, double baseline, double size)>();
         slc.macroSwaps = SubstitutePageMacros(slices);
         slc.builder.SaveState();
         if (CornerRadii is not null && BackgroundColor is not null && slices.Count > 0)

@@ -69,9 +69,9 @@ public class AutoTagMarkedTextTests
     private const string RightToLeftLine =
         "BT /F2 1 Tf -0.278 Tc 0.278 Tw 16 0 0 16 178.807 551.97 Tm <0003> Tj\n"
         + "/Span << /ActualText <FEFF200F> >> BDC 0.278 0 Td <0003> Tj EMC <001D> Tj ET\n"
-        + "BT /F1 1 Tf 0 Tc 0 Tw 16 0 0 16 188.58 551.97 Tm (Audi) Tj ET\n"
-        + "BT /F1 1 Tf 16 0 0 16 224.127 551.97 Tm ( for the original kits of the car) Tj ET\n"
-        + "BT /F1 1 Tf 16 0 0 16 221.189 532.77 Tm (4M0.051.790.H and 4M0.051.790.E) Tj ET\n";
+        + "BT /F1 1 Tf 0 Tc 0 Tw 16 0 0 16 188.58 551.97 Tm (Boat) Tj ET\n"
+        + "BT /F1 1 Tf 16 0 0 16 224.127 551.97 Tm ( for the original kits of the oar) Tj ET\n"
+        + "BT /F1 1 Tf 16 0 0 16 221.189 532.77 Tm (7R3.264.815.K and 7R3.264.815.N) Tj ET\n";
 
     [Fact]
     public void AColonShownBeforeItsWordWithAPenStoppingShortOfItsGlyphIsTheLinesText()
@@ -80,7 +80,7 @@ public class AutoTagMarkedTextTests
         var text = Text(doc.TaggedContent.StructTreeRootElement);
 
         Assert.Contains(":", text);
-        Assert.Contains("Audi", text);
+        Assert.Contains("Boat", text);
     }
 
     // A table of contents as a report generator writes it: the page's space flipped, the text scaled by -100 % across and
@@ -96,15 +96,15 @@ public class AutoTagMarkedTextTests
     {
         var content = "q 1 0 0 -1 0 792 cm -100 Tz q 1 0 0 1 72 72 cm\n"
                       + "q 1 0 0 1 16 30 cm BT 0 0.498 0.125 rg /F1 -22 Tf 0 20 Td (Table of contents) Tj ET Q\n"
-                      + ContentsLine(82.12, "Field Report", "Page 1") + ContentsLine(99.13, "Soil Variability 10/9/2013", "Page 2")
-                      + ContentsLine(116.14, "Yield Report 7/9/2013", "Page 3") + ContentsLine(133.15, "Soil Map", "Page 4")
+                      + ContentsLine(82.12, "Field Report", "Page 1") + ContentsLine(99.13, "Rain Variability 11/8/2031", "Page 2")
+                      + ContentsLine(116.14, "Yield Report 8/8/2031", "Page 3") + ContentsLine(133.15, "Soil Map", "Page 4")
                       + "Q Q\n";
         using var doc = Tag(Build(content));
         var text = Text(doc.TaggedContent.StructTreeRootElement);
 
         Assert.Contains("Table of contents", text);
         Assert.Contains("Field Report", text);
-        Assert.Contains("Soil Variability 10/9/2013", text);
+        Assert.Contains("Rain Variability 11/8/2031", text);
         Assert.Contains("Page 4", text);
     }
 }

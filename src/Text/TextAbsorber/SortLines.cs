@@ -10,7 +10,7 @@ public sealed partial class TextAbsorber
     /// <summary>Each line's tracked runs - those lying wholly inside it - in recording order. The lines
     /// partition the page's text, so a run is found among the line starts by its offset, instead of every
     /// line walking every run of the page.</summary>
-    private List<RunSpan>[] SpansByLine(string[] lines, int textStartOffset)
+    private List<RunSpan>[] SpansByLine(string[] lines, int textStartOffset, bool stated)
     {
         var starts = new int[lines.Length];
         var byLine = new List<RunSpan>[lines.Length];
@@ -21,7 +21,7 @@ public sealed partial class TextAbsorber
             off += lines[i].Length + 1;
             byLine[i] = new List<RunSpan>();
         }
-        foreach (var s in _pageRunSpans)
+        foreach (var s in _pageRunSpans.Where(span => span.Stated == stated))
         {
             var i = Array.BinarySearch(starts, s.Offset);
             if (i < 0) i = ~i - 1;
@@ -44,8 +44,9 @@ public sealed partial class TextAbsorber
         sl.pageText = _text.ToString(sl.textStartOffset, _text.Length - sl.textStartOffset);
         sl.lines = sl.pageText.Split('\n');
 
-        sl.lineSpans = SpansByLine(sl.lines, sl.textStartOffset);
-        sl.rtlMultiSpan = HasRtlMultiSpanLine(sl.lines, sl.lineSpans);
+        sl.lineSpans = SpansByLine(sl.lines, sl.textStartOffset, stated: false);
+        sl.statedSpans = SpansByLine(sl.lines, sl.textStartOffset, stated: true);
+        sl.rtlMultiSpan = HasRtlMultiSpanLine(sl.lines, sl.lineSpans, sl.statedSpans);
         if (sl.yCount < 2 && !sl.rtlMultiSpan) return;
 
         sl.singleSpaceGlyphLine = new bool[sl.lines.Length];
@@ -216,7 +217,8 @@ public sealed partial class TextAbsorber
                 // Multi-piece rows always qualify; a single line qualifies when it
                 // carries 2+ tracked runs (stream order within one emitted line can
                 // interleave overlapping runs just as badly as split pieces).
-                var singleLineSpans = ge - gs == 1 ? sl.lineSpans[sl.indexed[gs].idx].Count : 0;
+                var singleLineSpans = ge - gs == 1
+                    ? sl.lineSpans[sl.indexed[gs].idx].Count + sl.statedSpans[sl.indexed[gs].idx].Count : 0;
                 if (ge - gs > 1 || singleLineSpans > 1)
                 {
                     int rtl = 0, ltr = 0;
@@ -333,6 +335,7 @@ public sealed partial class TextAbsorber
         sl.lineEdgeX = keep.Select(k => sl.lineEdgeX[k]).ToArray();
         sl.singleSpaceGlyphLine = keep.Select(k => sl.singleSpaceGlyphLine[k]).ToArray();
         sl.lineSpans = keep.Select(k => sl.lineSpans[k]).ToArray();
+        sl.statedSpans = keep.Select(k => sl.statedSpans[k]).ToArray();
         // (the recorded line positions stay one per emitted line)
         foreach (var i in dropped.OrderByDescending(k => k))
         {
@@ -427,6 +430,27 @@ public sealed partial class TextAbsorber
     }
 
     /// <summary>Walks the sorted lines bottom-up and numbers the rows they form, blank rows breaking a group.</summary>
+    /// <summary>How much of the longer of two lines the other must lie over, and over how many em at the least, to
+    /// be a line drawn over it, and not text beside it or set into it.</summary>
+    private const double DrawnOverShare = 0.5;
+    private const double DrawnOverLeastEm = 4;
+
+    /// <summary>Whether one line is drawn over the other: on another baseline, across most of the run of both.
+    /// Such lines are two lines of the page's text - a line painted out and the line set in its place came out
+    /// woven into one row, word by word - while a superscript, an index or a stacked fraction lies beside its text
+    /// or over a glyph or two of it, and a value written over the blank of a line to fill in covers a small part
+    /// of that line: those stay in their row.</summary>
+    private static bool DrawnOver(SortLinesState sl, int line, int other, double baselineGap, double fontSize)
+    {
+        if (baselineGap <= SameBaselineTol * fontSize) return false;
+        // A line's run is its shown text's: where its first glyph starts, not where the text object was moved to.
+        static double Start(SortLinesState sl, int index) => sl.lineSpans[index].Count == 0 ? double.NaN : sl.lineSpans[index].Min(span => span.X);
+        double start = Start(sl, line), end = sl.lineEdgeX[line], otherStart = Start(sl, other), otherEnd = sl.lineEdgeX[other];
+        if (double.IsNaN(start) || double.IsNaN(end) || double.IsNaN(otherStart) || double.IsNaN(otherEnd)) return false;
+        var shared = Math.Min(end, otherEnd) - Math.Max(start, otherStart);
+        return shared >= DrawnOverLeastEm * fontSize && shared >= DrawnOverShare * Math.Max(end - start, otherEnd - otherStart);
+    }
+
     private static void AssignRowGroups(SortLinesState sl)
     {
         sl.groupOf = new int[sl.indexed.Count];
@@ -474,7 +498,8 @@ public sealed partial class TextAbsorber
                         // baseline (a space glyph shown as its own object beside
                         // the text); on a merely overlapping baseline it is a
                         // pad row — vertical spacing that closes the row.
-                        || (blank0 && Math.Abs(yy - m.y) > SameBaselineTol * ffs))
+                        || (blank0 && Math.Abs(yy - m.y) > SameBaselineTol * ffs)
+                        || (!blank0 && !m.blank && DrawnOver(sl, idx0, m.idx, Math.Abs(yy - m.y), Math.Min(ffs, m.fs))))
                     { joins = false; break; }
             if (blank0 && !sl.singleSpaceGlyphLine[idx0]) joins = false;
             // ...and only when the glyph seats right after a member's text
@@ -675,7 +700,7 @@ public sealed partial class TextAbsorber
         }
         int lo = lineOffs[idx];
         var fallbackAdv = _pageCellWidth > 0 ? _pageCellWidth : 6.0;
-        var lineSpans = new List<RunSpan>(sl.lineSpans[idx]);
+        var lineSpans = sl.lineSpans[idx].Concat(sl.statedSpans[idx]).ToList();
         var sawSpan = lineSpans.Count > 0;
         // A span whose MEASURED width overshoots into the next span's
         // territory (bad font metrics can double an advance) would
@@ -686,7 +711,7 @@ public sealed partial class TextAbsorber
         AppendSpanRuns(sl, lineSpans, cells, idx, lo, clampW, fallbackAdv);
         if (!sawSpan)
         {
-            // Untracked line (e.g. ActualText): one left-to-right pseudo-run.
+            // Untracked line: one left-to-right pseudo-run.
             var body = lineText.Trim(' ');
             var x0 = double.IsNaN(lx) ? 0 : lx + lead * fallbackAdv;
             for (int ci = 0; ci < body.Length; ci++)
@@ -771,6 +796,8 @@ public sealed partial class TextAbsorber
     private bool InterleaveRowLine(SortLinesState sl, int k, int[] lineOffs)
     {
         int idx = sl.indexed[k].idx, off = lineOffs[idx];
+        // (the runs of a turned line all stand at one X, each above the last: they overlap there without interleaving)
+        if (sl.pageRot[idx]) return true;
         var lineSpans = new List<RunSpan>();
         foreach (var s in sl.lineSpans[idx])
             if (s.Width > 0 && !double.IsNaN(s.Width) && !double.IsNaN(s.X))
@@ -880,6 +907,13 @@ public sealed partial class TextAbsorber
             var line = group[gi].line;
             var xa2 = AnchorX(sl, group[0].idx);
             var xb2 = AnchorX(sl, group[gi].idx);
+            // (a piece that opens with the edge glyph the row's text ends in reads on right after that text, its own
+            // drawn spaces and all)
+            if (WithoutRedrawnEdgeGlyph(sl, group, gi, line, xb2) is { } continued)
+            {
+                _text.Append(continued);
+                return true;
+            }
             var gridTarget = rowCw > 0 && !double.IsNaN(_pageMinX) && !double.IsNaN(xb2);
             var target = 0;
             // A grid-rebuilt interleave line (sentinel X) already carries its
@@ -938,6 +972,29 @@ public sealed partial class TextAbsorber
         var fs = sl.pageFs[group[gi].idx];
         if (double.IsNaN(fs) || fs <= 0) fs = 10.0;
         return Math.Abs(xb2 - prevEnd) < ContiguousSegmentShare * fs;
+    }
+
+    /// <summary>A row of clipped column pieces: the glyph that straddles a column's edge closes one piece's part of
+    /// the row and opens the next one's, drawn twice at one place, each copy clipped to its side. The segment that
+    /// opens with it starts inside the text before it, less than a glyph from that text's end, with the glyph the
+    /// row's text ends in: that copy is the same glyph, and the segment reads on from where the text before it ends,
+    /// without it ("Societe" and "e Florales" read "Societe Florales"). Returns the segment's text after that glyph;
+    /// null for any other segment.</summary>
+    private string? WithoutRedrawnEdgeGlyph(SortLinesState sl, List<(double y, int idx, string line)> group, int gi, string line, double x)
+    {
+        var first = 0;
+        while (first < line.Length && line[first] == ' ') first++;
+        if (gi <= 0 || line.Length - first < 2 || double.IsNaN(x)) return null;
+        var prevEnd = sl.lineEdgeX[group[gi - 1].idx];
+        var fs = sl.pageFs[group[gi].idx];
+        if (double.IsNaN(prevEnd) || double.IsNaN(fs) || fs <= 0) return null;
+        var inside = prevEnd - x;
+        if (inside <= ContiguousSegmentShare * fs || inside >= fs) return null;
+        var last = _text.Length - 1;
+        while (last >= 0 && _text[last] == ' ') last--;
+        if (last < 0 || _text[last] != line[first]) return null;
+        _text.Length = last + 1;
+        return line.Substring(first + 1);
     }
 
     /// <summary>A same-row segment starting within this share of its font size from the
@@ -1007,7 +1064,12 @@ public sealed partial class TextAbsorber
 
     /// <summary>Whether row member <paramref name="gi"/> starts left of the right edge of the members
     /// before it - drawn back INTO the row's text, not past its end. Only such a segment is seated in
-    /// a gap; one drawn past the row's text whose grid column merely drifted inside it is appended.</summary>
+    /// a gap; one drawn past the row's text whose grid column merely drifted inside it is appended.
+    /// So is one that starts inside the row's text and ends past it: it overlaps the tail of the
+    /// row's last word (a word set wider than the box it was placed by) and reads after that word,
+    /// where a gap would seat it before the word. Only the tail: a segment that lies over the row's
+    /// text for most of its own width (the same text drawn again a little to the right, a fake bold)
+    /// is drawn back into the row, where the row's own reading of it is recognised.</summary>
     private static bool DrawnInsideRow(SortLinesState sl, List<(double y, int idx, string line)> group, int gi)
     {
         var x = AnchorX(sl, group[gi].idx);
@@ -1018,8 +1080,14 @@ public sealed partial class TextAbsorber
             var e = sl.lineEdgeX[group[k].idx];
             if (!double.IsNaN(e) && e > edge) edge = e;
         }
-        return x < edge;
+        var end = sl.lineEdgeX[group[gi].idx];
+        var overTheTail = end > edge && edge - x < TailOverlapShare * (end - x);
+        return x < edge && !overTheTail;
     }
+
+    /// <summary>A segment ending past the row's text overlaps only the tail of the row's last word
+    /// while less than this share of its own width lies over the row's text.</summary>
+    private const double TailOverlapShare = 0.5;
 
     /// <summary>A segment drawn back into a row whose glyphs collide with the row's text at its
     /// grid column - the row's text runs one character per glyph, so a proportional line drifts
@@ -1096,7 +1164,7 @@ public sealed partial class TextAbsorber
                 : fallbackAdv;
             for (int ci = 0; ci < s.Len; ci++)
             {
-                var c = sl.lines[idx][s.Offset - lo + ci];
+                var c = s.Drawn is not null ? s.Drawn[ci] : sl.lines[idx][s.Offset - lo + ci];
                 if (c == '\r' || c == '\n') continue;
                 // A reversed run's decoded char ci came from code
                 // (visual) position Len-1-ci.

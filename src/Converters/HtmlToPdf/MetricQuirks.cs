@@ -13,6 +13,24 @@ internal static partial class HtmlToPdfConverter
     /// otherwise read each other's doctype.</summary>
     [ThreadStatic]
     private static bool _quirksRowStrut;
+
+    /// <summary>The document has no doctype at all: a block's percentage height, which a document with
+    /// a doctype reads as no height while its containing blocks state none, is a share of the viewport -
+    /// for a page that goes to paper, of one sheet's content height. Per conversion, so per thread.</summary>
+    [ThreadStatic]
+    private static bool _quirksPercentHeights;
+
+    /// <summary>The share of the sheet's content height a percentage height gives the painted box of a
+    /// `div` in a doctype-less document (1 for `100%`), or null.</summary>
+    private static double? QuirksPercentHeightShare(string val, BlockStyle s)
+    {
+        if (!_quirksPercentHeights || s.Tag != "div") return null;
+        var pct = SafeRegex.Match(StripImportant(val).Trim(), @"^([\d.]+)\s*%$");
+        return pct.Success && double.TryParse(pct.Groups[1].Value, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var percent) && percent > 0
+            ? percent / 100
+            : null;
+    }
     /// <summary>The document flows in the UA standard serif (set with the quirks flag, per conversion).</summary>
     private static bool _uaStdSerifFlow;
 

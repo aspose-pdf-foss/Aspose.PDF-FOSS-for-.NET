@@ -106,8 +106,20 @@ public sealed class AutoTaggingSettings
     /// <summary>Creates settings with auto-tagging turned off.</summary>
     public AutoTaggingSettings() { }
 
-    /// <summary>Whether auto-tagging runs as part of the conversion pipeline.</summary>
-    public bool EnableAutoTagging { get; set; }
+    /// <summary>Whether auto-tagging runs as part of the conversion pipeline, replacing any structure the
+    /// document has. Left unset, a PDF/UA conversion tags a document that has no structure of its own,
+    /// and a level-A PDF/A conversion one without a complete structure; set to false, neither tags,
+    /// and a level-A conversion of a document without a structure fails.</summary>
+    public bool EnableAutoTagging
+    {
+        get => _enableAutoTagging;
+        set { _enableAutoTagging = value; EnableAutoTaggingStated = true; }
+    }
+    private bool _enableAutoTagging;
+
+    /// <summary>Whether the caller set <see cref="EnableAutoTagging"/>, to either value: one who turned it off
+    /// keeps a conversion from tagging what it would tag by default.</summary>
+    internal bool EnableAutoTaggingStated { get; private set; }
 
     /// <summary>Maximum heading depth captured by the tagger.</summary>
     public HeadingLevels HeadingLevels { get; set; } = new();
@@ -122,10 +134,7 @@ public sealed class AutoTaggingSettings
     public UnifiedSaveOptions.ConversionProgressEventHandler? CustomProgressHandler { get; set; }
 
     /// <summary>Default auto-tagging profile — enables structure-tree generation during
-    /// conversion. (The bare <c>new AutoTaggingSettings()</c> that
-    /// <see cref="PdfFormatConversionOptions.AutoTaggingSettings"/> defaults to leaves
-    /// <see cref="EnableAutoTagging"/> off, so a normal conversion is unaffected unless the
-    /// caller opts in by assigning this profile.)</summary>
+    /// conversion, replacing any structure the document has.</summary>
     public static AutoTaggingSettings Default => new() { EnableAutoTagging = true };
 }
 

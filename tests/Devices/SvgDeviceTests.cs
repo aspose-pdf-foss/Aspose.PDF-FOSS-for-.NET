@@ -679,6 +679,40 @@ public class SvgDeviceTests
         Assert.Contains("<clipPath id=\"tp1c\"><path d=\"M0 0 L10 0 L10 10 L0 10 Z\" /></clipPath>", svg);
     }
 
+    /// <summary>A coloured tiling pattern whose 10 x 10 cell lies below and left of the pattern origin, a blue square in
+    /// its lower-left quarter.</summary>
+    private static byte[] BuildWithOffOriginPattern() =>
+        BuildWithPattern("1 0 0 rg /Pattern cs /P1 scn 100 500 200 100 re f",
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [-10 -10 0 0] /XStep 10 /YStep 10 /Matrix [1 0 0 1 100 500] /Resources << >>",
+            "0 0 1 rg -10 -10 5 5 re f");
+
+    [Fact]
+    public void Process_TilingPatternAwayFromTheOrigin_StatesItsWindowAsTheViewBox()
+    {
+        // A viewer draws a pattern's content from its tile's corner: the viewBox keeps the cell in the pattern's own
+        // coordinates, where the cell drawn 10 below and left of the tile's corner fell outside the tile.
+        using var doc = Document.Open(BuildWithOffOriginPattern());
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.Contains("<pattern id=\"tp1\" patternUnits=\"userSpaceOnUse\" x=\"-10\" y=\"-10\" width=\"10\" height=\"10\" " +
+            "viewBox=\"-10 -10 10 10\" patternTransform=", svg);
+    }
+
+    [Fact]
+    public void Process_TilingPatternAwayFromTheOrigin_ReadsBackWithItsCellInPlace()
+    {
+        // Read back, the viewBox maps the cell onto the tile at the tile's corner: the cell's own coordinates, unmoved.
+        using var doc = Document.Open(BuildWithOffOriginPattern());
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+
+        using var back = Aspose.Pdf.Converters.SvgToPdfConverter.Convert(Encoding.UTF8.GetBytes(svg));
+        var page = back.Pages[1];
+        var patterns = page.Reader.ResolveDict(page.Reader.ResolveDict(page.Dict.Get("Resources"))!.Get("Pattern"));
+        Assert.NotNull(patterns);
+        var cell = Encoding.ASCII.GetString(page.Reader.DecodeStream(page.Reader.ResolveStream(patterns!.Get(patterns.Keys.First()))!));
+        Assert.StartsWith("1 0 0 1 0 0 cm", cell);
+    }
+
     [Fact]
     public void Process_UncolouredTilingPattern_DrawsTheCellInTheOperandsColour()
     {
@@ -707,6 +741,90 @@ public class SvgDeviceTests
         Assert.DoesNotContain("font-style", svg);
     }
 
+    /// <summary>The character table of the one face the drawing ships, and its glyphs' outlines.</summary>
+    private static Aspose.Pdf.Text.GlyphOutlineParser ShippedFace(string svg)
+    {
+        var font = System.Text.RegularExpressions.Regex.Match(svg, "base64,(?<d>[A-Za-z0-9+/=]+)");
+        Assert.True(font.Success, "no face shipped");
+        return new Aspose.Pdf.Text.GlyphOutlineParser(Convert.FromBase64String(font.Groups["d"].Value));
+    }
+
+    [Fact]
+    public void Process_ACodeWithNoTextInAStandIn_IsAPlaceholderTheFaceDrawsAsNothing()
+    {
+        // Code 0 decodes to a control character, which the text cannot hold: its slot is the placeholder.
+        var data = BuildWithResources("BT /F1 12 Tf 100 700 Td (a\\000b) Tj ET",
+            "/Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding >> >>");
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.Contains(">aꢀb</text>", svg);
+        var face = ShippedFace(svg);
+        Assert.True(face.CMap.TryGetValue(0xA880, out var gid) && gid > 0, "the face has no glyph for the placeholder");
+        Assert.True(face.GetOutline(gid) is not { Contours.Length: > 0 });
+    }
+
+    [Fact]
+    public void Process_TextShownToClip_ClipsTheFillAfterItsTextObjectToTheGlyphs()
+    {
+        // An advertisement's letters: text added to the clip (mode 7), then a fill over the whole box shows through them.
+        var data = BuildWithResources("BT /F1 48 Tf 7 Tr 100 600 Td (O) Tj ET 1 0 0 rg 0 0 612 792 re f",
+            "/Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding >> >>");
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.DoesNotContain("<text", svg);
+        var fill = System.Text.RegularExpressions.Regex.Match(svg, "<path clip-path=\"url\\(#(?<c>clip\\d+)\\)\"[^>]*fill=\"#FF0000\"");
+        Assert.True(fill.Success, "the fill is not clipped");
+        var clip = System.Text.RegularExpressions.Regex.Match(svg, $"<clipPath id=\"{fill.Groups["c"].Value}\"[^>]*><path d=\"(?<d>[^\"]*)\"");
+        Assert.True(clip.Success);
+        // The letter's curves, within its box on the page: 100 to about 137 across, about 158 to 192 down.
+        Assert.Contains("C", clip.Groups["d"].Value);
+        var numbers = System.Text.RegularExpressions.Regex.Matches(clip.Groups["d"].Value, @"-?\d+(\.\d+)?")
+            .Cast<System.Text.RegularExpressions.Match>().Select(m => double.Parse(m.Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        var xs = numbers.Where((_, i) => i % 2 == 0).ToList();
+        var ys = numbers.Where((_, i) => i % 2 == 1).ToList();
+        Assert.InRange(xs.Min(), 100, 105);
+        Assert.InRange(xs.Max(), 130, 140);
+        Assert.InRange(ys.Min(), 150, 160);
+        Assert.InRange(ys.Max(), 190, 194);
+    }
+
+    [Fact]
+    public void Process_ASpaceTheEncodingNamesInAStandIn_HasAnEmptyGlyphInTheFace()
+    {
+        // /space names no glyph of the program: the code shows nothing, and the face still carries its character.
+        var data = BuildWithResources("BT /F1 12 Tf 100 700 Td (a b) Tj ET",
+            "/Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /Arial " +
+            "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [32 /space] >> >> >>");
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.Contains(">a b</text>", svg);
+        var face = ShippedFace(svg);
+        Assert.True(face.CMap.TryGetValue(' ', out var gid) && gid > 0, "the face has no glyph for the space");
+        Assert.True(face.GetOutline(gid) is not { Contours.Length: > 0 });
+    }
+
+    [Fact]
+    public void Process_ASpaceTheEncodingNamesInTurnedText_IsAsWideAsTheFontSaysInTheFace()
+    {
+        // Text turned on the page is written without a place for each glyph: a reader lays it out by the face's
+        // advances, so the empty glyph of the space is as wide as the font's own width for it (400 of 1000), where a
+        // guessed half em moved every later word along and left a raised figure standing inside the line.
+        var widths = "400 " + string.Join(" ", Enumerable.Repeat("556", 'b' - ' '));
+        var data = BuildWithResources("BT /F1 12 Tf 0 1 -1 0 100 100 Tm (a b) Tj ET",
+            "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 98 /Widths [" + widths + "] " +
+            "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [32 /space] >> >> >>");
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.Contains(">a b</text>", svg);
+        var face = ShippedFace(svg);
+        Assert.True(face.CMap.TryGetValue(' ', out var gid) && gid > 0, "the face has no glyph for the space");
+        Assert.Equal((int)Math.Round(400 * face.UnitsPerEm / 1000.0), face.GetAdvanceWidth(gid));
+    }
+
     [Fact]
     public void Process_NonEmbeddedTimesBoldItalic_ShipsTheStyledSubstituteAndAsksForItsStyle()
     {
@@ -718,6 +836,19 @@ public class SvgDeviceTests
         var face = System.Text.RegularExpressions.Regex.Match(svg, "@font-face \\{font-family:'(?<f>[A-Z]{6}\\+Times New Roman Bold Italic)';");
         Assert.True(face.Success, "no tagged Times New Roman Bold Italic face shipped");
         Assert.Contains($"font-family:'{face.Groups["f"].Value}',Times New Roman, serif;font-style:italic;font-weight:bold;font-size:", svg);
+    }
+
+    [Fact]
+    public void Process_NonEmbeddedTimesBoldItalic_DeclaresTheStandInsWeightAndSlant()
+    {
+        // The run asks for bold italic: the face declares it is, so a browser draws its glyphs as they are, not bolder
+        // and slanted again.
+        var data = BuildWithResources("BT /F1 12 Tf (Hello) Tj ET",
+            "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Times-BoldItalic /Encoding /WinAnsiEncoding >> >>");
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.Matches("@font-face \\{font-family:'[A-Z]{6}\\+Times New Roman Bold Italic';\\s*font-weight:bold;\\s*font-style:italic;", svg);
     }
 
     [Fact]
@@ -828,10 +959,14 @@ public class SvgDeviceTests
 
     /// <summary>A page whose resources name one tiling pattern, P1: a pattern stream of the given dictionary entries and
     /// cell content, as object 5.</summary>
-    private static byte[] BuildWithPattern(string content, string patternEntries, string cellContent, string extraResources = "")
+    private static byte[] BuildWithPattern(string content, string patternEntries, string cellContent, string extraResources = "") =>
+        BuildWithStream(content, $"/Pattern << /P1 5 0 R >> {extraResources}", patternEntries, Encoding.ASCII.GetBytes(cellContent));
+
+    /// <summary>A one-page letter-size PDF with the given content and page resources, and one more stream - of the given
+    /// dictionary entries and data - as object 5, which the resources name as <c>5 0 R</c>.</summary>
+    private static byte[] BuildWithStream(string content, string resources, string streamEntries, byte[] streamData)
     {
         var bytes = Encoding.ASCII.GetBytes(content);
-        var cell = Encoding.ASCII.GetBytes(cellContent);
         using var ms = new MemoryStream();
         void Write(string s) => ms.Write(Encoding.ASCII.GetBytes(s));
         Write("%PDF-1.4\n");
@@ -841,20 +976,241 @@ public class SvgDeviceTests
         offsets[1] = ms.Position;
         Write("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
         offsets[2] = ms.Position;
-        Write($"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> {extraResources} >> >>\nendobj\n");
+        Write($"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << {resources} >> >>\nendobj\n");
         offsets[3] = ms.Position;
         Write($"4 0 obj\n<< /Length {bytes.Length} >>\nstream\n");
         ms.Write(bytes);
         Write("\nendstream\nendobj\n");
         offsets[4] = ms.Position;
-        Write($"5 0 obj\n<< {patternEntries} /Length {cell.Length} >>\nstream\n");
-        ms.Write(cell);
+        Write($"5 0 obj\n<< {streamEntries} /Length {streamData.Length} >>\nstream\n");
+        ms.Write(streamData);
         Write("\nendstream\nendobj\n");
         var xref = ms.Position;
         Write("xref\n0 6\n0000000000 65535 f \n");
         foreach (var offset in offsets) Write($"{offset:D10} 00000 n \n");
         Write($"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
         return ms.ToArray();
+    }
+
+    [Fact]
+    public void Process_TransparencyGroupDrawnMultiplied_CompositesTheGroupMultipliedAndItsContentNormally()
+    {
+        // The group's own state resets the blend mode: its content paints normally inside the group, and the group as a
+        // whole is multiplied over the page.
+        var data = BuildWithStream("q /GM gs /Fm0 Do Q",
+            "/ExtGState << /GM << /Type /ExtGState /BM /Multiply >> >> /XObject << /Fm0 5 0 R >>",
+            "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Group << /S /Transparency >> " +
+            "/Resources << /ExtGState << /GN << /Type /ExtGState /BM /Normal >> >> >>",
+            Encoding.ASCII.GetBytes("/GN gs 1 0 0 rg 100 100 200 200 re f"));
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        const string MultipliedGroup = "<g style=\"mix-blend-mode:multiply\">";
+        var group = svg.IndexOf(MultipliedGroup, StringComparison.Ordinal);
+        Assert.True(group >= 0, "the group is not multiplied");
+        var square = svg.IndexOf("fill=\"#FF0000\"", StringComparison.Ordinal);
+        Assert.True(square > group, "the group's square is not inside the group");
+        // Only the group is multiplied: the square itself states no mode.
+        Assert.DoesNotContain("mix-blend-mode", svg.Substring(group + MultipliedGroup.Length));
+    }
+
+    [Fact]
+    public void Process_PageSettingABlendMode_DeclaresItsClassInThePageStyleSheet()
+    {
+        var svg = new SvgDevice().Process(Document.Open(BuildWithResources(
+            "q /GB gs 1 0 0 rg 100 100 200 200 re f Q q /GM gs 0 0 1 rg 150 150 200 200 re f Q q /GN gs 0 1 0 rg 10 10 5 5 re f Q",
+            "/ExtGState << /GB << /Type /ExtGState /BM /ColorBurn >> /GM << /Type /ExtGState /BM /Multiply >> " +
+            "/GN << /Type /ExtGState /BM /Normal >> >>")).Pages[1]);
+
+        Assert.Contains("<style type=\"text/css\">.colorburn{ mix-blend-mode:color-burn; }.multiply{ mix-blend-mode:multiply; }</style>", svg);
+    }
+
+    [Theory]
+    [InlineData("BT /F1 10 Tf 50 Tz 100 700 Td (AB) Tj ET", "106.67")]
+    [InlineData("BT /F1 1 Tf 6 0 0 12 100 700 Tm (AB) Tj ET", "108.004")]
+    public void Process_TextScaledAcross_IsDrawnScaledAboutItsOriginWithItsGlyphsPlacedInThatSpace(string content, string secondX)
+    {
+        // Helvetica's A is 667 units wide: at half its height's width the run is scaled to half about x = 100, and the B
+        // standing 3.335 pt (or 4.002 pt) after the A on the page stands twice that far after it in the scaled space.
+        var svg = new SvgDevice().Process(Document.Open(BuildWithResources(content,
+            "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>")).Pages[1]);
+
+        Assert.Contains($"<text transform=\"matrix(0.5 0 0 1 50 0)\" x=\"100.0 {secondX}\" y=\"92.0\"", svg);
+    }
+
+    [Theory]
+    [InlineData("200 0 0 100 100 500 cm", "<image x=\"100\" y=\"192\" width=\"200\" height=\"100\" ")]
+    [InlineData("200 0 0 -100 100 600 cm", "transform=\"matrix\\(200 -?0 -?0 100 100 192\\) scale\\(1,-1\\)\"")]
+    [InlineData("-200 0 0 100 300 500 cm", "transform=\"matrix\\(-200 -?0 -?0 -100 300 292\\) scale\\(1,-1\\)\"")]
+    public void Process_AxisAlignedImage_KeepsItsOrientation(string placement, string expected)
+    {
+        // A two-pixel picture, red then blue: drawn the page's way up it is placed by its box; turned over (an image the
+        // unflipped space of a pattern cell draws upright) or mirrored, by its matrix, so it is not drawn the wrong way.
+        var data = BuildWithStream($"q {placement} /Im0 Do Q", "/XObject << /Im0 5 0 R >>",
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+            new byte[] { 255, 0, 0, 0, 0, 255 });
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.Matches(expected, svg);
+    }
+
+    /// <summary>The number of times a pattern occurs in the drawing.</summary>
+    private static int Count(string svg, string pattern) => System.Text.RegularExpressions.Regex.Matches(svg, pattern).Count;
+
+    [Fact]
+    public void Process_Type3Text_DefinesEachGlyphOncePerPaintAndUsesItWhereEachShowingStands()
+    {
+        // A Type 3 font whose glyph "square" fills 750 x 750 glyph units and advances 1000: at 10 pt the squares are
+        // 7.5 pt wide, 10 pt apart, filled in the text's colour (the procedure describes only the shape, d1). The two red
+        // showings use one definition, the blue one a second.
+        var data = BuildWithStream("1 0 0 rg BT /F3 10 Tf 100 700 Td (aa) Tj ET 0 0 1 rg BT /F3 10 Tf 100 600 Td (a) Tj ET",
+            "/Font << /F3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 750 750] /FontMatrix [0.001 0 0 0.001 0 0] " +
+            "/CharProcs << /square 5 0 R >> /Encoding << /Type /Encoding /Differences [97 /square] >> " +
+            "/FirstChar 97 /LastChar 97 /Widths [1000] >> >>",
+            "", Encoding.ASCII.GetBytes("1000 0 0 0 750 750 d1 0 0 750 750 re f"));
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.DoesNotContain("<text", svg);
+        Assert.Equal(2, Count(svg, "<g id=\"t3g"));
+        Assert.Matches("<g id=\"t3g1\"><path [^>]*d=\"M0 0 L750 0 [^\"]*\"[^>]*fill=\"#FF0000\"", svg);
+        Assert.Matches("<g id=\"t3g2\"><path [^>]*d=\"M0 0 L750 0 [^\"]*\"[^>]*fill=\"#0000FF\"", svg);
+        Assert.Equal(3, Count(svg, "<use "));
+        Assert.Contains("<use xlink:href=\"#t3g1\" transform=\"matrix(0.01 0 0 -0.01 100 92)\" />", svg);
+        Assert.Contains("<use xlink:href=\"#t3g1\" transform=\"matrix(0.01 0 0 -0.01 110 92)\" />", svg);
+        Assert.Contains("<use xlink:href=\"#t3g2\" transform=\"matrix(0.01 0 0 -0.01 100 192)\" />", svg);
+    }
+
+    /// <summary>The pixels of the one PNG the drawing embeds, four bytes a pixel when it has alpha and three when not.</summary>
+    private static (byte[] Pixels, bool HasAlpha) OnlyPicture(string svg)
+    {
+        var m = Assert.Single(System.Text.RegularExpressions.Regex.Matches(svg, "data:image/png;base64,([^\"]+)")
+            .Cast<System.Text.RegularExpressions.Match>());
+        var (pixels, _, _, hasAlpha) = Aspose.Pdf.Facades.PdfFileMend.DecodePng(Convert.FromBase64String(m.Groups[1].Value));
+        return (pixels, hasAlpha);
+    }
+
+    [Theory]
+    [InlineData("/CS [/I /RGB 1 <FF00000000FF>] /F [/AHx]", "")]
+    [InlineData("/CS /CS0 /F /AHx", "/ColorSpace << /CS0 [/Indexed /DeviceRGB 1 <FF00000000FF>] >>")]
+    public void Process_InlineImage_IsDrawnAsAnImageOfItsEntriesIs(string entries, string resources)
+    {
+        // A two-pixel picture set inline, red then blue through a palette: placed by its box as the image XObject is.
+        var svg = new SvgDevice().Process(Document.Open(BuildWithResources(
+            $"q 200 0 0 100 100 500 cm BI /W 2 /H 1 /BPC 8 {entries} ID 0001> EI Q 0 0 1 rg 10 10 5 5 re f", resources)).Pages[1]);
+
+        Assert.Contains("<image x=\"100\" y=\"192\" width=\"200\" height=\"100\" ", svg);
+        Assert.Equal(new byte[] { 255, 0, 0, 0, 0, 255 }, OnlyPicture(svg).Pixels);
+        // The content after the image is read on.
+        Assert.Contains("fill=\"#0000FF\"", svg);
+    }
+
+    [Fact]
+    public void Process_ImagesUnderAFillAlpha_AreDrawnAtThatOpacity()
+    {
+        // A picture placed by its box and one turned a quarter, both at a fill alpha of a half; then a stencil at the
+        // same alpha, which carries it in its colour.
+        const string Picture = "BI /W 2 /H 1 /BPC 8 /CS [/I /RGB 1 <FF00000000FF>] /F [/AHx] ID 0001> EI";
+        var svg = new SvgDevice().Process(Document.Open(BuildWithResources(
+            $"/GS1 gs q 200 0 0 100 100 500 cm {Picture} Q q 0 100 -200 0 400 300 cm {Picture} Q " +
+            "0 0 1 rg q 16 0 0 16 100 100 cm BI /IM true /W 2 /H 1 ID @ EI Q",
+            "/ExtGState << /GS1 << /ca 0.5 >> >>")).Pages[1]);
+
+        Assert.Contains("<image x=\"100\" y=\"192\" width=\"200\" height=\"100\" preserveAspectRatio=\"none\" opacity=\"0.5\" xlink:href=", svg);
+        Assert.Contains("<image x=\"0\" y=\"-1\" width=\"1\" height=\"1\" preserveAspectRatio=\"none\" opacity=\"0.5\" transform=", svg);
+        Assert.Equal(2, Count(svg, "opacity=\"0.5\""));
+    }
+
+    [Fact]
+    public void Process_InlineImageMask_PaintsTheFillColourThroughItsSamples()
+    {
+        // Samples 0 then 1 ('@'): the first pixel paints blue, the second leaves the page as it is.
+        var svg = new SvgDevice().Process(Document.Open(BuildWithResources(
+            "0 0 1 rg q 16 0 0 16 100 500 cm BI /IM true /W 2 /H 1 ID @ EI Q", "")).Pages[1]);
+
+        var (pixels, hasAlpha) = OnlyPicture(svg);
+        Assert.True(hasAlpha);
+        Assert.Equal(new byte[] { 0, 0, 255, 255, 0, 0, 0, 0 }, pixels);
+    }
+
+    [Fact]
+    public void Process_ImageMaskXObject_PaintsTheFillColourThroughItsSamples()
+    {
+        var data = BuildWithStream("0 0 1 rg q 16 0 0 16 100 500 cm /Im0 Do Q", "/XObject << /Im0 5 0 R >>",
+            "/Type /XObject /Subtype /Image /ImageMask true /Width 2 /Height 1", new byte[] { 0x40 });
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        var (pixels, hasAlpha) = OnlyPicture(svg);
+        Assert.True(hasAlpha);
+        Assert.Equal(new byte[] { 0, 0, 255, 255, 0, 0, 0, 0 }, pixels);
+        // The mask keeps its one bit a pixel, under a palette of the clear entry and the fill colour.
+        var png = Convert.FromBase64String(System.Text.RegularExpressions.Regex.Match(svg, "data:image/png;base64,([^\"]+)").Groups[1].Value);
+        Assert.Equal((1, 3), (png[24], png[25]));
+    }
+
+    [Fact]
+    public void Process_ImageMaskFilledWithAPattern_PaintsThePatternThroughItsSamples()
+    {
+        // Samples 0 then 1: the first pixel paints the pattern's blue cells, not the red set before the pattern.
+        var data = BuildWithPattern("1 0 0 rg /Pattern cs /P1 scn q 16 0 0 16 100 500 cm BI /IM true /W 2 /H 1 ID @ EI Q",
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",
+            "0 0 1 rg 0 0 5 5 re f");
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.Contains("<path d=\"M100 292 L116 292 L116 276 L100 276 Z\" fill=\"url(#tp1)\" mask=\"url(#stm1)\" />", svg);
+        Assert.Contains("<mask id=\"stm1\" maskUnits=\"userSpaceOnUse\"", svg);
+        // The mask is the stencil in white: opaque where it paints, clear where it leaves the page.
+        var (pixels, hasAlpha) = OnlyPicture(svg);
+        Assert.True(hasAlpha);
+        Assert.Equal(new byte[] { 255, 255, 255, 255, 0, 0, 0, 0 }, pixels);
+    }
+
+    [Fact]
+    public void Process_ImageMaskXObjectUnderAnInvertingDecode_PaintsWhereItsSamplesAreOne()
+    {
+        var data = BuildWithStream("1 0 0 rg q 16 0 0 16 100 500 cm /Im0 Do Q", "/XObject << /Im0 5 0 R >>",
+            "/Type /XObject /Subtype /Image /ImageMask true /Width 2 /Height 1 /Decode [1 0]", new byte[] { 0x40 });
+        using var doc = Document.Open(data);
+
+        var (pixels, _) = OnlyPicture(new SvgDevice().Process(doc.Pages[1]));
+        Assert.Equal(new byte[] { 0, 0, 0, 0, 255, 0, 0, 255 }, pixels);
+    }
+
+    [Fact]
+    public void Process_Type3GlyphsOfInlineImageMasks_AreDrawnInTheTextColourWhereTheGlyphsStand()
+    {
+        // A bitmap font: the glyph procedure paints a 750 x 750 unit stencil, at 10 pt a 7.5 pt square per glyph.
+        var data = BuildWithStream("1 0 0 rg BT /F3 10 Tf 100 700 Td (aa) Tj ET",
+            "/Font << /F3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 750 750] /FontMatrix [0.001 0 0 0.001 0 0] " +
+            "/CharProcs << /dot 5 0 R >> /Encoding << /Type /Encoding /Differences [97 /dot] >> " +
+            "/FirstChar 97 /LastChar 97 /Widths [1000] >> >>",
+            "", Encoding.ASCII.GetBytes("1000 0 0 0 750 750 d1 750 0 0 750 0 0 cm BI /IM true /W 1 /H 1 ID \0 EI"));
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        // One picture of the glyph, its 750 units square in glyph space, used at each showing.
+        Assert.Matches("<g id=\"t3g1\"><image [^>]*transform=\"matrix\\(750 0 0 750 0 0\\) scale\\(1,-1\\)\"", svg);
+        Assert.Contains("<use xlink:href=\"#t3g1\" transform=\"matrix(0.01 0 0 -0.01 100 92)\" />", svg);
+        Assert.Contains("<use xlink:href=\"#t3g1\" transform=\"matrix(0.01 0 0 -0.01 110 92)\" />", svg);
+        Assert.Equal(new byte[] { 255, 0, 0, 255 }, OnlyPicture(svg).Pixels);
+    }
+
+    [Fact]
+    public void Process_Type3GlyphShownClipped_IsClippedInThePageSpaceAroundItsUse()
+    {
+        var data = BuildWithStream("1 0 0 rg 0 0 300 300 re W n BT /F3 10 Tf 100 200 Td (a) Tj ET",
+            "/Font << /F3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 750 750] /FontMatrix [0.001 0 0 0.001 0 0] " +
+            "/CharProcs << /square 5 0 R >> /Encoding << /Type /Encoding /Differences [97 /square] >> " +
+            "/FirstChar 97 /LastChar 97 /Widths [1000] >> >>",
+            "", Encoding.ASCII.GetBytes("1000 0 0 0 750 750 d1 0 0 750 750 re f"));
+        using var doc = Document.Open(data);
+
+        var svg = new SvgDevice().Process(doc.Pages[1]);
+        Assert.Matches("<g clip-path=\"url\\(#[^)]+\\)\"><use xlink:href=\"#t3g1\" transform=\"matrix\\(0.01 0 0 -0.01 100 592\\)\" /></g>", svg);
+        Assert.DoesNotMatch("<g id=\"t3g1\">[^\n]*clip-path", svg);
     }
 
     private const string AlphaResources =

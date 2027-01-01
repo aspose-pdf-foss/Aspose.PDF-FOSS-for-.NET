@@ -60,7 +60,14 @@ public sealed partial class Page
         // embedded subset, RegisterFont returns "F2"/"F3"/etc so the stamp's
         // SetFont op binds to Helvetica rather than the existing subset.
         var fontName = Table.RegisterFont(this);
-        var stampBytes = stamp.BuildContentStream(this, fontName);
+        // A text stamp's sizes - its font, its margins, its indents - are points. On a page whose unit is
+        // larger than a point (/UserUnit) it is laid out on the page in points and drawn scaled back by the
+        // unit, where built in the page's units a 10 pt page number was shown at 10 units, twice the size.
+        var unit = stamp is TextStamp && RotationQuarter == 0 && UserUnit > 0 ? UserUnit : 1;
+        byte[] stampBytes;
+        _frameUnit = unit;
+        try { stampBytes = stamp.BuildContentStream(this, fontName); }
+        finally { _frameUnit = 1; }
 
         // Wrap the stamp content in a Form XObject and reference it from the page
         // content with a Do operator. Emitting the stamp as a form (rather than
@@ -68,8 +75,14 @@ public sealed partial class Page
         // surfaces the stamp under the page's /Resources/XObject (page.Resources.Forms).
         // A stamp lays out in the page as shown and folds the shown-to-media frame into its own
         // placement (see ShownPlacementToMedia); its form box is that frame carried into media space.
-        var formName = AddStampForm(stampBytes, ShownToMedia(stamp.FormBBox ?? ShownFrame), stampId: stamp.StampId,
-            startAtExistingCount: stamp.NameFormAfterExistingXObjects);
+        _frameUnit = unit;
+        string formName;
+        try
+        {
+            formName = AddStampForm(stampBytes, ShownToMedia(stamp.FormBBox ?? ShownFrame), stampId: stamp.StampId,
+                startAtExistingCount: stamp.NameFormAfterExistingXObjects);
+        }
+        finally { _frameUnit = 1; }
         // Embed a %StampId comment ahead of the Do reference when the stamp carries an
         // id, so PdfContentEditor.GetStamps / DeleteStampById can identify it on reload.
         var idComment = stamp.StampId != 0 ? $"%StampId={stamp.StampId}\n" : "";
@@ -77,7 +90,8 @@ public sealed partial class Page
         // (e.g. header/footer bands), so GetStamps reports the exact geometry on reload.
         var rectComment = stamp.MetaRect is { } mr ? $"%StampRect={Format(mr.LLX)} " +
             $"{Format(mr.LLY)} {Format(mr.URX)} {Format(mr.URY)}\n" : "";
-        var refBytes = System.Text.Encoding.ASCII.GetBytes($"{idComment}{rectComment}q /{formName} Do Q\n");
+        var toUnits = unit == 1 ? "" : $"{Format(1 / unit)} 0 0 {Format(1 / unit)} 0 0 cm ";
+        var refBytes = System.Text.Encoding.ASCII.GetBytes($"{idComment}{rectComment}q {toUnits}/{formName} Do Q\n");
 
         // Add the stamp reference as its own content stream rather than rewriting
         // /Contents. AddContentStream / PrependContentStream preserve an existing
@@ -88,7 +102,10 @@ public sealed partial class Page
         if (stamp.IsBackground)
             PrependContentStream(refBytes);
         else
+        {
+            IsolateContentThatLeavesItsMatrix();
             AddContentStream(refBytes);
+        }
     }
 
     /// <summary>Wrap a stamp's content bytes in a Form XObject, register it under a
@@ -168,7 +185,8 @@ public sealed partial class Page
     /// Each annotation's appearance stream (AP/N) is drawn at the annotation's Rect position
     /// by computing a CTM that maps the appearance's BBox to the Rect. The annotation is then
     /// removed from the page's /Annots array. Popup annotations are skipped (they have no
-    /// visual appearance). After flattening, annotations no longer exist as interactive objects.
+    /// visual appearance). A link has no appearance to draw and stays an active area of the page;
+    /// every other annotation no longer exists as an interactive object after flattening.
     /// </summary>
     public void Flatten()
     {
@@ -188,6 +206,8 @@ public sealed partial class Page
         }
 
         var appendContent = new MemoryStream();
+        // A link draws nothing to fold into the page: it is an active area over the content, and it stays one.
+        var links = new PdfArray();
 
         foreach (var annotRef in annotsObj)
         {
@@ -197,6 +217,11 @@ public sealed partial class Page
             // Popup annotations are auxiliary UI elements with no drawn appearance
             var subtype = annotDict.GetName("Subtype");
             if (subtype == "Popup") continue;
+            if (subtype == "Link")
+            {
+                links.Add(annotRef);
+                continue;
+            }
 
             var appearanceStream = ResolveAppearanceStream(annotDict);
             if (appearanceStream is null)
@@ -246,8 +271,8 @@ public sealed partial class Page
             Forms.Form.MergeAnnotResources(_dict, appearanceStream.Dict, _reader);
         }
 
-        // Remove all annotations — they are now baked into the content stream
-        _dict.Remove("Annots");
+        // The annotations are now baked into the content stream; the links alone remain
+        if (links.Count > 0) _dict.Set("Annots", links); else _dict.Remove("Annots");
         _annotations = null;
 
         if (appendContent.Length > 0)

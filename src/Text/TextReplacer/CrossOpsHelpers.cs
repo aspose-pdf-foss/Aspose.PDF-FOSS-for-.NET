@@ -36,6 +36,30 @@ public sealed partial class TextReplacer
         return w;
     }
 
+    private static double BaselineOffset(CrossTextOp o) => SourceLine.OffsetOf(
+        o.CtmA * o.TmTx + o.CtmC * o.TmTy + o.CtmTx, o.CtmB * o.TmTx + o.CtmD * o.TmTy + o.CtmTy,
+        o.CtmA * o.TmA + o.CtmC * o.TmB, o.CtmB * o.TmA + o.CtmD * o.TmB);
+
+    /// <summary>The bytes a run's first <paramref name="chars"/> characters are shown with.</summary>
+    private static int LeadBytes(CrossReplaceState cx, CrossTextOp o, int chars) => ShowCodespace.ByteOffset(o.Bytes, chars,
+        ShowCodespace.OfShown(o.FontDict, cx.reader), code => DecodeString(code, o.ToUnicode, o.FontDict, cx.reader));
+
+    /// <summary>The bytes the run shows its characters from <paramref name="from"/> up to <paramref name="to"/> with:
+    /// its own, so that text an edit leaves alone keeps its codes; encoded anew only where the run does not read
+    /// code by code in the order it is shown.</summary>
+    private static byte[] ShownBytes(CrossReplaceState cx, CrossTextOp o, int from, int to)
+    {
+        if (to <= from) return Array.Empty<byte>();
+        var text = o.Text[from..to];
+        int start = LeadBytes(cx, o, from), end = LeadBytes(cx, o, to);
+        if (end > start)
+        {
+            var own = o.Bytes[start..end];
+            if (DecodeString(own, o.ToUnicode, o.FontDict, cx.reader) == text) return own;
+        }
+        return EncodeString(text, o.ToUnicode, o.FontDict, cx.reader);
+    }
+
     // Enumerate match spans as (start, length) — regex match, or a literal scan that
     // is ELASTIC over the synthetic gap-spaces (charToOp < 0): a synthetic space
     // matches a needle space OR nothing, so both "05 DEC 2012" and the fragment's
@@ -96,6 +120,8 @@ public sealed partial class TextReplacer
     // with the source metrics — instead of switching to a fallback font.)
     private static bool CanEncodeInFont(CrossTextOp o, string text)
     {
+        if (o.ToUnicode is null && o.FontDict?.GetName("Subtype") == "Type0")
+            return false; // nothing says which of its codes draws a character
         if (o.ToUnicode is null)
             return text.All(c => SimpleFontCode(c, o.FontDict) is not null); // single-byte encoding
         var reverse = BuildReverseMap(o.ToUnicode);

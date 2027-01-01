@@ -292,6 +292,22 @@ internal static partial class SvgToPdfConverter
         return ParseLength(first);
     }
 
+    private const double DefaultTextSizePx = 16;
+
+    /// <summary>A text's position or shift (x, y, dx, dy): as <see cref="GetFirstLen"/>, but an em or an ex is one
+    /// of the text's own font size - `y="0.8em"` on a 10 px label is 8 px, not 0.8 of the default size.</summary>
+    private static double GetFirstTextLen(XmlElement elem, string attr, double refLen, Dictionary<string, string> style)
+    {
+        var first = elem.GetAttribute(attr).Split(new[] { ' ', ',', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        var ems = first is not null && first.EndsWith("em", StringComparison.Ordinal);
+        var exes = first is not null && first.EndsWith("ex", StringComparison.Ordinal);
+        if ((!ems && !exes) || !double.TryParse(first![..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out var count))
+            return GetFirstLen(elem, attr, refLen);
+        var size = ParseLength(Prop(style, "font-size"));
+        if (size <= 0) size = DefaultTextSizePx;
+        return count * (ems ? size : size * ExPerEm);
+    }
+
     /// <summary>Root width/height attribute → points:
     /// unitless/px ×0.75, pt ×1, in ×72, pc ×12, cm ×28.346, mm ×2.8346, em/ex ×1.
     /// Missing, percentage, zero, or unparsable → 0 (caller defaults to 500pt).</summary>

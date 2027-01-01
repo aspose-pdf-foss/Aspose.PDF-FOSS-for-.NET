@@ -81,7 +81,7 @@ internal static partial class PdfAValidator
     private static void CheckMetadata(Document document,
         List<string> issues, List<PdfAViolation> violations)
     {
-        if (!document.HasMetadata)
+        if (!document.WritesXmpPacket)
         {
             issues.Add("Missing XMP metadata stream (required for PDF/A).");
             violations.Add(new PdfAViolation
@@ -92,9 +92,9 @@ internal static partial class PdfAValidator
             return;
         }
 
-        if (document.Metadata is not null)
+        if (document.PacketMetadata is not null)
         {
-            var pdfaIdPart = document.Metadata.Get("pdfaid:part");
+            var pdfaIdPart = document.PacketMetadata.Get("pdfaid:part");
             if (string.IsNullOrEmpty(pdfaIdPart))
             {
                 issues.Add("Missing pdfaid:part in XMP metadata.");
@@ -107,7 +107,7 @@ internal static partial class PdfAValidator
 
             // PDF/A-4 (ISO 19005-4) removed the conformance level: part-4 documents
             // carry pdfaid:part="4" with NO pdfaid:conformance. Only parts 1–3 require it.
-            var pdfaIdConformance = document.Metadata.Get("pdfaid:conformance");
+            var pdfaIdConformance = document.PacketMetadata.Get("pdfaid:conformance");
             if (string.IsNullOrEmpty(pdfaIdConformance) && pdfaIdPart != "4")
             {
                 issues.Add("Missing pdfaid:conformance in XMP metadata.");
@@ -370,6 +370,16 @@ internal static partial class PdfAValidator
         }
     }
 
+    private static bool AttachesPdf(Document document, PdfDictionary annotDict)
+    {
+        var reader = document.Reader;
+        var ef = reader.ResolveDict(reader.ResolveDict(annotDict.Get("FS"))?.Get("EF"));
+        var stream = ef is null ? null : reader.ResolveStream(ef.Get("F"));
+        if (stream is null) return false;
+        try { return Document.IsPdfPayload(reader.DecodeStream(stream, stream.ObjectNumber, stream.Generation)); }
+        catch { return false; }
+    }
+
     private static void CheckAnnotations(Document document, Page page, PdfFormat format,
         List<string> issues, List<PdfAViolation> violations)
     {
@@ -389,6 +399,11 @@ internal static partial class PdfAValidator
             if (subtype == "FileAttachment" && (format is PdfFormat.PDF_A_4F
                 || (format is PdfFormat.PDF_A_3A or PdfFormat.PDF_A_3B or PdfFormat.PDF_A_3U
                     && document.Reader.ResolveDict(annotDict.Get("FS"))?.Get("AFRelationship") is not null)))
+                continue;
+
+            // Part 2 admits an attached PDF document (ISO 19005-2 6.8).
+            if (subtype == "FileAttachment" && format is PdfFormat.PDF_A_2A or PdfFormat.PDF_A_2B or PdfFormat.PDF_A_2U
+                && AttachesPdf(document, annotDict))
                 continue;
 
             // Check prohibited subtypes

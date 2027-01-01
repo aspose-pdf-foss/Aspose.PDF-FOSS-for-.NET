@@ -39,6 +39,18 @@ internal static partial class AutoTagger
         public double EndIndent { get; init; }
     }
 
+    /// <summary>Whether each of a block's lines that starts further in than its leftmost starts where a word of the line
+    /// over it starts (a word's start within a show is its share of the show's characters along it): a value set under
+    /// the value over it, at a stop.</summary>
+    private static bool SetAtStops(List<Line> body, double tol)
+    {
+        var leftmost = body.Min(l => l.Frags[0].X);
+        static IEnumerable<double> WordStarts(Line line) => line.Frags.SelectMany(f => Enumerable.Range(0, f.Text.Length)
+            .Where(i => f.Text[i] != ' ' && (i == 0 || f.Text[i - 1] == ' ')).Select(i => f.X + (f.R - f.X) * i / f.Text.Length));
+        return Enumerable.Range(0, body.Count).Where(i => body[i].Frags[0].X - leftmost > tol)
+            .All(i => i > 0 && WordStarts(body[i - 1]).Any(x => Math.Abs(x - body[i].Frags[0].X) <= tol));
+    }
+
     /// <summary>The layout of a block's lines within their column: the column's left edge is
     /// where the page's lines in it start furthest left, its right edge the column's right edge
     /// (the page's text margin for a single column).</summary>
@@ -67,9 +79,14 @@ internal static partial class AutoTagger
         // their own while starting ragged (a list of names set flush right).
         // A lone line starting where the column's paragraphs start their first lines is such a first line, set justified
         // to the edge (a run-in heading filling it), not flush right.
+        // Nor is a lone line starting where a neighbouring line of its column starts, that line ending short of the edge
+        // and no other line of the column reaching it: entries set flush left one under another, the longest reaching
+        // the edge (a column found from these very lines ends where it does).
+        // (lines each starting under a word of the line over them are set at a stop - a second telephone number under the
+        // first, after its label - and end together when what stands at the stop is as wide: no block set flush right)
         var rightAligned = starts.Min() - left > inset
-                           && (body.Count == 1 ? Math.Abs(ends[0] - right) <= tol && !StartsAsAParagraph(pa, body[0], left, right, tol)
-                               : ends.Max() - ends.Min() <= tol && starts.Max() - starts.Min() > tol);
+                           && (body.Count == 1 ? Math.Abs(ends[0] - right) <= tol && !StartsAsAParagraph(pa, body[0], left, right, tol) && !StartsWithAShorterNeighbour(pa, body[0], right, tol)
+                               : ends.Max() - ends.Min() <= tol && starts.Max() - starts.Min() > tol && !SetAtStops(body, tol));
         // Lines ending together at the column's edge, the last starting further in than the first, are set flush right
         // however near the column's left edge the first starts (a column found from these very lines starts there); a
         // paragraph's last line ends short of the edge. So are such lines whose first starts further in than a first
@@ -138,6 +155,24 @@ internal static partial class AutoTagger
                                  && Math.Abs((l.Frags[0].X + l.Frags[^1].R) / 2 - centre) > tol);
     }
 
+    /// <summary>Whether a lone line starts where a neighbouring line of its column starts, one ending short of the
+    /// column's right edge, and no other line of the column reaches that edge: two entries set flush left one under the
+    /// other, the longer one reaching the edge of a column found from it alone. (In a column whose lines fill it, a lone
+    /// full line is left as it was read: set from the start, a word processor's face a hair wider would break it.)</summary>
+    private static bool StartsWithAShorterNeighbour(PageAnalysisState pa, Line line, double right, double tol)
+    {
+        var reach = NeighbourPitches * Math.Max(pa.pitch, line.Size);
+#pragma warning disable S1244 // both sides copy one stored value - exact equality is the grouping
+        if (pa.lines.Any(l => !ReferenceEquals(l, line) && l.Frags.Count > 0 && l.Running == 0 && l.ColumnRight == line.ColumnRight
+                              && Math.Abs(l.Frags[^1].R - right) <= tol)) return false;
+#pragma warning restore S1244
+        return pa.lines.Any(l => !ReferenceEquals(l, line) && l.Frags.Count > 0 && l.Running == 0
+                                 && Math.Abs(l.Y - line.Y) <= reach
+                                 && l.MinX < line.Frags[^1].R && l.Frags[^1].R > line.MinX
+                                 && Math.Abs(l.Frags[0].X - line.Frags[0].X) <= tol
+                                 && right - l.Frags[^1].R > tol);
+    }
+
     /// <summary>How much further below the block above this one starts than a body line starts
     /// below the line before it: the space the author put between them. Nothing for the first
     /// block of a page or of a column.</summary>
@@ -172,7 +207,11 @@ internal static partial class AutoTagger
                 : pa.frames.FirstOrDefault(f => overlaps(f) && Math.Abs(f.LLY - band.LLY) <= FrameRuleReach && f.LLY > top);
             if (box is not null) bottom = box.LLY;
             else if (!sameColumn(above[^1])) return 0;
-            else bottom = above[^1].Y;
+            // (the block before read out of its place down the page - a column's piece read after the lines under it - what
+            // this block stands under is the lowest of the lines emitted between the two, where a line has room there)
+            else if (above[^1].Y - top < size) bottom = above[^1].Y;
+            else bottom = pa.blockLines.Where(block => block is not null).SelectMany(block => block!)
+                .Where(l => l.Frags.Count > 0 && l.Y >= top && l.Y < above[^1].Y && sameColumn(l)).Select(l => l.Y).DefaultIfEmpty(above[^1].Y).Min();
         }
         else if (pa.result[^1].Kind == BlockKind.Table && overlaps(pa.tables[pa.result[^1].TableIndex].region))
         {

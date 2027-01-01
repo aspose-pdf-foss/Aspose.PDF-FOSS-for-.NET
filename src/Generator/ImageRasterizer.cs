@@ -119,6 +119,13 @@ internal static class ImageRasterizer
         if (boxWpt <= 0 || boxHpt <= 0)
             return RasterizeSvg(svgData);
         var (art, natW, natH) = RasterizeSvgWithSize(svgData);
+        return LetterboxOnCanvas(art, natW, natH, boxWpt, boxHpt);
+    }
+
+    /// <summary>A rasterised artwork of the given natural size on a canvas of the box's aspect, as
+    /// <see cref="RasterizeSvgOnCanvas"/> puts it there; the artwork itself where it cannot be composed.</summary>
+    public static byte[]? LetterboxOnCanvas(byte[]? art, double natW, double natH, double boxWpt, double boxHpt)
+    {
         if (art is null || natW <= 0 || natH <= 0) return art;
         try
         {

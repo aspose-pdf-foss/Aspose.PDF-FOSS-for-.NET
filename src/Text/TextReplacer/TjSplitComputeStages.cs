@@ -16,7 +16,7 @@ public sealed partial class TextReplacer
     {
         if (bytes.Length == 0) return 0;
         double w = js.metrics!.MeasureString(bytes, js.fontSize);
-        int glyphs = js.isCid ? bytes.Length / 2 : bytes.Length;
+        int glyphs = js.isCid ? js.codes?.CountCodes(bytes) ?? bytes.Length / 2 : bytes.Length;
         w += glyphs * js.tc;
         if (!js.isCid && js.tw != 0)
             foreach (var b in bytes.Where(b => b == 0x20))
@@ -24,8 +24,47 @@ public sealed partial class TextReplacer
         return w;
     }
 
+    /// <summary>Leaves the advance of a deleted show operator behind as a move of the pen, when the edit keeps the
+    /// rest of the line in place and the next show draws from the pen this one left: dropped without it, every
+    /// run after it on the line slides into the deleted span. False when nothing depends on the advance.</summary>
+    private bool WriteDeletedAdvance(ReflowReplaceState rr, PdfArray shown, byte[] streamBytes, int endPos, PdfReader reader)
+    {
+        if (!AnchorTrailingOnReplace || KeepEmptyShowOperator || !PenCarriesOn(streamBytes, endPos)) return false;
+        if (rr.currentFontDict is null || rr.currentFontSize <= 0) return false;
+        double advance = 0;
+        foreach (var element in shown)
+        {
+            if (element is PdfString s)
+            {
+                if (ShownAdvance(s.Value, rr.currentFontDict, rr.currentFontSize, rr.tcSpacing, rr.twSpacing, reader) is not { } own) return false;
+                advance += own;
+            }
+            else
+                advance += -(element switch { PdfInteger i => i.Value, PdfReal r => r.Value, _ => 0 }) * rr.currentFontSize / 1000.0;
+        }
+        if (Math.Abs(advance) < 1e-6) return false;
+        rr.result.Write(Encoding.ASCII.GetBytes($"[{N(-advance * 1000.0 / rr.currentFontSize)}] TJ"));
+        return true;
+    }
+
+    /// <summary>The advance of a shown string in the given font and text state; null when the font cannot be measured.</summary>
+    private static double? ShownAdvance(byte[] bytes, PdfDictionary? fontDict, double fontSize, double tc, double tw, PdfReader reader)
+    {
+        if (fontDict is null || fontSize <= 0) return null;
+        var js = new TjSplitComputeState { fontSize = fontSize, tc = tc, tw = tw };
+        try
+        {
+            js.metrics = FontMetrics.FromFontDict(fontDict, reader);
+            if (js.metrics is null) return null;
+            js.isCid = js.metrics.IsCid;
+            js.codes = ShowCodespace.OfShown(fontDict, reader);
+            return AdvOf(js, bytes);
+        }
+        catch { return null; }
+    }
+
     // Byte offset of a char offset within element i; -1 when the mapping is
-    // ambiguous (decoded length doesn't line up with the byte count).
+    // ambiguous (the offset falls inside what one code reads as).
     private static int ByteOff(TjSplitComputeState js, int i, int charOff)
     {
         var dec = js.decoded[i]!;
@@ -34,7 +73,14 @@ public sealed partial class TextReplacer
         if (charOff == dec.Length) return bytes.Length;
         if (bytes.Length == dec.Length) return charOff;          // 1 byte/char
         if (bytes.Length == dec.Length * 2) return charOff * 2;  // 2-byte CID
-        return -1;
+        int at = 0, read = 0;
+        while (at < bytes.Length && read < charOff)
+        {
+            var length = Math.Max(1, js.codes?.CodeLength(bytes, at) ?? 1);
+            read += DecodeString(bytes[at..Math.Min(at + length, bytes.Length)], js.toUnicode, js.fontDict, js.reader).Length;
+            at += length;
+        }
+        return read == charOff ? at : -1;
     }
 
     /// <summary></summary>

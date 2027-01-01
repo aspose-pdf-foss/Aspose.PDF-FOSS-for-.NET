@@ -51,8 +51,8 @@ public sealed partial class Document
         // Only four operators matter here, read in place: a stream is mostly other tokens.
         if (TokenIs(nd, tokEnd, "BI")) { nd.inlineImage = true; return false; } // inline image: bail out, keep original bytes
         if (TokenIs(nd, tokEnd, "Tf")) nd.currentFont = nd.lastName;
-        else if ((TokenIs(nd, tokEnd, "Tj") || TokenIs(nd, tokEnd, "TJ")) && nd.strings.Count > 0 && nd.currentFont is not null
-            && EncodingFor(nd, nd.currentFont) is { } names)
+        else if (!_notdefTrueTypePass && (TokenIs(nd, tokEnd, "Tj") || TokenIs(nd, tokEnd, "TJ")) && nd.strings.Count > 0
+            && nd.currentFont is not null && EncodingFor(nd, nd.currentFont) is { } names)
         {
             var sawCode = false;
             var allNotdef = true;
@@ -76,9 +76,30 @@ public sealed partial class Document
                     nd.deletions.Add((nd.operandStart, tokEnd, null));
             }
         }
+        // A simple TrueType font's show of a code its program has no glyph for: a Tj gives up those codes,
+        // their advance kept, when the conversion strips what it cannot keep; any other is reported.
+        else if (_notdefTrueTypePass && (TokenIs(nd, tokEnd, "Tj") || TokenIs(nd, tokEnd, "TJ")) && nd.strings.Count > 0
+            && nd.currentFont is not null && TrueTypeNotdefTest(nd, nd.currentFont) is { } isNotdef && nd.strings.Any(s => s.Any(b => isNotdef(b))))
+        {
+            var instead = !nd.strip || nd.operandStart < 0 ? null
+                : TokenIs(nd, tokEnd, "Tj") && nd.strings.Count == 1 ? WithoutNotdefCodes(nd, nd.currentFont, nd.strings[0], isNotdef)
+                : TokenIs(nd, tokEnd, "TJ") ? WithoutNotdefCodesInArray(nd, nd.currentFont, nd.operandStart, tokEnd, isNotdef)
+                : null;
+            var repair = instead is not null;
+            nd.options.ConversionLog.Add(new PdfAViolation
+            {
+                Rule = "NotdefGlyph",
+                Description = $"Page {nd.pageNumber} text show operator references the .notdef glyph"
+                    + (repair ? " - its codes removed." : "."),
+                PageNumber = nd.pageNumber,
+                Convertable = repair,
+            });
+            if (repair)
+                nd.deletions.Add((nd.operandStart, tokEnd, instead));
+        }
         // A composite font reported for showing its .notdef glyph: the log already names it,
         // and a show of nothing else gives way to the advance it made.
-        else if (_notdefCidFonts is not null && nd.strip && nd.operandStart >= 0 && nd.currentFont is not null
+        else if (!_notdefTrueTypePass && _notdefCidFonts is not null && nd.strip && nd.operandStart >= 0 && nd.currentFont is not null
             && (TokenIs(nd, tokEnd, "Tj") || TokenIs(nd, tokEnd, "TJ"))
             && NotdefCidAdvance(nd, nd.currentFont) is { } advance)
             nd.deletions.Add((nd.operandStart, tokEnd, advance));

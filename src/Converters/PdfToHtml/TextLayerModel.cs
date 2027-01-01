@@ -8,10 +8,14 @@ public sealed partial class PdfToHtmlConverter
     /// positioned with, its right and bottom edges) and the paint ordinal it was drawn at.</summary>
     private readonly struct LineBox
     {
-        public LineBox(double l, double t, double r, double b, int seq)
+        public LineBox(double l, double t, double r, double b, int seq, double baseline = double.NaN)
         {
             L = l; T = t; R = Math.Max(r, l + MinBoxExtentEm); B = Math.Max(b, t + MinBoxExtentEm); Seq = seq;
+            Baseline = baseline;
         }
+
+        /// <summary>The baseline of a line of text, from the page top; not a number for a box that is no line.</summary>
+        public double Baseline { get; }
 
         public double L { get; }
         public double T { get; }
@@ -77,9 +81,11 @@ public sealed partial class PdfToHtmlConverter
             InkBottomEm = Math.Max(InkBottomEm, bottomEm);
         }
 
-        /// <summary>True when the box lies wholly outside the page box.</summary>
+        /// <summary>True when the box lies wholly outside the page box, or is a line of text standing on a baseline
+        /// under the page's bottom edge: its glyphs are below the edge, only the room over them reaches the page.</summary>
         public bool OffPage(LineBox box) =>
-            PageExtentEm is { } page && (box.R <= 0 || box.B <= 0 || box.L >= page.Width || box.T >= page.Height);
+            PageExtentEm is { } page && (box.R <= 0 || box.B <= 0 || box.L >= page.Width || box.T >= page.Height
+                || box.Baseline > page.Height);
 
         /// <summary>True when a later opaque fill covers the whole box.</summary>
         public bool Covered(LineBox box)
@@ -93,11 +99,13 @@ public sealed partial class PdfToHtmlConverter
     /// <summary>An opaque fill of one rectangle is recorded as a cover of the text layer with its
     /// paint ordinal: text drawn under it before it is hidden. A fill that is translucent,
     /// blended, soft-masked or clipped by anything but a rectangle has a footprint the
-    /// rectangle does not describe, and is not a cover.</summary>
+    /// rectangle does not describe, and is not a cover. So is any fill inside a form that is itself
+    /// drawn translucent, blended or through a soft mask: a white wash faded in by a gradient mask
+    /// hid the words it lies over.</summary>
     private static void RecordOpaqueCover(ContentRenderState ct)
     {
         if (ct.model is null || ct.singleRectPathLength < 0 || ct.pathState.Data.Length != ct.singleRectPathLength) return;
-        if (ct.opacityGroupOpen || ct.maskGroupOpen || !BlendPaintsOver(ct.blendMode)) return;
+        if (PaintsThroughSomething(ct)) return;
         var (x0, y0, x1, y1) = ct.singleRectBox;
         if (ct.clipD is { Length: > 0 } clip)
         {
@@ -115,7 +123,7 @@ public sealed partial class PdfToHtmlConverter
     {
         if (ct.model is null || ct.operands.Count < 1 || ct.operands[0] is not PdfName name
             || !ct.imageXObjects.TryGetValue(name.Value, out var image)) return;
-        if (ct.opacityGroupOpen || ct.maskGroupOpen || !BlendPaintsOver(ct.blendMode)) return;
+        if (PaintsThroughSomething(ct)) return;
         var dict = image.Stream.Dict;
         if (dict.ContainsKey("SMask") || dict.ContainsKey("Mask") || dict.Get("ImageMask") is PdfBoolean { Value: true }
             || dict.Get("SMaskInData") is PdfInteger { Value: > 0 }) return;
@@ -131,6 +139,12 @@ public sealed partial class PdfToHtmlConverter
         }
         ct.model.Covers.Add(LayerBox(ct, x0, y1, x1, y0, ct.paintSeq));
     }
+
+    /// <summary>True when what is painted now does not simply replace what lies under it: an opacity
+    /// or soft-mask group is open, the blend mode mixes with the backdrop, or the form being drawn
+    /// was itself invoked that way.</summary>
+    private static bool PaintsThroughSomething(ContentRenderState ct) =>
+        ct.drawnThroughSomething || ct.opacityGroupOpen || ct.maskGroupOpen || !BlendPaintsOver(ct.blendMode);
 
     /// <summary>A transform term this small leaves an image upright.</summary>
     private const double UprightTolerance = 1e-6;

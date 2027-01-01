@@ -116,7 +116,7 @@ public sealed partial class TextReplacer
         return result;
     }
 
-    private static void SkipInlineImage(PdfLexer lexer)
+    internal static void SkipInlineImage(PdfLexer lexer)
     {
         while (true)
         {

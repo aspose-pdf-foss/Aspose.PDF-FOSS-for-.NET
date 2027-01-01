@@ -89,8 +89,7 @@ public sealed partial class Form
                         Encoding = Encoding.UTF8
                     };
                     using var writer = XmlWriter.Create(output, settings);
-                    writer.WriteStartElement("xfa", "data",
-                        "http://www.xfa.org/schema/xfa-data/1.0/");
+                    writer.WriteStartElement("xfa", "data", XfaDataNamespace);
                     // Write the data root element (typically the imported XML's root,
                     // e.g. <us-request>). Preserves the document structure expected by callers.
                     ExportXfaNodeClean(dataRoot, writer);
@@ -151,16 +150,28 @@ public sealed partial class Form
         }
     }
 
+    private const string XfaDataNamespace = "http://www.xfa.org/schema/xfa-data/1.0/";
+
     private static void ExportXfaNodeClean(XmlElement element, XmlWriter writer)
     {
         // Force the empty namespace so children of <xfa:data> don't inherit
         // the xfa prefix — XPath callers expect plain element names like
-        // //form1/TextField1, not //xfa:form1/xfa:TextField1.
-        writer.WriteStartElement(element.LocalName, string.Empty);
+        // //form1/TextField1, not //xfa:form1/xfa:TextField1. Data that states a
+        // namespace of its own keeps it, with the prefixes it declares: a consumer
+        // bound to the data's schema reads the elements by that namespace.
+        var own = element.NamespaceURI is { Length: > 0 } uri && uri != XfaDataNamespace ? uri : string.Empty;
+        writer.WriteStartElement(own.Length > 0 ? element.Prefix : string.Empty, element.LocalName, own);
         foreach (XmlAttribute attr in element.Attributes)
         {
-            if (attr.Prefix == "xmlns" || attr.Name == "xmlns") continue;
-            writer.WriteAttributeString(attr.LocalName, attr.Value);
+            if (attr.Name == "xmlns") continue;
+            if (attr.Prefix == "xmlns")
+            {
+                if (attr.Value != XfaDataNamespace) writer.WriteAttributeString("xmlns", attr.LocalName, null, attr.Value);
+                continue;
+            }
+            if (attr.NamespaceURI is { Length: > 0 } attrUri && attrUri != XfaDataNamespace)
+                writer.WriteAttributeString(attr.Prefix, attr.LocalName, attrUri, attr.Value);
+            else writer.WriteAttributeString(attr.LocalName, attr.Value);
         }
         foreach (XmlNode child in element.ChildNodes)
         {

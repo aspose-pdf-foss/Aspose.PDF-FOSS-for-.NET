@@ -168,6 +168,10 @@ public partial class Table
         if (paragraph is TextFragment { FootNote: { } fragNote }
             && pc.lines.Count > pp.linesBeforeFrag)
             pc.lines[^1].FootNote = fragNote;
+        // The background its state declares stands behind each of its lines.
+        if (paragraph is TextFragment { TextState.BackgroundColor: { IsEmpty: false } fragBackground })
+            for (var bi = pp.linesBeforeFrag; bi < pc.lines.Count; bi++)
+                pc.lines[bi].Background = fragBackground;
         // The fragment's own LEFT margin (an <li>'s hanging list indent from
         // the converter) indents every line it laid out.
         if (NestedTableRender && ParagraphMargin(paragraph) is { Left: > 0 } pIndent)

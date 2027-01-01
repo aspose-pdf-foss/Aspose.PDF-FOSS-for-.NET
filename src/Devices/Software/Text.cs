@@ -518,7 +518,8 @@ public sealed partial class SoftwarePageRenderer
                 byte[] cpBytes;
                 try { cpBytes = ctx.Reader.DecodeStream(cpStream); }
                 catch { cpBytes = System.Array.Empty<byte>(); }
-                if (cpBytes.Length > 0)
+                // A glyph procedure that shows its own glyph is drawn once, not inside itself.
+                if (cpBytes.Length > 0 && OpenStream(cpStream))
                 {
                     // Compose the per-glyph CTM. Order matters — for our PDF row-
                     // vector × matrix convention, v through M1·M2 means apply M1
@@ -538,7 +539,7 @@ public sealed partial class SoftwarePageRenderer
                         RenderContent(cpBytes, ctx, glyphExtGStates, glyphCtm,
                             initialClipMask: state.ClipMask, inheritState: state);
                     }
-                    finally { ctx.AllXObjects = pageXObjects; }
+                    finally { ctx.AllXObjects = pageXObjects; CloseStream(cpStream); }
                 }
             }
 

@@ -39,6 +39,8 @@ internal static partial class XfaRenderer
         public double HScale = 1.0;               // Tz/100 — advance stretch for wide faces (Arial Black)
         public bool Stretch;                      // image fills its box (XFA aspect="none"); default = aspect-fit
         public double Radius;                     // corner radius of a fill or box (0 = square corners)
+        public double Start;                      // an arc's start angle, degrees counter-clockwise from three o'clock
+        public double Sweep;                      // an arc's sweep, degrees
         public double[]? Matrix;                  // the turn of a rotated box, applied around the item (null = upright)
         public XfaFieldPlacement? Field;          // the image field this picture stands for: its widget shows the picture too
         public XfaFieldPlacement? ValueOf;        // the field whose value this text is: drawn in its widget, not on the page
@@ -170,15 +172,19 @@ internal static partial class XfaRenderer
         // clone so the flow shows them. Which boxes are laid out is decided by the
         // template's own presence and its scripts alone: a conversion shows every
         // variant the template shows, whatever the saved state hid - unless it was
-        // asked to render the form as signed, which is the state the viewer saved:
-        // then the packet's presence has the last word. The ORIGINAL root gets the
+        // asked to render the form as signed, which is the state the viewer saved,
+        // or the form's own script puts its saved state back as it opens: then the
+        // packet's presence has the last word. The ORIGINAL root gets the
         // same overlay: the master pages (pageSet/pageArea) are read from the
         // original template, not the clone.
         if (xr.formRoot is not null)
         {
-            var saved = doc.Form.SignDependentElementsRenderingModeWhenConverted == Form.SignDependentElementsRenderingModes.RenderFormAsSigned;
+            var saved = doc.Form.SignDependentElementsRenderingModeWhenConverted == Form.SignDependentElementsRenderingModes.RenderFormAsSigned
+                || RestoresItsSavedState(xr.template);
             OverlayFormValues(xr.root, xr.formRoot, saved);
             OverlayFormValues(xr.origRoot, xr.formRoot, saved);
+            // (the scripts answered page by page start from the state put back, not from the one the template declares)
+            if (saved) xr.pageScripts?.AdoptPresence();
         }
 
         // Body content flows through the master page's content areas. Every visible
@@ -299,6 +305,8 @@ internal static partial class XfaRenderer
         public XmlElement? DataRoot;
         public int PageNum = 1;
         public PageScripts? PageScripts;
+        // The subforms laid out on this page, kept for a form whose scripts ask the layout what a page holds.
+        public HashSet<XmlElement>? Subforms;
         // Where the fields painted on this page lie, for their widgets; null when nothing collects them.
         public double PageW;
         public List<XfaFieldPlacement>? Placements;

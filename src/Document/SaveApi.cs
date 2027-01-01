@@ -129,7 +129,7 @@ public sealed partial class Document
                 break;
             case SaveFormat.Xml:
                 LayOutPendingParagraphs();
-                System.IO.File.WriteAllBytes(outputFileName, Tagged.TaggedXmlExporter.Export(this));
+                System.IO.File.WriteAllBytes(outputFileName, StructureXml());
                 break;
             case SaveFormat.Svg:
                 Save(outputFileName, new SvgSaveOptions());
@@ -166,7 +166,7 @@ public sealed partial class Document
                 break;
             case SaveFormat.Xml:
                 LayOutPendingParagraphs();
-                var xmlBytes = Tagged.TaggedXmlExporter.Export(this);
+                var xmlBytes = StructureXml();
                 outputStream.Write(xmlBytes, 0, xmlBytes.Length);
                 break;
             default:
@@ -250,6 +250,13 @@ public sealed partial class Document
     public void Save(Stream outputStream, SaveOptions options)
     {
         ThrowIfDisposed();
+        // The options say what is saved, whatever type the caller holds them as: HTML options in
+        // a variable of the base type wrote a PDF under the name the caller gave its HTML.
+        if (options is HtmlSaveOptions htmlStreamOpts)
+        {
+            Save(outputStream, htmlStreamOpts);
+            return;
+        }
         if (options is SvgSaveOptions svgStreamOpts)
         {
             var svg = new Devices.SvgDevice { SaveOptions = svgStreamOpts }.Process(Pages[1]);
@@ -281,6 +288,11 @@ public sealed partial class Document
     public void Save(string outputFileName, SaveOptions options)
     {
         ThrowIfDisposed();
+        if (options is HtmlSaveOptions htmlOpts)
+        {
+            Save(outputFileName, htmlOpts);
+            return;
+        }
         if (options is SvgSaveOptions svgOpts)
         {
             // Render real SVG markup instead of writing a PDF to the .svg path (the

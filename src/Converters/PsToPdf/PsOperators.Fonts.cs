@@ -395,15 +395,15 @@ internal sealed partial class PsInterpreter
         var perChar = (readX ? 1 : 0) + (readY ? 1 : 0);
         var g = i.Graphics;
         var had = g.TryGetCurrentPoint(out var startX, out var startY);
-        var step = PsCidFonts.CodeLength(g.State.Font);
-        for (int k = 0, n = 0; k + step <= text.Length; k += step, n++)
+        var n = 0;
+        foreach (var one in CharactersOf(g.State.Font, text))
         {
-            var one = text.Interval(k, step);
             if (!g.TryGetCurrentPoint(out var x, out var y)) throw new PsErrorException("nocurrentpoint");
             ShowString(i, one);
             var dx = ReadDisplacement(displacements, n * perChar, readX);
             var dy = ReadDisplacement(displacements, n * perChar + (readX ? 1 : 0), readY);
             g.MoveTo(x + dx, y + dy);
+            n++;
         }
 
         // The point is left where the show FOUND it. The displacements walk the
@@ -411,6 +411,17 @@ internal sealed partial class PsInterpreter
         // displacement show with no moveto between the two starts over from the same
         // place, which is where the reference conversion puts the notes of a stave.
         if (had) g.MoveTo(startX, startY);
+    }
+
+    /// <summary>A string cut into the characters its font reads it as, each a string that shows that character
+    /// alone: a displacement belongs to a character, and a composite font's character is more than its one byte.</summary>
+    private static IEnumerable<PsString> CharactersOf(PsFontInstance? font, PsString text)
+    {
+        if (font != null && PsCompositeFonts.Applies(font)) return PsCompositeFonts.Characters(font, text);
+        var step = PsCidFonts.CodeLength(font);
+        var characters = new List<PsString>(text.Length / step);
+        for (var k = 0; k + step <= text.Length; k += step) characters.Add(text.Interval(k, step));
+        return characters;
     }
 
     /// <summary>The character code at <paramref name="at"/>: one byte, or the two bytes of a CID font's code.</summary>
@@ -501,6 +512,15 @@ internal sealed partial class PsInterpreter
         if (font is null) throw new PsErrorException("invalidfont");
         if (!i.Graphics.TryGetCurrentPoint(out var x, out var y))
             throw new PsErrorException("nocurrentpoint");
+        // A font that carries its own TrueType program is outlined from that program, glyph by
+        // glyph id: a title drawn bold by stroking its own outlines over the filled text.
+        if (PsType42Fonts.Applies(font) && i.Type42Program(font.Dict) is { } own)
+        {
+            PsType42Fonts.AppendOutlines(i, font, text, own, x, y);
+            i.Graphics.MoveTo(x + i.MeasureString(font, text), y);
+            return;
+        }
+
         // Unlike showing, this needs the letter SHAPES, so a standard face is outlined
         // too. The search folders come first; a standard face they do not hold is
         // outlined from the face the library already substitutes for that name when it
@@ -589,7 +609,7 @@ internal sealed partial class PsInterpreter
     }
 
     /// <summary>The page-resource name a font is written under, allocating one on
-    /// first use. A face nothing can satisfy gets no resource, and so paints nothing.
+    /// first use. A built font nothing can read gets no resource, and so paints nothing.
     /// A base-14 name is referenced by name; anything else is outlined into a Type 3
     /// font, which is what the reference converter writes and what keeps a
     /// re-encoded face correct — the encoding names the char procs directly.</summary>
@@ -710,9 +730,15 @@ internal sealed partial class PsInterpreter
         if (PsFontLibrary.IsBase14(font.Face) &&
             (program is null || !PsEncodings.IsSymbolic(font.Face)))
             return BuildFontDictionary(font);
-        if (program is null) return null;
+        if (program is null) return IsFoundByName(font) ? BuildFontDictionary(font) : null;
         return PsType3Font.Build(program, font.Encoding);
     }
+
+    /// <summary>Whether a font is one <c>findfont</c> answered by name - itself, or a copy a program re-encoded or
+    /// renamed, which carries the face along - rather than one the program built with glyphs of its own. A face
+    /// asked for by name that no folder holds is shown in the standard face nearest its name, as a printer
+    /// without the face prints it; a built font nothing can read still paints nothing.</summary>
+    private static bool IsFoundByName(PsFontInstance font) => font.Dict.TryGet(FaceKey, out _);
 
     private readonly Dictionary<string, PsFontProgram?> _programs = new(StringComparer.Ordinal);
 
@@ -723,6 +749,9 @@ internal sealed partial class PsInterpreter
     /// <summary>The stream each pattern was written as, so a page that paints with a
     /// pattern first used on an earlier page can declare it again.</summary>
     public Dictionary<PsDictionary, PdfStream> PatternStreams { get; } = new();
+
+    /// <summary>The copies of each uncoloured pattern, one per colour it was set with.</summary>
+    public Dictionary<PsDictionary, Dictionary<string, PsDictionary>> TintedPatterns { get; } = new();
 
     /// <summary>How many pattern cells are being built, so a cell that paints with
     /// itself cannot recurse without end.</summary>

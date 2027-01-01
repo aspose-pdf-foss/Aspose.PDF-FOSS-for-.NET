@@ -44,6 +44,16 @@ namespace Aspose.Pdf.Printing
 
         /// <summary>True when the page is turned a quarter turn to meet the sheet.</summary>
         internal bool Rotated { get; }
+
+        /// <summary>A page fitted to its area meets the area's edge to within this much of a unit, the
+        /// rounding of its size; a page that runs further past an edge spills over it.</summary>
+        private const float FittedEdgeSlack = 0.01f;
+
+        /// <summary>Whether the page, drawn where it is placed, runs past an edge of the area it was placed
+        /// in - an area <paramref name="areaWidth"/> by <paramref name="areaHeight"/> from the origin.</summary>
+        internal bool SpillsOver(float areaWidth, float areaHeight) =>
+            X < -FittedEdgeSlack || Y < -FittedEdgeSlack
+            || X + Width > areaWidth + FittedEdgeSlack || Y + Height > areaHeight + FittedEdgeSlack;
     }
 
     /// <summary>

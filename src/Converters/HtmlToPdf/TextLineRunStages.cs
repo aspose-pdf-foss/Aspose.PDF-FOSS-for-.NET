@@ -11,7 +11,11 @@ internal static partial class HtmlToPdfConverter
     /// and italic (Chrome: `h5 { font-style: italic }` under its UA bold draws Arial Bold Italic).</summary>
     private static bool DrawsItalicVariant(BlockTextState bt)
         => ((bt.profile.floatBothSidesDoc || bt.profile.sheetTypographyDoc) && (bt.block.FontRes == "F3" || bt.block.EmItalic))
-           || (bt.block.FontFamily is not null && bt.block.FontRes == "F2" && bt.block.EmItalic);
+           || (bt.block.FontFamily is not null && bt.block.FontRes == "F2" && bt.block.EmItalic)
+           // (…and on the UA serif flow a block the sheet slants - `blockquote { font-style: italic }`, a class's italic -
+           //  draws its named family's italic program where one is installed, as Chrome does: Georgia Italic, not Georgia)
+           || (bt.profile.uaStdSerif && bt.block.FontFamily is { Length: > 0 } family && (bt.block.FontRes == "F3" || bt.block.EmItalic)
+               && PosFace(family + (bt.block.FontRes == "F2" || bt.block.EmBold ? " Bold" : "") + " Italic").ttf is not null);
 
     /// <summary>The serif document classes write the line with per-run faces, sizes and colours; false when the block must stop.</summary>
     private static bool WriteSerifClassRuns(BlockTextState bt, string line, string uafFam, byte[] uafTtf, Core.PdfDictionary uafDict)
@@ -40,7 +44,9 @@ internal static partial class HtmlToPdfConverter
             if (bt.profile.redlineDiffDoc && bt.block.LetterSpacingPt != 0)
                 bt.sb.Append(Compat.Format(bt.invc, $"{bt.block.LetterSpacingPt:0.##} Tc "));
             bt.sb.Append($"1 0 0 1 {bt.lnX} {bt.lnY} Tm ");
-            bt.sb.Append(KernedTj(uafTtf, uafHex));
+            var spaceExtraPt = bt.profile.redlineDiffDoc ? 0 : JustifiedSpaceExtraPt(bt, line,
+                uafFam + (bt.block.FontRes == "F2" || bt.block.EmBold ? " Bold" : "") + (DrawsItalicVariant(bt) ? " Italic" : ""));
+            bt.sb.Append(KernedTj(uafTtf, uafHex, spaceExtraPt, bt.metrics.blockFontSize));
             if (bt.profile.redlineDiffDoc && bt.block.LetterSpacingPt != 0)
                 bt.sb.Append("0 Tc ");
         }
@@ -353,11 +359,13 @@ internal static partial class HtmlToPdfConverter
             bt.sb.Append(Compat.Format(bt.invc, $"{bt.block.LetterSpacingPt:0.##} Tc "));
         bt.sb.Append($"1 0 0 1 {bt.lnX} {bt.lnY} Tm ");
         int fLineStart = bt.metrics.cumChar, fLineEnd = bt.metrics.cumChar + line.Length;
+        bt.justSpaceExtraPt = bt.profile.redlineDiffDoc ? 0 : JustifiedRunSpaceExtraPt(bt, line, uafFam, fLineStart);
         bt.fPos = fLineStart;
         while (bt.fPos < fLineEnd)
         {
             if (!WriteEmphasisRun(bt, line, uafFam, uafTtf, uafDict, fLineStart, fLineEnd)) break;
         }
+        bt.justSpaceExtraPt = 0;
         if (bt.profile.redlineDiffDoc && bt.block.LetterSpacingPt != 0)
             bt.sb.Append("0 Tc ");
         // a line ending inside a colour run must not leak
@@ -379,6 +387,16 @@ internal static partial class HtmlToPdfConverter
         var fItal = InFaceRuns(bt, bt.block.ItalicRuns, bt.fPos);
         var fRunCol = ColorInRuns(bt, bt.fPos);
         var fRunPt = SizeInRuns(bt, bt.fPos);
+        var fRise = RiseInRuns(bt, bt.fPos);
+        if (fRise != 0) bt.sb.Append(Compat.Format(bt.invc, $"{fRise:0.###} Ts "));
+        var written = WriteEmphasisRunAt(bt, line, uafFam, uafTtf, uafDict, fLineStart, fBold, fItal, fRunCol, fRunPt);
+        if (fRise != 0) bt.sb.Append("0 Ts ");
+        return written;
+    }
+
+    /// <summary>Writes the run that starts at the line position, in its face, colour and size.</summary>
+    private static bool WriteEmphasisRunAt(BlockTextState bt, string line, string uafFam, byte[] uafTtf, Core.PdfDictionary uafDict, int fLineStart, bool fBold, bool fItal, Color? fRunCol, double fRunPt)
+    {
         if (fRunCol?.Equals(bt.fCurCol) != true && (fRunCol is not null || bt.fCurCol is not null))
         {
             var fEff = fRunCol ?? bt.block.ForeColor ?? Color.FromArgb(0, 0, 0);
@@ -499,8 +517,9 @@ internal static partial class HtmlToPdfConverter
             var (fRn, fHex) = Text.Type0FontEmbedder.Embed(uafDict, fSegTtf,
                 uafFam.Replace(" ", "") + fVariant.Replace(" ", ""),
                 fSegText, stripSpacesInBaseFont: true);
-            bt.sb.Append($"/{fRn} {(sizePt > 0 ? sizePt : bt.metrics.blockFontSize).ToString("F2", bt.invc)} Tf ");
-            bt.sb.Append(KernedTj(fSegTtf, fHex));
+            var segPt = sizePt > 0 ? sizePt : bt.metrics.blockFontSize;
+            bt.sb.Append($"/{fRn} {segPt.ToString("F2", bt.invc)} Tf ");
+            bt.sb.Append(KernedTj(fSegTtf, fHex, bt.justSpaceExtraPt, segPt));
         }
     }
 

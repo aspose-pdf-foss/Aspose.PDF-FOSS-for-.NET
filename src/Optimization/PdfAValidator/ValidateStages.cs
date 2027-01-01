@@ -80,6 +80,13 @@ internal static partial class PdfAValidator
                 Description = $"PDF version {version} is below 1.3 (minimum for PDF/A).",
             });
         }
+        var isPart4 = format is PdfFormat.PDF_A_4 or PdfFormat.PDF_A_4E or PdfFormat.PDF_A_4F;
+        if (!isPart4 && document.SavedVersion is { } saved && string.Compare(saved, "2.0", StringComparison.Ordinal) >= 0)
+        {
+            var message = $"PDF version {saved} is above 1.7 (maximum for PDF/A-1, PDF/A-2 and PDF/A-3).";
+            issues.Add(message);
+            violations.Add(new PdfAViolation { Rule = "PdfVersion", Clause = "6.1.2", Description = message });
+        }
     }
 
     /// <summary>File-level rules: no xref stream under PDF/A-1, the metadata checks, ZUGFeRD XMP presence, no encryption.</summary>
@@ -108,7 +115,7 @@ internal static partial class PdfAValidator
         // A PDF/A-3 file without that block is not a ZUGFeRD invoice.
         if (format == PdfFormat.ZUGFeRD)
         {
-            var zfMeta = document.HasMetadata ? document.Metadata : null;
+            var zfMeta = document.WritesXmpPacket ? document.PacketMetadata : null;
             var hasZf = zfMeta is not null
                 && zfMeta.Keys.Any(k => k.StartsWith("zf:", StringComparison.Ordinal));
             if (!hasZf)
@@ -163,8 +170,8 @@ internal static partial class PdfAValidator
             PdfFormat.PDF_A_4 or PdfFormat.PDF_A_4E or PdfFormat.PDF_A_4F => ("4", (string?)null),
             _ => ((string?)null, (string?)null),
         };
-        var claimPart = document.HasMetadata ? document.Metadata?.Get("pdfaid:part") : null;
-        var claimConf = document.HasMetadata ? document.Metadata?.Get("pdfaid:conformance") : null;
+        var claimPart = document.WritesXmpPacket ? document.PacketMetadata?.Get("pdfaid:part") : null;
+        var claimConf = document.WritesXmpPacket ? document.PacketMetadata?.Get("pdfaid:conformance") : null;
         if (reqPart is not null && !string.IsNullOrEmpty(claimPart)
             && (claimPart != reqPart || (reqConf is not null && claimConf != reqConf)))
             return new PdfAValidationResult { IsValid = false, Format = format };

@@ -15,13 +15,18 @@ public sealed partial class PdfFileEditor
     /// <param name="inputPdf">Source PDF bytes.</param>
     /// <param name="startPage">Start page (1-based, inclusive).</param>
     /// <param name="endPage">End page (1-based, inclusive).</param>
-    public byte[] Extract(byte[] inputPdf, int startPage, int endPage)
+    public byte[] Extract(byte[] inputPdf, int startPage, int endPage) => ExtractRange(inputPdf, startPage, endPage, false);
+
+    /// <summary>The pages of a range as a document of their own; with <paramref name="partOutlines"/> it keeps
+    /// the bookmarks of its pages only.</summary>
+    private byte[] ExtractRange(byte[] inputPdf, int startPage, int endPage, bool partOutlines)
     {
         using var doc = Document.Open(inputPdf);
         var totalPages = doc.PageCount;
 
         if (startPage < 1) startPage = 1;
         if (endPage > totalPages) endPage = totalPages;
+        if (partOutlines) KeepOutlinesOfPages(doc, startPage, endPage);
 
         // Delete pages outside the range (from end first)
         for (var i = totalPages; i > endPage; i--)
@@ -256,7 +261,8 @@ public sealed partial class PdfFileEditor
 
             var start = Math.Max(1, range[0]);
             var end = Math.Min(total, range[1]);
-            results[i] = Extract(inputPdf, start, end);
+            // A part of a split document keeps the bookmarks that lead into it.
+            results[i] = ExtractRange(inputPdf, start, end, true);
         }
 
         return results;

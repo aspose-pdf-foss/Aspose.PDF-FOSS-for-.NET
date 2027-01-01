@@ -361,8 +361,14 @@ public sealed partial class GdiPlusPageRenderer
         var alpha = softMask is null ? (byte)Clamp255(state.FillAlpha) : (byte)255;
         var colors = SampleShading(ra.Function, ra.Domain, ra.ColorSpaceName, alpha, ra.TintTransform, ra.AltSpaceName);
         if (colors is null) return;
+        // Circles that stand apart sweep a cone: no gradient round one circle paints it.
+        if (softMask is null && !CirclesAreNested(ra))
+        {
+            DrawRadialCone(ra, state, colors);
+            return;
+        }
 
-        // Approximate with the larger of the two circles; center colour = domain start.
+        // One circle inside the other: a gradient round the larger, its focus the smaller's centre.
         bool outerIsOne = ra.R1 >= ra.R0;
         double cx = outerIsOne ? ra.X1 : ra.X0;
         double cy = outerIsOne ? ra.Y1 : ra.Y0;

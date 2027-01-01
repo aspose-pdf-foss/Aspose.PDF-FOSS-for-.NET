@@ -135,7 +135,8 @@ merged.Save("all.pdf");
 ```
 
 `Document` also merges in one call: `target.Merge(otherDocs)` (or file paths)
-appends every page of each source to `target`, and the static
+appends every page of each source to `target`, with its bookmarks after the target's
+own, and the static
 `Document.MergeDocuments(...)` returns a new document built from documents,
 file paths or byte arrays. The document and file-path overloads of both also
 take a `Document.MergeOptions` first argument (e.g. `RemoveSignatures`,

@@ -66,6 +66,7 @@ internal static partial class HtmlToPdfConverter
             hPt = lenPt;
         else
             return false;
+        if (prop == "height") s.DeclaredHeightPt = hPt;
         // Both properties state the same FLOOR: measured, a
         // declared height and a min-height behave identically - the element's
         // own content keeps its position and only what FOLLOWS the element
@@ -184,7 +185,7 @@ internal static partial class HtmlToPdfConverter
                 s.PadTop += Math.Max(0, padT) - s.OwnBoxPadTopPt;
                 s.OwnBoxPadTopPt = Math.Max(0, padT);
                 // ...and its padding-bottom stands below its last line (the statement body's
-                // `padding: 0 30px 20px 22px` keeps 15 under "Alexander Burgess TEST!")
+                // `padding: 0 30px 20px 22px` keeps 15 under "Moira Alderton TEST!")
                 if (padB > s.MarginBottom) { s.UaPadMarginBeforePt = s.MarginBottom; s.MarginBottom = padB; s.MarginBottomAuthored = true; }
             }
         }
@@ -206,12 +207,22 @@ internal static partial class HtmlToPdfConverter
         if (leftVal is not null && TryParseLength(leftVal) is { } mLeftPt && mLeftPt > 0)
             s.ShorthandLeftPt = mLeftPt;
         // ...and in the UA-serif flow the shorthand's left and right values move the box in
-        // from both edges (the reward letter's `margin: 0px 50px 10px 50px` statement box).
+        // from both edges (the reward letter's `margin: 0px 50px 10px 50px` statement box), each
+        // the block's one margin on its side as the longhands are: a quotation's `margin: 10px 26px`
+        // stands it 26px in, not 26px past the UA's 40px.
         if (s.UaBoxes)
         {
             var rightVal = hParts.Length switch { 0 => null, 1 => hParts[0], _ => hParts[1] };
-            if (leftVal is not null && TryParseLength(leftVal) is { } uaMl && uaMl > 0) s.LeftIndent += uaMl;
-            if (rightVal is not null && TryParseLength(rightVal) is { } uaMr && uaMr > 0) s.RightInsetPt += uaMr;
+            if (leftVal is not null && TryParseLength(leftVal) is { } uaMl && uaMl >= 0)
+            {
+                s.LeftIndent += uaMl - s.OwnMarginLeftPt;
+                s.OwnMarginLeftPt = uaMl;
+            }
+            if (rightVal is not null && TryParseLength(rightVal) is { } uaMr && uaMr >= 0)
+            {
+                s.RightInsetPt += uaMr - s.OwnMarginRightPt;
+                s.OwnMarginRightPt = uaMr;
+            }
         }
         if (hParts.Length >= 1 && TryParseLength(hParts[0]) is { } mTopPt && mTopPt > 0)
             s.ShorthandTopPt = mTopPt;

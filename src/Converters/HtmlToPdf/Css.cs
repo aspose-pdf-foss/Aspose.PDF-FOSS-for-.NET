@@ -413,6 +413,10 @@ internal static partial class HtmlToPdfConverter
                     key = SafeRegex.Replace(key, @"\s*>\s*(tbody|thead|tfoot|tr)\b", " ",
                         RegexOptions.IgnoreCase);
                     key = SafeRegex.Replace(key, @"\s*>\s*(t[dh])\b", " $1", RegexOptions.IgnoreCase);
+                    // A class compound that asks for a link (`.t-link:link`, `a.more:link`) can only be an
+                    // anchor with an address: it is that anchor's class rule. (A bare `a:link` stays dropped.)
+                    if (SafeRegex.Match(key, @"^(?:a)?\.([\w-]+):link$", RegexOptions.IgnoreCase) is { Success: true } linkClass)
+                        key = "a." + linkClass.Groups[1].Value;
                     // A negated class on one tagged compound (`h4:not(.remark)`) is kept: the key carries
                     // the suffix and the simple matcher reads it; any other pseudo-class still drops the
                     // selector, as does a negation on a bare class or inside a chain.
@@ -429,6 +433,13 @@ internal static partial class HtmlToPdfConverter
                     if (scopedPlace.Success)
                     {
                         result[ScopedCellPlaceKey(scopedPlace)] = new Dictionary<string, string>(decls, StringComparer.OrdinalIgnoreCase);
+                        continue;
+                    }
+                    // (...and one addressed by its place in the rows of a class - `tr.item td:first-child`)
+                    var rowPlace = RowClassCellPlaceRx.Match(key);
+                    if (rowPlace.Success)
+                    {
+                        result[RowClassCellPlaceKey(rowPlace)] = new Dictionary<string, string>(decls, StringComparer.OrdinalIgnoreCase);
                         continue;
                     }
                     if (key.Length == 0 || (!positional.Success && key.IndexOfAny(bodyChain ? new[] { '>', '+', '~', '[' } : new[] { '>', '+', '~', ':', '[' }) >= 0))

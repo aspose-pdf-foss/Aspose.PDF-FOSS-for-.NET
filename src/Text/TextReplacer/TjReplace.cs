@@ -70,8 +70,9 @@ public sealed partial class TextReplacer
         tj.suffixText = tj.combinedText.Substring(tj.suffixStart);
 
         // If suffix is empty, flat-replace is equivalent (nothing to push back) - except for a cut between
-        // absorbed gaps, whose head must keep the kerns that hold those gaps open.
-        if (tj.suffixText.Length == 0 && _cutLead < 0)
+        // absorbed gaps, whose head must keep the kerns that hold those gaps open, and for a head that
+        // holds kerns of its own: a table row drawn as one array keeps its cells apart by them.
+        if (tj.suffixText.Length == 0 && _cutLead < 0 && !HeadHoldsKerns(tj.arr, tj.charMap[tj.matchStart]))
         {
             tj.newArr = FlatReplace(tj);
             return true;
@@ -80,7 +81,7 @@ public sealed partial class TextReplacer
         tj.startArrIdx = tj.charMap[tj.matchStart];
         tj.endArrIdx = tj.charMap[tj.matchStart + tj.matchLen - 1];
         // Byte offsets: the match's first byte, and the last byte of its last code.
-        tj.codespace = ShowCodespace.Of(tj.fontDict, tj.reader);
+        tj.codespace = ShowCodespace.OfShown(tj.fontDict, tj.reader);
         tj.startOffset = ByteOffsetOfChars(tj, tj.startArrIdx, CountCharsUpTo(tj, tj.matchStart, tj.startArrIdx));
         tj.endOffset = ByteOffsetOfChars(tj, tj.endArrIdx, CountCharsUpTo(tj, tj.matchStart + tj.matchLen - 1, tj.endArrIdx) + 1) - 1;
 
@@ -107,6 +108,14 @@ public sealed partial class TextReplacer
         if (tj.firstSuffixString)
             tj.newArr.Add(new PdfString(System.Array.Empty<byte>(), tj.useHex2));
         return true;
+    }
+
+    /// <summary>True when the array states an adjustment before its element <paramref name="end"/>.</summary>
+    private static bool HeadHoldsKerns(PdfArray arr, int end)
+    {
+        for (var i = 0; i < end && i < arr.Count; i++)
+            if (arr[i] is PdfInteger or PdfReal) return true;
+        return false;
     }
 
     /// <summary>
@@ -238,10 +247,10 @@ public sealed partial class TextReplacer
     private static double KernOf(PdfObject el) => el switch { PdfInteger i => i.Value, PdfReal r => r.Value, _ => 0 };
 
     /// <summary>The array's text as the absorbers read it - armed −130 gaps, tracked gaps against the array's
-    /// median kern, backward pen jumps that land clear of a drawn glyph - with, per character, whether it is a
-    /// space only that wider reading has (the replace paths' own rule does not read it). Null when the font has
-    /// no metrics, or when the two readings do not line up char for char.</summary>
-    private static (string Text, bool[] WideOnly)? ReadTjAsAbsorbed(PdfArray arr, Dictionary<int, string>? toUnicode,
+    /// median kern, backward pen jumps that land clear of a drawn glyph - with, per character, its place in the text as
+    /// the replace paths' own rule reads it: -1 for a space only the absorbers have, and a space only that rule reads
+    /// (between ideographs set apart) is passed over. Null when the font has no metrics.</summary>
+    private static (string Text, int[] Narrow)? ReadTjAsAbsorbed(PdfArray arr, Dictionary<int, string>? toUnicode,
         PdfDictionary? fontDict, PdfReader reader, double fontSize, double tc, double tw)
     {
         if (fontDict is null || fontSize <= 0) return null;
@@ -260,12 +269,15 @@ public sealed partial class TextReplacer
             median = kerns[kerns.Count / 2];
         }
         var sb = new StringBuilder();
-        var wideOnly = new List<bool>();
+        var narrowAt = new List<int>();
+        var narrowLength = 0;
         var starts = new List<double>();
         var pen = 0.0;
         var narrowLast = '\0';
-        foreach (var el in arr)
+        var lastDrawn = '\0'; // with a no-break space as the absorbers keep it: a gap after one opens
+        for (var at = 0; at < arr.Count; at++)
         {
+            var el = arr[at];
             if (el is PdfString ps)
             {
                 var dec = DecodeString(ps.Value, toUnicode, fontDict, reader);
@@ -278,34 +290,41 @@ public sealed partial class TextReplacer
                         + tc + (idx < dec.Length && dec[idx] == ' ' ? tw : 0);
                 }
                 sb.Append(dec);
-                foreach (var _ in dec) wideOnly.Add(false);
-                if (dec.Length > 0) narrowLast = dec[^1];
+                foreach (var _ in dec) narrowAt.Add(narrowLength++);
+                if (dec.Length > 0) (narrowLast, lastDrawn) = (dec[^1], TextAbsorber.DecodeStringPublic(ps.Value, toUnicode, fontDict, reader, foldNbsp: false)[^1]);
                 continue;
             }
             var adj = KernOf(el);
             pen += -adj * fontSize / 1000.0;
             var backJump = adj >= 1000 && !starts.Exists(cs => pen - cs > 0 && pen - cs <= fontSize);
-            var wide = (synth && adj <= -130)
-                || (!double.IsNaN(median) && TextAbsorber.TrackedKernIsWordGap(adj, median)) || backJump;
+            var forward = ((synth && adj <= -130) || (!double.IsNaN(median) && TextAbsorber.TrackedKernIsWordGap(adj, median)))
+                && !TextAbsorber.KernOnlyGivesBackSpacing(adj, tc, fontSize)
+                && !(sb.Length > 0 && TextFragmentAbsorber.IsCjk(sb[^1]))
+                && !(at + 1 < arr.Count && arr[at + 1] is PdfString next
+                    && DecodeString(next.Value, toUnicode, fontDict, reader) is { Length: > 0 } drawn && TextFragmentAbsorber.IsCjk(drawn[0]));
+            var wide = forward || backJump;
             var narrowBreaks = narrow.Breaks(adj) && narrowLast is not '\0' and not ' ';
-            if (wide && sb.Length > 0 && sb[^1] != ' ')
+            if (wide && sb.Length > 0 && lastDrawn != ' ')
             {
+                lastDrawn = ' ';
                 sb.Append(' ');
-                wideOnly.Add(!narrowBreaks);
+                narrowAt.Add(narrowBreaks ? narrowLength : -1);
                 starts.Add(pen);
             }
-            else if (narrowBreaks)
-                return null;
-            if (narrowBreaks) narrowLast = ' ';
+            if (!narrowBreaks) continue;
+            narrowLast = ' ';
+            narrowLength++;
         }
-        return (sb.ToString(), wideOnly.ToArray());
+        return (sb.ToString(), narrowAt.ToArray());
     }
 
     /// <summary>A replacement of a match the absorbers read across gaps the replace rule does not, cut down to the
     /// characters it changes (a pure insertion keeps one neighbour) and grown back by unchanged neighbours until
     /// the cut text is unique in the replace rule's reading - never over such a gap: the writers keep everything
-    /// outside the cut verbatim, so every gap keeps its kern. Null when the change itself spans a gap.</summary>
-    private static (string From, string To)? EditCutBetweenGaps((string Text, bool[] WideOnly) wide, string narrowText,
+    /// outside the cut verbatim, so every gap outside the change keeps its kern. A gap the change itself spans is
+    /// no character of the array: the cut names the glyphs on both sides of it, and its kern goes with them.
+    /// Null when the gap has no glyph on one of its sides, or the cut cannot be told from another place.</summary>
+    private static (string From, string To)? EditCutBetweenGaps((string Text, int[] Narrow) wide, string narrowText,
         int matchAt, string search, string replacement)
     {
         int p = 0, s = 0;
@@ -314,19 +333,27 @@ public sealed partial class TextReplacer
         while (s < max - p && search[^(s + 1)] == replacement[^(s + 1)]) s++;
         int a = matchAt + p, b = matchAt + search.Length - s;
         var to = replacement.Substring(p, replacement.Length - p - s);
-        for (var i = a; i < b; i++)
-            if (wide.WideOnly[i]) return null;
+        if (a < b && wide.Narrow[a] < 0)
+        {
+            if (a == 0) return null;
+            to = wide.Text[--a] + to;
+        }
+        if (a < b && wide.Narrow[b - 1] < 0)
+        {
+            if (b == wide.Text.Length) return null;
+            to += wide.Text[b++];
+        }
         var first = true;
         while (true)
         {
             if (!first || a == b)
             {
-                if (a > 0 && !wide.WideOnly[a - 1]) to = wide.Text[--a] + to;
-                else if (b < wide.Text.Length && !wide.WideOnly[b]) to += wide.Text[b++];
+                if (a > 0 && wide.Narrow[a - 1] >= 0) to = wide.Text[--a] + to;
+                else if (b < wide.Text.Length && wide.Narrow[b] >= 0) to += wide.Text[b++];
                 else return null;
             }
             first = false;
-            var from = wide.Text[a..b];
+            var from = narrowText.Substring(wide.Narrow[a], wide.Narrow[b - 1] + 1 - wide.Narrow[a]);
             var at = narrowText.IndexOf(from, StringComparison.Ordinal);
             if (at >= 0 && at == narrowText.LastIndexOf(from, StringComparison.Ordinal)) return (from, to);
         }
@@ -340,8 +367,7 @@ public sealed partial class TextReplacer
     /// text wrongly around them (deleting one bracketed token slid the next
     /// token onto the deleted token's X). A search string containing such a
     /// space is found only by the retry that reads the array as the absorbers
-    /// do (RewriteAcrossAbsorbedGaps), which rewrites just the changed characters
-    /// and no-ops when the change itself spans such a gap.</summary>
+    /// do (RewriteAcrossAbsorbedGaps), which rewrites just the changed characters.</summary>
     internal readonly struct TjBreakRule
     {
         public readonly bool Eligible;

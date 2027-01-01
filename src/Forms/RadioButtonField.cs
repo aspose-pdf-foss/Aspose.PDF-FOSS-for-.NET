@@ -91,6 +91,7 @@ public class RadioButtonField : ChoiceField
         var kid = new PdfDictionary();
         kid.Set("Type", new PdfName("Annot"));
         kid.Set("Subtype", new PdfName("Widget"));
+        kid.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         kid.Set("Rect", MakeRectArray(rect));
         kid.Set("AS", new PdfName("Off"));
 
@@ -133,6 +134,7 @@ public class RadioButtonField : ChoiceField
         var kid = new PdfDictionary();
         kid.Set("Type", new PdfName("Annot"));
         kid.Set("Subtype", new PdfName("Widget"));
+        kid.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         kid.Set("Rect", MakeRectArray(rect));
         kid.Set("AS", new PdfName("Off"));
         kid.Set("Parent", Dict);
@@ -154,6 +156,10 @@ public class RadioButtonField : ChoiceField
         option.KidReader = Reader;
         option.OwnerRadio = this;
         _options.Add(option);
+        // A group that has options is not a widget of its own: its options are its widgets, each with its
+        // rectangle. A rectangle given to the group before it had any is not written beside them - a reader
+        // would take the group for one more button, and its options for no fields.
+        Dict.Remove("Rect");
         // A group already placed on its page by Form.Add puts the option's widget there too: an
         // option added afterwards is otherwise a kid of the field that no page lists.
         if (OwnerDocument is { } doc && PlacedPage >= 1 && PlacedPage <= doc.Pages.Count
@@ -162,6 +168,9 @@ public class RadioButtonField : ChoiceField
     }
 
     private readonly System.Collections.Generic.List<RadioButtonOptionField> _options = new();
+
+    /// <summary>The options added to this group in memory, in the order they were added.</summary>
+    internal System.Collections.Generic.IReadOnlyList<RadioButtonOptionField> AddedOptions => _options;
 
     /// <summary>The option's look on its widget: /MK border colour (and background when set) and the glyph
     /// style as the ZapfDingbats caption character, /BS width when it carries a border. Written when the
@@ -206,6 +215,28 @@ public class RadioButtonField : ChoiceField
 
     /// <summary>Gap between an option's widget and its caption, and the caption's vertical seat.</summary>
     private const double CaptionGap = 2;
+
+    /// <summary>A group added to the form before it had options was listed among its page's annotations as its
+    /// own widget. Once its options are its widgets - and it has no rectangle of its own - it is no annotation,
+    /// and leaves the list.</summary>
+    internal void LeaveAnnotationsWhenItsOptionsAreItsWidgets(Page page)
+    {
+        if (Dict.ContainsKey("Rect") || Dict.Get("Kids") is not PdfArray { Count: > 0 }) return;
+        if (page.Dict.Get("Annots") is not PdfArray annots) return;
+        for (var i = annots.Count - 1; i >= 0; i--)
+            if (ReferenceEquals(annots[i], Dict)) annots.RemoveAt(i);
+        Dict.Remove("Subtype");
+    }
+
+    /// <summary>The width an option's caption takes beside its widget, gap included: 0 for an option with none.</summary>
+    internal static double CaptionExtent(RadioButtonOptionField option)
+    {
+        if (option.Caption is not { } caption || string.IsNullOrEmpty(caption.Text)) return 0;
+        var face = Text.Standard14Fonts.IsStandard14(caption.TextState.FontName ?? string.Empty) ? caption.TextState.FontName! : "Helvetica";
+        double units = 0;
+        foreach (var c in caption.Text) units += Math.Max(0, Text.Standard14Fonts.GetWidth(face, c < 256 ? c : '?'));
+        return CaptionGap + units * caption.TextState.FontSize / 1000.0;
+    }
 
     /// <summary>Writes the caption of every option placed by its own rectangle onto the page beside the
     /// widget. Run at save, once the generator has laid the page out: an option it placed in a table
@@ -463,7 +494,8 @@ public class RadioButtonField : ChoiceField
 
     /// <summary>
     /// 1-based access to the kid widget annotations on this radio field.
-    /// Each entry exposes the per-option /Rect.
+    /// Each entry exposes the per-option /Rect, and is the option itself: the object the caller added, or one
+    /// read from the kid.
     /// </summary>
     public new Field this[int index]
     {
@@ -476,7 +508,7 @@ public class RadioButtonField : ChoiceField
             var kidDict = Reader.ResolveDict(kids[index - 1]);
             if (kidDict is null)
                 throw new System.InvalidOperationException("Kid widget reference does not resolve to a dictionary.");
-            return new Field(kidDict, Reader);
+            return _options.Find(option => ReferenceEquals(option.KidDict, kidDict)) ?? new RadioButtonOptionField(kidDict, Reader);
         }
     }
 

@@ -37,16 +37,18 @@ public sealed partial class Document
     /// heading's <see cref="Heading.DestinationPage"/> index when set, otherwise
     /// the index of the page the heading sits on.</summary>
     /// <summary>Advance the per-level auto-sequence counters for a content
-    /// heading and return its printed number prefix ("2  ", "b.a  ", …).
+    /// heading and return its printed number prefix ("2  ", "2.a  ", ...).
     /// The number is hierarchical: every ancestor level's counter joined with
-    /// '.', each part formatted in THIS heading's style — this prints
-    /// "b.a" for a LettersLowercase level-2 under the second level-1 heading.
+    /// '.', each part in the style of the heading that numbered ITS level - a
+    /// LettersLowercase level-2 under the second level-1 heading, numbered in
+    /// numerals, prints "2.a", where every part in the heading's own style made
+    /// it "b.a" and no heading could say which section it stood in.
     /// The DEFAULT style is NumeralsArabic; <see cref="NumberingStyle.None"/>
     /// prints NO number but still emits the separator, so a None-styled
     /// heading opens with the bare TWO spaces. The number is
     /// followed by TWO spaces (the standard prefix fragment). A level-N
     /// bump restarts the deeper sequences. StartNumber seeds a level's FIRST
-    /// use only — a later heading continues the running sequence (printing
+    /// use only - a later heading continues the running sequence (printing
     /// "ii" for the second roman heading even when it asks
     /// for StartNumber=13).</summary>
     private static string NextHeadingPrefix(Dictionary<int, int> counters, Heading heading)
@@ -55,14 +57,37 @@ public sealed partial class Document
         var lvl = heading.Level > 0 ? heading.Level : 1;
         var next = (counters.TryGetValue(lvl, out var c) ? c : heading.StartNumber - 1) + 1;
         counters[lvl] = next;
+        var styles = (counters as HeadingSequence)?.Styles;
+        if (styles is not null) styles[lvl] = heading.Style;
         var stale = new List<int>();
         foreach (var k in counters.Keys.Where(k => k > lvl)) stale.Add(k);
-        foreach (var k in stale) counters.Remove(k);
+        foreach (var k in stale)
+        {
+            counters.Remove(k);
+            styles?.Remove(k);
+        }
         var parts = new List<string>();
         for (var k = 1; k <= lvl; k++)
             if (counters.TryGetValue(k, out var ck) && ck > 0)
-                parts.Add(Heading.FormatNumber(heading.Style, ck));
+                parts.Add(Heading.FormatNumber(styles is not null && styles.TryGetValue(k, out var style) ? style : heading.Style, ck));
         return parts.Count > 0 ? string.Join(".", parts) + "  " : "";
+    }
+
+    /// <summary>The auto-sequence of a document's headings: each level's running number, and beside it the
+    /// numbering style of the heading that last numbered the level, in which the level is printed in the
+    /// number of every heading under it.</summary>
+    internal sealed class HeadingSequence : Dictionary<int, int>
+    {
+        public Dictionary<int, NumberingStyle> Styles { get; } = new();
+
+        public HeadingSequence() { }
+
+        /// <summary>A copy to run a layout ahead on, leaving the sequence itself where it stands.</summary>
+        public HeadingSequence(Dictionary<int, int> sequence) : base(sequence)
+        {
+            if (sequence is HeadingSequence styled)
+                foreach (var level in styled.Styles) Styles[level.Key] = level.Value;
+        }
     }
 
     /// <summary>Measure TOC entry text with real Helvetica advances (a crude

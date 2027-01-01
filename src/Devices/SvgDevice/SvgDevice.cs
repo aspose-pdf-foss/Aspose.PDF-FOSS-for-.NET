@@ -43,6 +43,30 @@ public sealed partial class SvgDevice
     private double _pageWidth;
     private double _pageHeight;
 
+    // The blend modes other than normal the page's graphics states set, in name order: the page's style sheet
+    // declares a class for each.
+    private readonly SortedSet<string> _usedBlendModes = new(StringComparer.Ordinal);
+
+    // The page's Type 3 glyph definitions, by font, code, the resources the procedure names and the paint it is
+    // shown in (see DrawType3Glyph), and their markup.
+    private readonly Dictionary<(Type3Font Font, int Code, PdfDictionary? Resources, string Paint), string> _type3Glyphs = new();
+    private readonly StringBuilder _type3GlyphDefs = new();
+
+    /// <summary>The page's style sheet: a class per blend mode the page sets, named for its CSS mode without the
+    /// hyphen (<c>.colorburn{ mix-blend-mode:color-burn; }</c>). Nothing when the page sets none.</summary>
+    private void AppendBlendModeClasses(StringBuilder sb)
+    {
+        if (_usedBlendModes.Count == 0) return;
+        sb.Append("<style type=\"text/css\">");
+        foreach (var mode in _usedBlendModes)
+        {
+            var css = MapBlendMode(mode);
+            if (css == CssNormalBlend) continue;
+            sb.Append($".{css.Replace("-", "")}{{ mix-blend-mode:{css}; }}");
+        }
+        sb.AppendLine("</style>");
+    }
+
     /// <summary>
     /// Convert a page to SVG string.
     /// </summary>
@@ -64,21 +88,26 @@ public sealed partial class SvgDevice
         // (origin top-left, y down): x' = x - LLX, y' = URY - y.
         var gs = new GState { Ctm = new[] { 1.0, 0, 0, -1, -mb.LLX, mb.URY } };
         gs.PatternBase = gs.Ctm;
-        var usedBlendModes = new SortedSet<string>(StringComparer.Ordinal);
         var links = ResolveLinkRects(page, mb);
         _clipDefs.Clear();
         _clipCounter = 0;
         _gradientDefs.Clear();
         _masks.Clear();
+        _stencilMasks = 0;
         _gradientCounter = 0;
         _pageWidth = mb.Width;
         _pageHeight = mb.Height;
         _faces.BeginPage();
+        _usedBlendModes.Clear();
+        _type3Glyphs.Clear();
+        _type3GlyphDefs.Clear();
+        BeginPageImages(body);
 
         // The parts of a /Contents array are one stream: a text object or a graphics state opened in
         // one part carries into the next, so they are drawn as one.
-        RenderToSvg(JoinContentStreams(contentStreams), resources, reader, body, 0, gs.Clone(), usedBlendModes, links);
-        RenderAnnotations(page, reader, body, gs, usedBlendModes, links);
+        RenderToSvg(JoinContentStreams(contentStreams), resources, reader, body, 0, gs.Clone(), links);
+        RenderAnnotations(page, reader, body, gs, links);
+        FoldPageImages(body);
 
         var sb = new StringBuilder();
         sb.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>");
@@ -90,24 +119,16 @@ public sealed partial class SvgDevice
             $"xmlns:xlink=\"http://www.w3.org/1999/xlink\" " +
             $"width=\"{F(mb.Width / 0.75)}\" height=\"{F(mb.Height / 0.75)}\" " +
             $"viewBox=\"0 0 {F(mb.Width)} {F(mb.Height)}\">");
-        if (usedBlendModes.Count > 0)
-        {
-            sb.Append("<style type=\"text/css\">");
-            foreach (var bm in usedBlendModes)
-            {
-                var css = MapBlendMode(bm);
-                if (css == "normal") continue;
-                var cls = css.Replace("-", "");
-                sb.Append($".{cls}{{ mix-blend-mode:{css}; }}");
-            }
-            sb.AppendLine("</style>");
-        }
+        AppendBlendModeClasses(sb);
         var fontFaces = _faces.Css();
-        if (_clipDefs.Length > 0 || _gradientDefs.Length > 0 || fontFaces.Length > 0)
+        if (_clipDefs.Length > 0 || _gradientDefs.Length > 0 || fontFaces.Length > 0 || _type3GlyphDefs.Length > 0
+            || _imageDefs.Length > 0)
         {
             sb.AppendLine("<defs>");
             sb.Append(_clipDefs);
             sb.Append(_gradientDefs);
+            sb.Append(_type3GlyphDefs);
+            sb.Append(_imageDefs);
             if (fontFaces.Length > 0)
                 sb.Append("<style type=\"text/css\"><![CDATA[\n").Append(fontFaces).AppendLine("]]></style>");
             sb.AppendLine("</defs>");
@@ -228,6 +249,10 @@ public sealed partial class SvgDevice
 
     /// <summary>Guard against pathological or self-referential Form XObject nesting.</summary>
     private const int MaxXObjectDepth = 12;
+
+    // The forms being written now, outermost first: one that draws itself, directly or through
+    // another, is written once, not inside itself.
+    private readonly HashSet<PdfStream> _openForms = new();
 
     /// <summary>A URI-link annotation's active area in top-down page coordinates.
     /// Content elements whose bounding-box centre falls inside the area are

@@ -15,6 +15,11 @@ private sealed class ForegroundColorState
     public IO.PdfLexer lexer = null!;
     public List<(Aspose.Pdf.IO.TokenKind kind, Aspose.Pdf.Core.PdfObject obj, int startPos, int endPos)> operands = null!;
     public Dictionary<int, string>? currentToUnicode;
+    /// <summary>How the current font's show strings are cut into codes; null when the font is not resolved.</summary>
+    public ShowCodespace? currentCodes;
+    // The last TJ array's decoded text, kept as a string: the operand's byte form is that text as cp1252,
+    // not the shown codes, and is not decoded a second time.
+    public string? arrayDecoded;
     public string? currentFontName;
     public FontMetrics? currentMetrics;
     public double fontSize;
@@ -59,6 +64,9 @@ private sealed class ForegroundColorState
     // Active text rendering mode (Tr). A replacement carrying a TextState writes
     // its own mode before the run and restores this one after it.
     public int trMode;
+    /// <summary>The text state and the fill colour q saves with the CTM.</summary>
+    public readonly Stack<(string? font, Dictionary<int, string>? toUnicode, ShowCodespace? codes, FontMetrics? metrics, double size,
+        double tc, double tw, double tz, double leading, int tr, double r, double g, double b, string? fill)> stateStack = new();
     // X scoping (same formula/tolerance as TextReplacer.IsAtTargetX): lets a
     // short segment (e.g. a lone space) recolour ITS OWN show operator instead
     // of the first operator on the line whose decoded text merely contains it.

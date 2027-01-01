@@ -87,7 +87,8 @@ public sealed partial class PdfToHtmlConverter
                 if (r > right) right = r;
             }
         var bottom = (sd.yTop - sd.baselineY + DescentFraction * sd.st0.FontSize) / 12.0 - sd.turnedOverShiftTopEm;
-        sd.model!.Boxes.Add(new LineBox(sd.left, sd.top, right, bottom, sd.seq));
+        sd.model!.Boxes.Add(new LineBox(sd.left, sd.top, right, bottom, sd.seq,
+            baseline: (sd.yTop - sd.baselineY) / 12.0 - sd.turnedOverShiftTopEm));
         var lineBottom = 0.0;
         foreach (var span in sd.spans)
         {

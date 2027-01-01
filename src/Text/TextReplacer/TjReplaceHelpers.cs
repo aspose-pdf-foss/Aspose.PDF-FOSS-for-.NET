@@ -26,20 +26,11 @@ public sealed partial class TextReplacer
     }
 
     /// <summary>The byte offset in the array's string <paramref name="arrIdx"/> at which its first
-    /// <paramref name="chars"/> decoded characters end. A simple font writes a character per byte; a
-    /// composite font's codes are walked by its codespace, each decoded to the characters it reads as.</summary>
+    /// <paramref name="chars"/> decoded characters end.</summary>
     private static int ByteOffsetOfChars(TjReplaceState tj, int arrIdx, int chars)
     {
-        if (tj.codespace is null || tj.arr[arrIdx] is not PdfString s) return chars;
-        var bytes = s.Value;
-        int at = 0, read = 0;
-        while (at < bytes.Length && read < chars)
-        {
-            var len = tj.codespace.CodeLength(bytes, at);
-            read += DecodeString(bytes[at..(at + len)], tj.toUnicode, tj.fontDict, tj.reader).Length;
-            at += len;
-        }
-        return at;
+        return tj.arr[arrIdx] is not PdfString s ? chars
+            : ShowCodespace.ByteOffset(s.Value, chars, tj.codespace, code => DecodeString(code, tj.toUnicode, tj.fontDict, tj.reader));
     }
 
     // Offset-inside-string = count of prior chars mapped to the same arrIdx

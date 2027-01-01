@@ -332,7 +332,8 @@ public sealed partial class Document
         private static IEnumerable<(string token, double xOffset)> JustifyLineTokens(
             string line, Func<string, double> measure, double targetWidth)
         {
-            var content = line.TrimEnd(' ');
+            // The words of a line with Hebrew stand in the order the line is drawn in.
+            var content = Text.BidiReorderer.HebrewToVisual(line.TrimEnd(' '));
             if (content.Length == 0) yield break;
 
             var tokens = new List<string>();
@@ -363,7 +364,10 @@ public sealed partial class Document
             var spacesBefore = 0;
             for (var t = 0; t < tokens.Count; t++)
             {
-                yield return (tokens[t], cum + spacesBefore * extra);
+                // (each word is handed on as it is read: its writer orders its letters)
+                var word = Text.BidiReorderer.ContainsHebrew(tokens[t])
+                    ? Text.BidiReorderer.VisualToLogicalOnRtlParagraph(tokens[t]) : tokens[t];
+                yield return (word, cum + spacesBefore * extra);
                 if (tokens[t] == " ") spacesBefore++;
                 cum += widths[t];
             }

@@ -273,7 +273,7 @@ public sealed partial class TiffDevice : ImageDevice
     public override void Process(Page page, Stream output)
     {
         var rgba = RenderForOutput(page);
-        var dpi = RenderResolution(page);
+        var dpi = TaggedResolution;
         if (output.CanSeek)
         {
             EncodeTiff(new[] { (rgba.Data, rgba.Width, rgba.Height, dpi) }, output, Settings.Compression);
@@ -441,7 +441,7 @@ public sealed partial class TiffDevice : ImageDevice
             var rgba = RenderForOutput(page);
             if (Settings.SkipBlankPages && IsBlankRaster(rgba.Data))
                 continue;
-            pages.Add((rgba.Data, rgba.Width, rgba.Height, RenderResolution(page)));
+            pages.Add((rgba.Data, rgba.Width, rgba.Height, TaggedResolution));
         }
 
         // If every page in the range was blank, fall back to rendering the whole
@@ -452,7 +452,7 @@ public sealed partial class TiffDevice : ImageDevice
             {
                 var page = document.Pages.At(i);
                 var rgba = RenderForOutput(page);
-                pages.Add((rgba.Data, rgba.Width, rgba.Height, RenderResolution(page)));
+                pages.Add((rgba.Data, rgba.Width, rgba.Height, TaggedResolution));
             }
         }
 
@@ -502,7 +502,7 @@ public sealed partial class TiffDevice : ImageDevice
             var rgba = RenderForOutput(page);
             if (Settings.SkipBlankPages && IsBlankRaster(rgba.Data))
                 continue;
-            ifdOffsetPos = WriteTiffPage(bw, output, (rgba.Data, rgba.Width, rgba.Height, RenderResolution(page)), ifdOffsetPos, Settings.Compression, EffectiveDepth(Settings));
+            ifdOffsetPos = WriteTiffPage(bw, output, (rgba.Data, rgba.Width, rgba.Height, TaggedResolution), ifdOffsetPos, Settings.Compression, EffectiveDepth(Settings));
             written++;
         }
 
@@ -512,7 +512,7 @@ public sealed partial class TiffDevice : ImageDevice
         {
             var page = document.Pages.At(startPage);
             var rgba = RenderForOutput(page);
-            WriteTiffPage(bw, output, (rgba.Data, rgba.Width, rgba.Height, RenderResolution(page)), ifdOffsetPos, Settings.Compression, EffectiveDepth(Settings));
+            WriteTiffPage(bw, output, (rgba.Data, rgba.Width, rgba.Height, TaggedResolution), ifdOffsetPos, Settings.Compression, EffectiveDepth(Settings));
         }
         bw.Flush();
     }
@@ -558,7 +558,7 @@ public sealed partial class TiffDevice : ImageDevice
         dev.EncodeTiff(Array.ConvertAll(pages, p => (p.rgba, p.w, p.h, dev.TaggedResolution)), output, compression);
     }
 
-    // The device's own resolution, tagged on pictures that were not rendered from a page.
+    // The device's resolution: a page is drawn at it, and a picture not rendered from a page is tagged with it.
     private (int X, int Y) TaggedResolution => (Resolution.X, Resolution.Y);
 
     // Each frame carries the resolution it was drawn at: the X/YResolution tags.

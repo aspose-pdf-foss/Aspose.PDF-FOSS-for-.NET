@@ -420,7 +420,8 @@ public sealed partial class Page : IDisposable
         get
         {
             var mb = MediaBox;
-            return RotationQuarter is 90 or 270 ? mb.Height : mb.Width;
+            // (in points while a stamp is laid out on a page whose unit is larger than a point)
+            return (RotationQuarter is 90 or 270 ? mb.Height : mb.Width) * _frameUnit;
         }
     }
 
@@ -432,7 +433,7 @@ public sealed partial class Page : IDisposable
         get
         {
             var mb = MediaBox;
-            return RotationQuarter is 90 or 270 ? mb.Width : mb.Height;
+            return (RotationQuarter is 90 or 270 ? mb.Width : mb.Height) * _frameUnit;
         }
     }
 

@@ -92,9 +92,46 @@ public abstract partial class PolyAnnotation : MarkupAnnotation
             b.ClosePath();
             if (ic is not null) b.FillAndStroke(); else b.Stroke();
         }
-        else b.Stroke();
+        else
+        {
+            b.Stroke();
+            DrawEndings(b, verts, width <= 0 ? 1 : width, ic);
+        }
         b.RestoreState();
         SetNormalAppearance(b.Build(), r);
+    }
+
+    /// <summary>The arrow heads a polyline's /LE names, at its first and last vertex, each pointing along the
+    /// segment that ends there: an open arrow stroked, a closed one closed and filled with the interior colour.</summary>
+    private void DrawEndings(Content.ContentStreamBuilder b, Point[] verts, double width, Color? interior)
+    {
+        if (verts.Length < 2) return;
+        if (interior is not null) b.SetFillColor(interior);
+        DrawEnding(b, LineEndingAt(0), verts[1], verts[0], width, interior is not null);
+        DrawEnding(b, LineEndingAt(1), verts[^2], verts[^1], width, interior is not null);
+    }
+
+    private static void DrawEnding(Content.ContentStreamBuilder b, LineEnding ending, Point from, Point tip, double width, bool fill)
+    {
+        if (ending is LineEnding.ClosedArrow or LineEnding.RClosedArrow)
+            LineAnnotation.DrawClosedArrowHead(b, from.X, from.Y, tip.X, tip.Y, width, fill);
+        else if (LineAnnotation.IsArrowEnding(ending))
+            LineAnnotation.DrawOpenArrowHead(b, from.X, from.Y, tip.X, tip.Y, width);
+    }
+
+    /// <summary>The line ending style of the path's first (<paramref name="index"/> 0) or last (1) vertex (/LE entry).</summary>
+    private protected LineEnding LineEndingAt(int index) =>
+        InternalReader.Resolve(Dict.Get("LE")) is PdfArray arr && arr.Count > index
+            ? LineAnnotation.ParseLineEnding((InternalReader.Resolve(arr[index]) as PdfName)?.Value)
+            : LineEnding.None;
+
+    private protected void SetLineEndingAt(int index, LineEnding value)
+    {
+        var endings = new[] { LineEndingAt(0), LineEndingAt(1) };
+        endings[index] = value;
+        var arr = new PdfArray();
+        foreach (var ending in endings) arr.Add(new PdfName(LineAnnotation.LineEndingToName(ending)));
+        Dict.Set("LE", arr);
     }
 
     /// <summary>A colour set on a path that already has an appearance is drawn: the appearance is

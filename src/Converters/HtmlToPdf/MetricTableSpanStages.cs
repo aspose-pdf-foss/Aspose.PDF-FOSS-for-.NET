@@ -13,6 +13,11 @@ internal static partial class HtmlToPdfConverter
         var sFloat = tok.Attributes is { } sfa && sfa.TryGetValue("style", out var sfst)
             && SafeRegex.IsMatch(sfst, @"float\s*:\s*(left|right)\b", RegexOptions.IgnoreCase);
         if (!tok.IsSelfClosing) { mt.floatSpans.Push(sFloat); if (sFloat) mt.floatDepth++; }
+        OpenLeadFloatSpan(mt, tok);
+        // (a span stating `text-decoration: underline` underlines the ink it holds, to its close)
+        var sUnderline = tok.Attributes is { } sua && sua.TryGetValue("style", out var sust)
+            && SafeRegex.IsMatch(sust, @"text-decoration(?:-line)?\s*:[^;]*\bunderline\b", RegexOptions.IgnoreCase);
+        if (!tok.IsSelfClosing) { mt.underlineSpans.Push(sUnderline); if (sUnderline) mt.mps.underlineDepth++; }
         if (mt.mps.cell is not null && tok.Attributes is { } sa
             && sa.TryGetValue("style", out var sst))
         {

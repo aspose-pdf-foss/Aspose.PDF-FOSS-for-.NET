@@ -18,16 +18,16 @@ public sealed partial class TextReplacer
         mw.matchedLastLen = Compat.Clamp(rm.meIdx - mw.lo.CharStart + 1, 0, mw.lo.Text.Length);
         mw.suffixText = mw.lo.Text.Substring(mw.matchedLastLen);
 
-        mw.prefixBytes = mw.prefixText.Length > 0 ? EncodeString(mw.prefixText, mw.fo.ToUnicode, mw.fo.FontDict, cx.reader) : Array.Empty<byte>();
-        mw.suffixBytes = mw.suffixText.Length > 0 ? EncodeString(mw.suffixText, mw.lo.ToUnicode, mw.lo.FontDict, cx.reader) : Array.Empty<byte>();
-        mw.matchedLastBytes = mw.matchedLastLen > 0 ? EncodeString(mw.lo.Text.Substring(0, mw.matchedLastLen), mw.lo.ToUnicode, mw.lo.FontDict, cx.reader) : Array.Empty<byte>();
+        mw.prefixBytes = ShownBytes(cx, mw.fo, 0, mw.prefixText.Length);
+        mw.suffixBytes = ShownBytes(cx, mw.lo, mw.matchedLastLen, mw.lo.Text.Length);
+        mw.matchedLastBytes = ShownBytes(cx, mw.lo, 0, mw.matchedLastLen);
 
         mw.advMatched = 0.0;
         if (ShiftFollowersByAdvance)
         {
-            var matchedFirstText = mw.fo.Text.Substring(Math.Min(mw.prefixText.Length, mw.fo.Text.Length));
-            if (matchedFirstText.Length > 0)
-                mw.advMatched += Adv(cx, mw.fo, EncodeString(matchedFirstText, mw.fo.ToUnicode, mw.fo.FontDict, cx.reader), own: false);
+            var matchedFirst = ShownBytes(cx, mw.fo, mw.prefixText.Length, mw.fo.Text.Length);
+            if (matchedFirst.Length > 0)
+                mw.advMatched += Adv(cx, mw.fo, matchedFirst, own: false);
             for (var oi = rm.firstOp + 1; oi < rm.lastOp; oi++)
                 mw.advMatched += Adv(cx, cx.textOps[oi], cx.textOps[oi].Bytes, own: true);
             if (mw.matchedLastBytes.Length > 0)
@@ -154,7 +154,7 @@ public sealed partial class TextReplacer
         else if (cx.replacement.Length > 0)
         {
             var written = WriteFontSwitchedReplacement(cx.result, cx.replacement, mw.fo.FontDict,
-                mw.fo.FontName, mw.fo.FontSize, cx.pageDict, cx.reader, "Tj", AllowSubsetGlyphFallback, ForcedCidFallbackFamily);
+                mw.fo.FontName, mw.fo.FontSize, cx.pageDict, cx.reader, "Tj", AllowSubsetGlyphFallback, ForcedCidFallbackFamily, PreferredSubstituteFamily);
             cx.result.WriteByte((byte)' ');
             // The run advances as the face it was written in draws it: that is what the followers
             // move by. A face whose metrics cannot be read is estimated on the standard face.

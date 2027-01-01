@@ -149,12 +149,22 @@ public partial class Table
         double widest = 0;
         foreach (var paragraph in cell.Paragraphs)
             if (paragraph is Image image && !(forNarrowest && (image.BoxWidthFraction > 0 || image.BoxMaxWidthFraction > 0)))
-                widest = Math.Max(widest, (image.FixWidth > 0 ? image.FixWidth : image.BitmapSize.Width)
+                widest = Math.Max(widest, (image.FixWidth > 0 ? image.FixWidth : OwnPictureWidth(image))
                     + (image.Margin?.Left ?? 0) + (image.Margin?.Right ?? 0));
             // A reserved block is as wide as its caller says it can be at most.
             else if (paragraph is ReservedBlock { MeasureWidths: { } measure })
                 widest = Math.Max(widest, measure().Max);
         return widest;
+    }
+
+    /// <summary>The width an unsized picture brings of its own: a raster's pixel width, a vector
+    /// source's the width its root declares. An SVG has no pixels - read as a bitmap it was no
+    /// wider than nothing, and the column it sized was given no width to draw it in.</summary>
+    private static double OwnPictureWidth(Image image)
+    {
+        if (ReadRawImageBytes(image) is { Length: > 0 } bytes && IsSvg(image, bytes))
+            return ImageRasterizer.SvgRootSizePt(bytes) is (var width, _) && width > 0 ? width : 0;
+        return image.BitmapSize.Width;
     }
 
     private ContentBoxes[] MeasureContentBoxes(int columns, out List<SpanBoxes> spans)

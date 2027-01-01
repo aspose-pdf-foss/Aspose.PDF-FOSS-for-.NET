@@ -5,9 +5,9 @@ namespace Aspose.Pdf.Drawing;
 
 /// <summary>Draws a shape's <see cref="Shape.Text"/> label inside the box the shape spans, in the label's standard
 /// face, size and colour: wrapped by words to the box width (a word wider than the box broken by characters), each
-/// line placed by its horizontal alignment (centred when it names none), the lines a font size apart and centred as
-/// a block on the box's height, as many as the box height holds - the rest dropped - and clipped to the box's right
-/// edge, as the reference draws them (measured).</summary>
+/// line placed by its horizontal alignment (centred when it names none), the lines a font size apart and standing
+/// as a block at the top, the middle or the bottom of the box by the label's vertical alignment (the middle when it
+/// names none), as many as the box height holds - the rest dropped - and clipped to the box's right edge.</summary>
 internal static class ShapeLabel
 {
     // The size a label is set at when its text state names none.
@@ -38,8 +38,14 @@ internal static class ShapeLabel
             HorizontalAlignment.Right => left + width - TextWidth(line, face, size),
             _ => left + (width - TextWidth(line, face, size)) / 2,
         }).ToList();
-        // (the block of lines stands centred on the box's middle, its last baseline one descent above its bottom)
-        var blockBottom = bottom + (height - lines.Count * size) / 2;
+        // (the block of lines stands at the top or the bottom of the box when the label asks for one, centred on
+        // the box's middle otherwise; its last baseline is one descent above the block's bottom)
+        var blockBottom = (label.VerticalAlignmentTouched ? label.VerticalAlignment : VerticalAlignment.None) switch
+        {
+            VerticalAlignment.Top => bottom + height - lines.Count * size,
+            VerticalAlignment.Bottom => bottom,
+            _ => bottom + (height - lines.Count * size) / 2,
+        };
         var lastBaseline = blockBottom - Standard14Fonts.GetDescent(face) * size / PerMille;
         var clipLeft = xs.Min();
         builder.SaveState().Rectangle(clipLeft, blockBottom, left + width - clipLeft, lines.Count * size * ClipLineHeightEms).Clip();

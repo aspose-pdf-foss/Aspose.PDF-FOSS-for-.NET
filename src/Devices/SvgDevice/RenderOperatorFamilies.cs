@@ -9,7 +9,7 @@ namespace Aspose.Pdf.Devices;
 public sealed partial class SvgDevice
 {
     /// <summary>The graphics-state operators: the q/Q stack, the CTM, ExtGState and the stroke's width, caps, joins and dash.</summary>
-    private static bool RenderSvgStateOperator(SvgRenderState sv, ISet<string> usedBlendModes, string op)
+    private static bool RenderSvgStateOperator(SvgRenderState sv, string op)
     {
         switch (op)
         {
@@ -48,11 +48,7 @@ public sealed partial class SvgDevice
                     else if (scaObj is PdfInteger scaI) sv.gs.StrokeAlpha = scaI.Value;
 
                     var bmObj = gsDict.GetName("BM");
-                    if (bmObj is not null)
-                    {
-                        sv.gs.BlendMode = bmObj;
-                        if (bmObj != "Normal") usedBlendModes.Add(bmObj);
-                    }
+                    if (bmObj is not null) sv.gs.BlendMode = bmObj;
                 }
                 break;
 
@@ -90,14 +86,14 @@ public sealed partial class SvgDevice
     }
 
     /// <summary>The text operators: the font and its spacing, the text object and its matrix, and the strings shown.</summary>
-    private static bool RenderSvgTextOperator(SvgRenderState sv, StringBuilder sb, PdfReader reader, List<LinkRect>? links, string op)
+    private bool RenderSvgTextOperator(SvgRenderState sv, StringBuilder sb, PdfReader reader, List<LinkRect>? links, string op)
     {
         switch (op)
         {
             case "Tf": case "Tc": case "Tw": case "Tz": case "Ts": case "Tr": case "TL":
                 if (RenderSvgTextStateOperator(sv, reader, op)) return true;
                 break;
-            case "BT": case "Td": case "TD": case "Tm": case "T*": case "'": case "Tj": case "TJ":
+            case "BT": case "ET": case "Td": case "TD": case "Tm": case "T*": case "'": case "Tj": case "TJ":
                 if (RenderSvgTextShowOperator(sv, sb, reader, links, op)) return true;
                 break;
         }
@@ -106,7 +102,7 @@ public sealed partial class SvgDevice
 
     /// <summary>The colour operators: fill and stroke colour in every colour space the content sets.</summary>
     private bool RenderSvgColorOperator(SvgRenderState sv, PdfDictionary? resources, PdfReader reader, string op,
-        int depth, ISet<string> usedBlendModes)
+        int depth)
     {
         switch (op)
         {
@@ -186,7 +182,7 @@ public sealed partial class SvgDevice
                     // A shading pattern paints the fill with its gradient, a tiling pattern with its cell repeated;
                     // a pattern that cannot be read leaves the colour as it was.
                     sv.gs.FillPaint = ShadingPatternPaint(patternName.Value, resources, reader, sv.gs)
-                        ?? TilingPatternPaint(patternName.Value, resources, reader, sv.gs, sv.operands, depth, usedBlendModes);
+                        ?? TilingPatternPaint(patternName.Value, resources, reader, sv.gs, sv.operands, depth);
                     break;
                 }
                 sv.gs.FillPaint = null;
@@ -212,7 +208,7 @@ public sealed partial class SvgDevice
     }
 
     /// <summary>The path, painting, clipping and XObject operators.</summary>
-    private bool RenderSvgPathOperator(SvgRenderState sv, StringBuilder sb, PdfDictionary? resources, PdfReader reader, int depth, ISet<string> usedBlendModes, List<LinkRect>? links, string op)
+    private bool RenderSvgPathOperator(SvgRenderState sv, StringBuilder sb, PdfDictionary? resources, PdfReader reader, int depth, List<LinkRect>? links, string op)
     {
         switch (op)
         {
@@ -225,7 +221,7 @@ public sealed partial class SvgDevice
             // --- XObject invocation (Form recursion) ---
             case "Do":
                 if (sv.operands.Count >= 1 && sv.operands[0] is PdfName xn)
-                    RenderXObject(xn.Value, resources, reader, sb, depth, sv.gs, usedBlendModes, links);
+                    RenderXObject(xn.Value, resources, reader, sb, depth, sv.gs, links);
                 break;
 
         }

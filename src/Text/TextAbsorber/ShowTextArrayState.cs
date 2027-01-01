@@ -18,6 +18,10 @@ private sealed class ShowTextArrayState
     // Buffer the TJ text so we can apply per-operator RTL reversal
     // after collecting all sub-strings (mirrors TypeScript applyRtl on TJ).
     public System.Text.StringBuilder tjBuf = null!;
+    // The array's text in drawing order where that is not tjBuf (clipBuf when clipping), and
+    // later the text beside tjText; null while the two are the same.
+    public System.Text.StringBuilder? drawnBuf;
+    public string? drawnText;
     // When a search rectangle is active, clip each glyph to it in
     // page space; the pen advances over the whole array (strings and
     // numeric adjustments) regardless of visibility.
@@ -78,7 +82,7 @@ private sealed class ShowTextArrayState
     // glyphs, they don't separate words — synthesizing a space at
     // each would shred the run into single-char confetti. "Page:1/1"
     // (4 of 7 kerns at −264…−284) collapses even though lowercase
-    // letters arm it; "Date : 26/05/2022 03:53:42 PM" (3 word kerns
+    // letters arm it; "Date : 14/03/2031 05:26:18 PM" (3 word kerns
     // among 24 small tracking values) keeps its word gaps.
     public bool tjPositioningArray;
     public double tjDeepMedian;

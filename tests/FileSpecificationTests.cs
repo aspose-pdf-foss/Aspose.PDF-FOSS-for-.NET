@@ -30,6 +30,25 @@ public class FileSpecificationTests
         Assert.Single(reloaded.EmbeddedFiles!);
     }
 
+    /// <summary>A name set on a specification is read back from the saved file, one outside the standard
+    /// relationships too, where a reopened file answered null.</summary>
+    [Fact]
+    public void AValueSetOnTheSpecification_IsReadBackAfterSaving()
+    {
+        var saved = new MemoryStream();
+        using (var doc = new Document())
+        {
+            doc.Pages.Add();
+            var file = new FileSpecification(new MemoryStream([1, 2, 3]), "part.bin", "part");
+            file.SetValue("AFRelationship", "Own_Relation");
+            doc.EmbeddedFiles.Add(file);
+            doc.Save(saved);
+        }
+        using var reloaded = new Document(new MemoryStream(saved.ToArray()));
+        Assert.Equal("Own_Relation", reloaded.EmbeddedFiles[1].GetValue("AFRelationship"));
+        Assert.Null(reloaded.EmbeddedFiles[1].GetValue("Absent"));
+    }
+
     /// <summary>
     /// A file added and then deleted in the SAME session must not reach the
     /// saved document. The collection used to capture the catalogue's /Names

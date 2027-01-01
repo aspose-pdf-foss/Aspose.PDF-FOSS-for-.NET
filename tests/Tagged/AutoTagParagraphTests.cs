@@ -116,6 +116,24 @@ public class AutoTagParagraphTests
     }
 
     [Fact]
+    public void AFiguresLabelLastInItsColumnGoesOnInNoParagraphOfTheNextColumn()
+    {
+        // Two columns. The left ends with a figure's label set small, no stop after it; the right opens with a paragraph
+        // going on from the page before - in lower case, in the body's type.
+        var right = new StringBuilder();
+        string[] lines = ["that should be kept in a dictionary of the R00", "values the page holds for the reader, and R01",
+                          "each of them is read once and written R02", "back where the next one is to stand R03", "when the page is closed again. R04"];
+        for (var i = 0; i < lines.Length; i++) right.Append(Line(296, 700 - 12 * i, lines[i]));
+        var doc = Tag(Build(Column(42, 700, "L", 4) + Line(42, 646, "(prefix-compressed)", "F1", 6) + right));
+
+        // The label is none of the right column's paragraph, which reads from its own first line.
+        var going = Assert.Single(Blocks(doc, "P").Select(TextOf), text => text.Contains("R00"));
+        Assert.StartsWith("that should", going);
+        Assert.DoesNotContain("prefix", going);
+        Assert.Contains(doc.TaggedContent.StructTreeRootElement.GetMarkedContent(true), i => i.Text.Contains("(prefix-compressed)"));
+    }
+
+    [Fact]
     public void HeadingLabelsSetApartFromTheirTitlesAtATabStopReadWithTheirTitles()
     {
         // Three heading rows at a 24 pt pitch, each a label at the margin and its title at a tab stop 90 pt along (a
@@ -169,6 +187,23 @@ public class AutoTagParagraphTests
         var texts = Blocks(doc, "P").Select(TextOf).ToList();
         Assert.True(texts.Any(t => t.Contains("articles 260ter, 305bis and 322ter of the code apply.")), string.Join(" || ", texts));
         Assert.DoesNotContain(texts, t => t is "ter" or "bis" or "ter bis ter");
+    }
+
+    [Fact]
+    public void ALineOfTextSetCloseUnderATitleInMuchLargerTypeIsNoMarkLoweredBesideTheTitle()
+    {
+        // A title in 18 pt with its text's first line 12 pt under it, set in and running on past the title's end.
+        var content = Line(42, 700, "Introduction", size: 18)
+                      + Line(60, 688, "The survey went on over the hills and along the")
+                      + Line(42, 676, "river, past the old mill and the ford, until the")
+                      + Line(42, 664, "light went and the party made camp by the water.")
+                      + Column(42, 640, "B", 3);
+        var doc = Tag(Build(content));
+
+        var texts = doc.TaggedContent.StructTreeRootElement.ChildElements.OfType<Aspose.Pdf.LogicalStructure.StructureElement>()
+            .SelectMany(e => e.ChildElements.OfType<Aspose.Pdf.LogicalStructure.StructureElement>().DefaultIfEmpty(e)).Select(TextOf).ToList();
+        Assert.True(texts.Any(t => t.Trim() == "Introduction"), string.Join(" || ", texts));
+        Assert.True(texts.Any(t => t.TrimStart().StartsWith("The survey went on", StringComparison.Ordinal)), string.Join(" || ", texts));
     }
 
     [Fact]
@@ -306,7 +341,7 @@ public class AutoTagParagraphTests
     {
         // A full-width paragraph sets the column; below it three names each ending at 540.
         var content = Column(42, 700, "A", 3, 83);
-        var names = new[] { "Scott Rose", "Oliver Borchert", "Stu Mitchell" };
+        var names = new[] { "Moira Lane", "Edmund Ashworth", "Tom Fairwell" };
         for (var i = 0; i < names.Length; i++)
             content += Line(540 - names[i].Length * 6, 640 - i * 12, names[i]);
         var doc = Tag(Build(content));
@@ -407,15 +442,29 @@ public class AutoTagParagraphTests
         // A cover set flush right at 540 - a title, names, a date - and at its foot an institute's name (a blank after it)
         // and, under it, its director's long title: the page's widest line, its text column found from it. The name
         // starts far further in than a first line is set.
-        var content = Line(540 - 23 * 6, 700, "Zero Trust Architecture") + Line(540 - 10 * 6, 660, "Scott Rose")
-                      + Line(540 - 15 * 6, 648, "Oliver Borchert") + Line(540 - 11 * 6, 400, "August 2020")
+        var content = Line(540 - 23 * 6, 700, "Zero Trust Architecture") + Line(540 - 10 * 6, 660, "Moira Lane")
+                      + Line(540 - 15 * 6, 648, "Edmund Ashworth") + Line(540 - 11 * 6, 400, "August 2020")
                       + Line(540 - 47 * 6, 120, "National Institute of Standards and Technology ")
-                      + Line(540 - 59 * 6, 108, "Walter Copan, NIST Director and Under Secretary of Commerce");
+                      + Line(540 - 59 * 6, 108, "Walter Combe, Lock Director and Under Warden of the Channel");
         var doc = Tag(Build(content));
 
-        var p = Blocks(doc, "P").Single(e => TextOf(e).Contains("Walter Copan", StringComparison.Ordinal));
+        var p = Blocks(doc, "P").Single(e => TextOf(e).Contains("Walter Combe", StringComparison.Ordinal));
         Assert.StartsWith("National Institute", TextOf(p), StringComparison.Ordinal);
         Assert.Equal("End", p.Attributes.GetAttributes(AttributeOwnerStandard.Layout)
+            .GetAttribute(AttributeKey.TextAlign)?.GetNameValue()?.ToString());
+    }
+
+    [Fact]
+    public void TheLongestOfEntriesSetOneUnderAnotherIsNotFlushRight()
+    {
+        // A list of the activities that reviewed a standard, each a line of its own set in under the list's name, a
+        // line's room apart: the longest is the page's widest line here, the text column found from it ending where it does.
+        var content = Line(72, 700, "Review Activities:") + Line(90, 676, "Army - AC, AV, MI, PT, TE, SPO") + Line(90, 652, "Navy - AS, CG, MC, OM")
+                      + Line(90, 628, "Air Force - 71, 11, 13") + Line(90, 604, "DIA - DI");
+        var doc = Tag(Build(content));
+
+        var entry = Blocks(doc, "P", "LBody", "LI").First(e => TextOf(e).StartsWith("Army - AC", StringComparison.Ordinal));
+        Assert.NotEqual("End", entry.Attributes.GetAttributes(AttributeOwnerStandard.Layout)
             .GetAttribute(AttributeKey.TextAlign)?.GetNameValue()?.ToString());
     }
 
@@ -638,12 +687,12 @@ public class AutoTagParagraphTests
     {
         // Body text at 10 pt; two names at 18 pt one under the other, both flush right.
         var content = Column(42, 600, "A", 3, 83)
-                      + Line(540 - 10 * 10.8, 700, "Scott Rose", "F1", 18)
-                      + Line(540 - 15 * 10.8, 678, "Oliver Borchert", "F1", 18);
+                      + Line(540 - 10 * 10.8, 700, "Moira Lane", "F1", 18)
+                      + Line(540 - 15 * 10.8, 678, "Edmund Ashworth", "F1", 18);
         var doc = Tag(Build(content));
 
         var headings = Blocks(doc, "H1").Select(TextOf).ToList();
-        Assert.Equal(new[] { "Scott Rose", "Oliver Borchert" }, headings);
+        Assert.Equal(new[] { "Moira Lane", "Edmund Ashworth" }, headings);
     }
 
     [Fact]
@@ -653,12 +702,12 @@ public class AutoTagParagraphTests
         // on it (Courier: 6 pt per character).
         var content = "";
         foreach (var centre in new[] { 120.0, 306.0, 492.0 })
-            content += Line(centre - 42, 700, "Ashish Vaswani") + Line(centre - 36, 688, "Google Brain") + Line(centre - 57, 676, "avaswani@google.com");
+            content += Line(centre - 42, 700, "Ambrose Fenton") + Line(centre - 36, 688, "Harbour Loom") + Line(centre - 57, 676, "afenton@example.com");
         content += Column(42, 640, "P", 3, 80);
         var doc = Tag(Build(content));
 
         Assert.Empty(Blocks(doc, "Table"));
-        Assert.Contains(Blocks(doc, "P"), p => TextOf(p).Contains("Google Brain"));
+        Assert.Contains(Blocks(doc, "P"), p => TextOf(p).Contains("Harbour Loom"));
     }
 
     [Fact]
@@ -1082,6 +1131,18 @@ public class AutoTagParagraphTests
 
         var item = Assert.Single(Blocks(doc, "H1", "H2", "P").SelectMany(b => b.GetMarkedContent()));
         Assert.True(item.IsBold);
+    }
+
+    [Fact]
+    public void TextDrawnUnseenSaysSo()
+    {
+        // A scanned page's text layer: the line is set in rendering mode 3, which neither fills nor strokes it.
+        var seen = Line(42, 700, "The text layer of a scanned page.", "F1", 11);
+        var doc = Tag(Build(seen.Replace("BT", "BT 3 Tr")));
+        Assert.True(Assert.Single(Blocks(doc, "H1", "H2", "P").SelectMany(b => b.GetMarkedContent())).IsInvisible);
+
+        var shown = Tag(Build(seen));
+        Assert.False(Assert.Single(Blocks(shown, "H1", "H2", "P").SelectMany(b => b.GetMarkedContent())).IsInvisible);
     }
 
     [Fact]

@@ -394,7 +394,8 @@ public partial class StructureElement : Element, ITextElement
                 foreach (var item in arr)
                 {
                     if (_reader.Resolve(item) is PdfDictionary kd
-                        && kd.GetName("Type") is null or "StructElem" or "MCR" or "OBJR")
+                        && kd.GetName("Type") is null or "StructElem" or "MCR" or "OBJR"
+                        && !IsSelfOrAncestor(kd))
                     {
                         var child = MaterializeChild(kd);
                         Adopt(child);
@@ -403,7 +404,8 @@ public partial class StructureElement : Element, ITextElement
                 }
                 break;
             case PdfDictionary single
-                when single.GetName("Type") is null or "StructElem" or "MCR" or "OBJR":
+                when single.GetName("Type") is null or "StructElem" or "MCR" or "OBJR"
+                    && !IsSelfOrAncestor(single):
                 {
                     var child = MaterializeChild(single);
                     Adopt(child);
@@ -586,6 +588,16 @@ public partial class StructureElement : Element, ITextElement
             }
         }
         _parent = null;
+    }
+
+    /// <summary>Whether <paramref name="kid"/> is this element's own dictionary or an ancestor's:
+    /// a /K entry that leads back up the tree, as a damaged file can carry, is no child - read as
+    /// one, the tree would be endless and every walk over it would run until the stack ran out.</summary>
+    private bool IsSelfOrAncestor(PdfDictionary kid)
+    {
+        for (StructureElement? el = this; el is not null; el = el._parent)
+            if (ReferenceEquals(el._dict, kid)) return true;
+        return false;
     }
 
     private StructureElement MaterializeChild(PdfDictionary dict)

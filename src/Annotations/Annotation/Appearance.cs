@@ -386,6 +386,7 @@ public partial class Annotation
     internal void SynthesiseMissingAppearance()
     {
         if (this is FreeTextAnnotation freeText) freeText.GenerateAppearance();
+        else if (this is TextAnnotation note) note.GenerateIconAppearance(atTop: true);
         else if (CanSynthesiseAppearance(this)) UpdateAppearances();
     }
 

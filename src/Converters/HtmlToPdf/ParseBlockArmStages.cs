@@ -43,6 +43,7 @@ internal static partial class HtmlToPdfConverter
     /// <summary>A closing block tag pops its style, flushes the run it held open, closes lists, fieldsets and pending borders, and records the margins the next block inherits.</summary>
     private static void CloseBlockTag(ParseBlocksState pb, string tag)
     {
+        pb.lineEndedAtBlockCount = pb.blocks.Count;
         pb.popped = pb.styleStack.Count > 1 ? pb.styleStack.Pop() : pb.styleStack.Peek();
         var closingClasses = pb.divClassStack.Count > 0 ? pb.divClassStack[^1] : "";
         if (pb.divClassStack.Count > 0) pb.divClassStack.RemoveAt(pb.divClassStack.Count - 1);
@@ -113,6 +114,7 @@ internal static partial class HtmlToPdfConverter
         // A container that DID flush its own line already paints per line and is left alone.
         CloseBackgroundSpanBox(pb);
         CloseFrameSpanBox(pb);
+        CloseColumnSpan(pb);
         // page-break-after breaks AFTER this element's content — even when
         // it emitted nothing (the empty cover-separator <p>): the break
         // carries to whatever block flushes next.
@@ -254,12 +256,23 @@ internal static partial class HtmlToPdfConverter
         top.EmBold = save.Bold; top.EmItalic = save.Ital;
     }
 
+    /// <summary>The ink and the face the sheet's anchor rule gives an anchor, as runs over the text it holds.</summary>
+    private static void AddAnchorDressRuns(ParseBlocksState pb, (int Start, Color? Ink, string? Family) dress)
+    {
+        var end = pb.currentText.Length;
+        if (end <= dress.Start) return;
+        if (dress.Ink is { } ink) pb.rawColorRuns.Add((dress.Start, end, ink));
+        if (dress.Family is not { } family) return;
+        pb.rawFamilyRuns.Add((dress.Start, end, family));
+        pb.anchorFaceRuns = true;
+    }
+
     /// <summary>A closing font tag restores the UA font save; a closing span closes its class, colour, decoration and emphasis runs and its ledger entry.</summary>
     private static void CloseFontAndSpanTags(ParseBlocksState pb, string tag)
     {
-        var anchorFrame = tag.Equals("a", StringComparison.OrdinalIgnoreCase) && pb.uaAnchorFrames > 0;
-        if (anchorFrame) pb.uaAnchorFrames--;
-        if (pb.browserUa && (tag.Equals("font", StringComparison.OrdinalIgnoreCase) || anchorFrame)
+        if (tag.Equals("a", StringComparison.OrdinalIgnoreCase) && pb.openAnchorDress.Count > 0)
+            AddAnchorDressRuns(pb, pb.openAnchorDress.Pop());
+        if (pb.browserUa && tag.Equals("font", StringComparison.OrdinalIgnoreCase)
             && pb.uaFontSaves.Count > 0)
         {
             var (sFs, sFore, sFam) = pb.uaFontSaves.Pop();
@@ -279,8 +292,8 @@ internal static partial class HtmlToPdfConverter
             fTop.ForeColor = sFore;
             fTop.FontFamily = sFam;
         }
-        // A label's close ends the runs its class opened, and nothing else.
-        if (tag.Equals("label", StringComparison.OrdinalIgnoreCase))
+        // A label's (or a code element's) close ends the runs its rules opened, and nothing else.
+        if (IsInlineTextBox(tag))
         {
             CloseSpanEmphasisRuns(pb);
             if (pb.openSizeRuns.Count > 0 && pb.openSizeRuns.Peek().depth == pb.spanDepth)
@@ -288,6 +301,12 @@ internal static partial class HtmlToPdfConverter
                 var (_, lbs, lbPt) = pb.openSizeRuns.Pop();
                 if (pb.currentText.Length > lbs)
                     pb.rawSizeRuns.Add((lbs, pb.currentText.Length, lbPt));
+            }
+            if (pb.openFamilyRuns.Count > 0 && pb.openFamilyRuns.Peek().depth == pb.spanDepth)
+            {
+                var (_, lbf, lbFam) = pb.openFamilyRuns.Pop();
+                if (pb.currentText.Length > lbf)
+                    pb.rawFamilyRuns.Add((lbf, pb.currentText.Length, lbFam));
             }
             if (pb.spanDepth > 0) pb.spanDepth--;
         }
@@ -336,6 +355,7 @@ internal static partial class HtmlToPdfConverter
                     IsSelectBox = true,
                     InputValue = chosen,
                     InputName = string.IsNullOrEmpty(pb.selectName) ? null : pb.selectName,
+                    InputLabel = pb.selectLabel,
                     InputWidth = maxOpt + SelectChromePt,
                     InputHeight = SelectBoxHeightPt,
                     InputAdvance = ControlFirstRowAdvancePt,
@@ -348,9 +368,11 @@ internal static partial class HtmlToPdfConverter
                 pb.runPrevWasControl = true;
             }
             else if (pb.controlLines) pb.blocks.Add(ComboBlock(pb, chosen));
+            else if (pb.selectOptions.Count > 0) pb.blocks.Add(SelectFieldBlock(pb, chosen));
             else if (chosen.Length > 0) { pb.currentText.Append(chosen); Flush(pb, pb.controlBoxes, pb.uaBlockRhythm, pb.articleRhythm, pb.spanPtTypography, pb.styleStack.Peek()); }
             pb.selectOptions.Clear();
             pb.selectName = null;
+            pb.selectLabel = null;
             return false;
         }
         if (tag.Equals("option", StringComparison.OrdinalIgnoreCase))
@@ -459,10 +481,13 @@ internal static partial class HtmlToPdfConverter
         }
         if (pb.openSubSupRuns.Count > 0 && tag.ToLowerInvariant() is "sub" or "sup")
         {
-            var ssStart = pb.openSubSupRuns.Pop();
+            var (ssStart, ssSheetPt) = pb.openSubSupRuns.Pop();
             if (pb.currentText.Length > ssStart)
-                pb.rawSizeRuns.Add((ssStart, pb.currentText.Length,
-                    pb.styleStack.Peek().FontSize * SubSupFontScale));
+            {
+                var parentPt = pb.styleStack.Peek().FontSize;
+                pb.rawSizeRuns.Add((ssStart, pb.currentText.Length, ssSheetPt > 0 ? ssSheetPt : parentPt * SubSupFontScale));
+                pb.rawRiseRuns.Add((ssStart, pb.currentText.Length, SubSupRisePt(tag.ToLowerInvariant() == "sup", parentPt)));
+            }
             return false;
         }
         return true;
@@ -495,6 +520,7 @@ internal static partial class HtmlToPdfConverter
         }
         pb.blocks.Add(new Block { IsImage = true, ImageSrc = pb.src!, ImageWidth = pb.iw, ImageHeight = pb.ih,
             ImageMaxWFrac = pb.imgMaxWFrac, ImageWidthFrac = pb.imgWFrac,
+            ImageHostWidthPt = pb.styleStack.Peek().DeclaredWidthPt, ImageHostHeightPt = pb.styleStack.Peek().DeclaredHeightPt,
             // An image inside an absolute chain seats where the chain resolved it, from the PAGE's own
             // margin box (the options' 90 / 72), not the calibrated flow's inset - the reference lays
             // an absolute box against the page margins (probed: 90 + 273.75 / 72 + 6 for a dashboard tile).
@@ -506,7 +532,9 @@ internal static partial class HtmlToPdfConverter
             ImageLinkUrl = pb.openAnchors.Count > 0 ? pb.openAnchors.Peek().url : null,
             // Centered inside <center> or an ALIGN="center" block (a legacy
             // <P ALIGN="center"><IMG> centers the image line).
-            ImageCentered = pb.centerDepth > 0 || pb.styleStack.Peek().AlignCenterAttr,
+            // (...and on the styled flow inside a block whose own style centres its lines: `text-align: center`)
+            ImageCentered = pb.centerDepth > 0 || pb.styleStack.Peek().AlignCenterAttr
+                || (IsStyledFlow(pb) && pb.styleStack.Peek().AlignCenterCss),
             ImagePadTopPx = pb.padT, ImagePadBottomPx = pb.padB,
             // Container chrome (containerBoxIndents mode): the enclosing
             // divs' padding+border chain indents the image like any block,
@@ -708,12 +736,23 @@ internal static partial class HtmlToPdfConverter
         {
             var fl = pb.heightFloors.Pop();
             pb.popped.HeightFloorDeferred = false;
-            if (pb.blocks.Count > fl.Marker + 1)
+            // A border-only declared box no text block opened - it is empty, or holds a picture only - is
+            // stroked by the marker of its opening, and its floor stands under its bottom border.
+            var boxBorder = 0.0;
+            if (pb.pendingBorderBox is { } own && pb.styleStack.Count == pb.pendingBorderBoxDepth - 1 && !pb.pendingBorderBoxOutOfFlow)
+            {
+                var marker = pb.blocks[fl.Marker];
+                (marker.BorderBoxWPt, marker.BorderBoxHPt, marker.BorderRadiusPt) = (own.w, own.h, own.r);
+                (marker.BorderWidth, marker.BorderColor) = (own.bw, own.c);
+                boxBorder = own.bw;
+                pb.pendingBorderBox = null;
+            }
+            if (pb.blocks.Count > fl.Marker + 1 || boxBorder > 0)
                 pb.blocks.Add(new Block
                 {
                     Text = "",
                     HeightFloorEnd = true,
-                    ExplicitHeight = fl.H,
+                    ExplicitHeight = fl.H + boxBorder,
                     FontSize = pb.popped.FontSize,
                     FontRes = pb.popped.FontRes,
                     LeftIndent = pb.popped.LeftIndent,

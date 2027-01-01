@@ -65,7 +65,7 @@ internal sealed class JsUnaryExpr : JsExpr
         var value = Operand.Evaluate(scope);
         return Op switch
         {
-            "!" => !JsEngine.ToBoolean(value),
+            "!" => JsBoolean.Of(!JsEngine.ToBoolean(value)),
             "-" => -engine.ToNumber(value),
             "+" => engine.ToNumber(value),
             _ => (double)~engine.ToInt32(value),
@@ -102,9 +102,8 @@ internal sealed class JsUpdateExpr : JsExpr
             engine.SetProperty(target, key, old + Delta);
             return Prefix ? old + Delta : old;
         }
-        var name = ((JsIdentifierExpr)Target).Name;
         var before = engine.ToNumber(Target.Evaluate(scope));
-        scope.Assign(name, before + Delta);
+        ((JsIdentifierExpr)Target).Assign(scope, before + Delta);
         return Prefix ? before + Delta : before;
     }
 }
@@ -134,7 +133,7 @@ internal sealed class JsAssignExpr : JsExpr
                 if (Logical is { } logical && JsLogicalExpr.KeepsLeft(logical, old)) return old;
                 value = Combine(engine, old, scope);
             }
-            scope.Assign(id.Name, value);
+            id.Assign(scope, value);
             return value;
         }
         var member = (JsMemberExpr)Target;
@@ -158,7 +157,7 @@ internal sealed class JsAssignExpr : JsExpr
     /// <summary>Stores a value into an assignment target (a for-in or for-of head).</summary>
     public static void Store(JsExpr target, JsScope scope, object? value)
     {
-        if (target is JsIdentifierExpr id) { scope.Assign(id.Name, value); return; }
+        if (target is JsIdentifierExpr id) { id.Assign(scope, value); return; }
         var member = (JsMemberExpr)target;
         var o = member.Object.Evaluate(scope);
         scope.Engine.SetProperty(o, member.KeyOf(scope), value);

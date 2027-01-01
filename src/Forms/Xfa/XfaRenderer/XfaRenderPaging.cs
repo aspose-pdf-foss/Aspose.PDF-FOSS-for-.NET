@@ -66,6 +66,7 @@ internal static partial class XfaRenderer
             PageH = xr.ph, RawValue = xr.rawValue, Items = items, Groups = xr.groups, Images = xr.xfaImages,
             IdElements = xr.idElements, DataRoot = xr.dataRoot, PageNum = xr.newPages.Count + 1,
             StrictBinding = xr.formRoot is null, PageScripts = xr.pageScripts,
+            Subforms = xr.pageScripts is null ? null : new HashSet<XmlElement>(),
         };
         if (xr.placeFields)
         {
@@ -90,6 +91,10 @@ internal static partial class XfaRenderer
     private static void PaintMasters(XfaRenderState xr)
     {
         var rootPath = xr.root!.GetAttribute("name") + "[0]";
+        xr.pageScripts?.SetPageContent(
+            xr.newPages.Select(p => xr.pageMasters.TryGetValue(p.items, out var held) && held.ctx.Subforms is { } subforms
+                ? new HashSet<XmlElement>(subforms) : new HashSet<XmlElement>()).ToList(),
+            xr.newPages.Select(p => xr.pageMasters.TryGetValue(p.items, out var held) ? held.master : xr.master).ToList());
         for (int i = 0; i < xr.newPages.Count; i++)
         {
             var (pw, _, items) = xr.newPages[i];
@@ -259,7 +264,7 @@ internal static partial class XfaRenderer
                 FlowRows(xr, row[0], indentL + ml2, indentR, p2);
                 continue;
             }
-            bool sliced = row.Count == 1 && OverTallLeaf(xr, row[0], rh);
+            bool sliced = row.Count == 1 && CutBetweenLines(xr, row[0], rh);
             while (rh > xr.areas[xr.ai].h - xr.used + 0.1 && !(AtAreaTop(xr) && rh > xr.areas[xr.ai].h - xr.used)
                    && !(sliced && RoomToStartSlicing(xr, row[0])))
                 NextArea(xr);

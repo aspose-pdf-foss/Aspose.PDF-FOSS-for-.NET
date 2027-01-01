@@ -81,10 +81,15 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
                 // than left dormant.
                 try
                 {
+                    // A CMYK JPEG in a space of its own profile keeps its inks, to be shown through that
+                    // profile (a picture pre-blended against a matte keeps the generic path).
+                    var keepInks = csInfo.Cmyk is not null && dict.Get("SMask") is null;
                     var (pixels, jw, jh, comps) = Aspose.Pdf.IO.Filters.JpegDecoder.Decode(decoded,
-                        SoftwarePageRenderer.CmykDecodeInverts(dict), replicateChroma, jpegScale);
+                        SoftwarePageRenderer.CmykDecodeInverts(dict), replicateChroma, jpegScale, keepCmyk: keepInks);
                     byte[]? bgraJ;
-                    if (comps == 1 && csInfo.TintTransform is not null && csInfo.TintComponents <= 1)
+                    if (keepInks && comps == 4)
+                        bgraJ = CmykToBgra(pixels, jw, jh, csInfo.Cmyk);
+                    else if (comps == 1 && csInfo.TintTransform is not null && csInfo.TintComponents <= 1)
                         bgraJ = SeparationToBgra(pixels, jw, jh,
                             (opSim ? SoftwarePageRenderer.BuildSeparationOverprintLut(csInfo, DecodeInverts(dict)) : SoftwarePageRenderer.BuildSeparationLut(csInfo, DecodeInverts(dict))));
                     else if (comps > 1 && csInfo.TintTransform is not null && csInfo.TintComponents == comps)

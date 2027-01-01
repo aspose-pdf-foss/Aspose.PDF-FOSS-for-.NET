@@ -38,7 +38,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         }
 
         var bpc = (int)dict.GetInt("BitsPerComponent"); if (bpc == 0) bpc = 8;
-        var csInfo = ResolveImageColorSpace(dict.Get("ColorSpace"), ctx.Reader);
+        var csInfo = ResolveImageColorSpace(dict.Get("ColorSpace"), ctx.Reader, ImageIntent(dict));
         var cs = csInfo.BaseName;
 
         byte[]? rgb = null; int rw = imgW, rh = imgH;
@@ -70,7 +70,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         }
         else if (csInfo.Palette is not null) rgb = IndexedToRgbBuf(decoded, imgW, imgH, bpc, csInfo);
         else if (cs == "DeviceRGB" && bpc == 8 && decoded.Length >= imgW * imgH * 3) rgb = Direct(3);
-        else if (cs == "DeviceCMYK" && bpc == 8 && decoded.Length >= imgW * imgH * 4) rgb = CmykToRgbBuf(Direct(4), imgW, imgH);
+        else if (cs == "DeviceCMYK" && bpc == 8 && decoded.Length >= imgW * imgH * 4) rgb = CmykToRgbBuf(Direct(4), imgW, imgH, csInfo.Cmyk);
         else if (cs == "DeviceGray" && bpc == 8 && decoded.Length >= imgW * imgH) rgb = GrayToRgbBuf(Direct(1), imgW, imgH);
         else if (cs == "DeviceGray" && (bpc == 2 || bpc == 4)) rgb = GrayToRgbBuf(UnpackGraySamples(decoded, imgW, imgH, bpc, GrayDecodeInverts(dict)), imgW, imgH);
         else if (cs == "DeviceRGB" && bpc is 1 or 2 or 4) rgb = UnpackComponentSamples(decoded, imgW, imgH, bpc, 3);
@@ -97,10 +97,10 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         return o;
     }
 
-    private static byte[] CmykToRgbBuf(byte[] d, int w, int h)
+    private static byte[] CmykToRgbBuf(byte[] d, int w, int h, CmykTable? cmyk = null)
     {
         var o = new byte[w * h * 3];
-        var colours = new CmykToRgbLut.Memo();
+        var colours = new CmykTable.Memo(cmyk);
         for (int i = 0, j = 0, k = 0; i < w * h; i++, j += 4, k += 3)
         {
             // Same ICC-style conversion as CMYK fills (CmykToRgbLut), so an image and
@@ -157,6 +157,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         if (srcW <= 0 || srcH <= 0 || rgba.Length < srcW * srcH * 4) return;
         double det = ctm[0] * ctm[3] - ctm[1] * ctm[2];
         if (Math.Abs(det) < 1e-12) return;
+        if (TryDrawTransformedImageOnCanvas(ctx, rgba, srcW, srcH, ctm, fillAlpha)) return;
         double inv = 1.0 / det;
 
         // Destination bounding box from the four transformed unit-square corners.
@@ -288,7 +289,7 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
 
         var bpc = (int)dict.GetInt("BitsPerComponent");
         if (bpc == 0) bpc = 8;
-        var csInfo = ResolveImageColorSpace(dict.Get("ColorSpace"), ctx.Reader);
+        var csInfo = ResolveImageColorSpace(dict.Get("ColorSpace"), ctx.Reader, ImageIntent(dict));
         var cs = csInfo.BaseName;
         if (cs == "DeviceRGB" && bpc == 8 && decoded.Length >= imgW * imgH * 3)
             BlitRGB(ctx, decoded, imgW, imgH, px, py, pw, ph, null, 0, 0, state.FillAlpha, flipY, flipX);
@@ -433,4 +434,13 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
     // Pathological PDFs can chain Form XObjects cyclically. Cap recursion to protect
     // the renderer from stack exhaustion / infinite loops.
     [ThreadStatic] private static int _formDepth;
+
+    // The content streams being drawn now: forms, pattern cells and Type 3 glyph procedures. One
+    // that is open is not drawn again from inside itself - a stream that draws itself, directly or
+    // through another, never ends, and the depth cap alone lets it run once for every name it goes by.
+    [ThreadStatic] private static HashSet<PdfStream>? _openStreams;
+
+    private static bool OpenStream(PdfStream stream) => (_openStreams ??= new HashSet<PdfStream>()).Add(stream);
+
+    private static void CloseStream(PdfStream stream) => _openStreams?.Remove(stream);
 }

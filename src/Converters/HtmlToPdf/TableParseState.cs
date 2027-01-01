@@ -119,6 +119,13 @@ private sealed class TableParseState
     public double lineMaxRunPt = 0;
     // ...the classes the table itself carries (the sheet scopes cell rules by them).
     public string[] uaTableClasses = Array.Empty<string>();
+    /// <summary>What the sheet's padding rules are matched against: the rules, the table element, the scopes it
+    /// stands in and the open row.</summary>
+    public (List<CssChainRule> Rules, CssElem Body)? paddingRules;
+    public bool paddingRulesRead;
+    public CssElem? padTableElem;
+    public string[] padHostScopes = Array.Empty<string>();
+    public CssElem? padRowElem;
     // ...the background the current row declares (class rule or style), painted by its cells.
     public Color? uaRowBg = null;
     // ...and the alignment an open UA block (a centred heading) gives the lines it pushes.

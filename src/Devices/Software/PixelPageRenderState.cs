@@ -15,6 +15,8 @@ public sealed partial class SoftwarePageRenderer
 private sealed class PixelPageRenderState
 {
     public IO.PdfReader reader = null!;
+    /// <summary>The drawing surface the page is played onto, where it is not rendered into pixels alone.</summary>
+    public ICanvasContext? canvas;
     // The visible region is the crop box clipped to the media box; content is
     // sized and offset to it so anything outside the crop area is excluded.
     public Rectangle crop = null!;
@@ -54,7 +56,7 @@ private sealed class PixelPageRenderState
     public Dictionary<string, Aspose.Pdf.Core.PdfDictionary> fontDicts = null!;
     public Dictionary<string, Aspose.Pdf.Core.PdfStream> allXObjects = null!;
     // Parse and render content stream
-    public byte[] contentBytes = null!;
+    public byte[]? contentBytes;
     public Page page = default!;
     // The objects resolved before the render began: they outlive its cache clear.
     public HashSet<(int objNum, int gen)> cachedBefore = null!;

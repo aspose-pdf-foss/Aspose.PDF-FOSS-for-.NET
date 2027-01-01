@@ -149,7 +149,7 @@ internal sealed partial class JsParser
         {
             var callee = ParseTail(IsWord("new") ? ParseNew() : ParsePrimary(), allowCall: false);
             var node = new JsNewExpr { Callee = callee };
-            if (IsPunct("(")) node.Arguments.AddRange(ParseArguments());
+            if (IsPunct("(")) ParseArguments(node.Arguments);
             return node;
         }
         finally { Leave(); }
@@ -175,8 +175,8 @@ internal sealed partial class JsParser
             }
             else if (allowCall && IsPunct("("))
             {
-                var call = new JsCallExpr { Callee = e };
-                call.Arguments.AddRange(ParseArguments());
+                var call = new JsCallExpr { Callee = e, InsideWith = _withDepth > 0 };
+                ParseArguments(call.Arguments);
                 e = call;
             }
             else if (Cur.Kind == JsTokenKind.Template && Cur.TemplateHead) throw Unsupported("A tagged template");
@@ -190,7 +190,7 @@ internal sealed partial class JsParser
         if (IsPunct("("))
         {
             var call = new JsCallExpr { Callee = e, Optional = true };
-            call.Arguments.AddRange(ParseArguments());
+            ParseArguments(call.Arguments);
             return call;
         }
         if (!Eat("[")) return new JsMemberExpr { Object = e, Name = ExpectPropertyName(), Optional = true };
@@ -205,16 +205,14 @@ internal sealed partial class JsParser
         return Next().Text;
     }
 
-    private List<JsExpr> ParseArguments()
+    private void ParseArguments(List<JsExpr> list)
     {
         Expect("(");
-        var list = new List<JsExpr>();
         while (!Eat(")"))
         {
             list.Add(Eat("...") ? new JsSpreadExpr { Argument = ParseAssignment(allowIn: true) } : ParseAssignment(allowIn: true));
             if (!IsPunct(")")) Expect(",");
         }
-        return list;
     }
 
     private JsExpr ParsePrimary()
@@ -292,7 +290,7 @@ internal sealed partial class JsParser
         {
             if (Eat(","))
             {
-                array.Items.Add(new JsLiteralExpr { Value = JsUndefined.Value });
+                array.Items.Add(new JsLiteralExpr { Value = JsUndefined.Hole });
                 continue;
             }
             array.Items.Add(Eat("...") ? new JsSpreadExpr { Argument = ParseAssignment(allowIn: true) } : ParseAssignment(allowIn: true));

@@ -105,7 +105,8 @@ public sealed partial class PdfToHtmlConverter
         var shiftL = fg.pageTurnedOver ? fg.pageWidth / 12.0 : 0;
         var shiftT = fg.pageTurnedOver ? fg.pageHeight / 12.0 : 0;
         fg.ct.model!.Boxes.Add(new LineBox(sg.left, sg.top, (right - fg.pageLLX) / 12.0 - shiftL,
-            (sg.yTop - fg.ct.groupY + DescentFraction * sg.fs) / 12.0 - shiftT, fg.ct.groupSeq));
+            (sg.yTop - fg.ct.groupY + DescentFraction * sg.fs) / 12.0 - shiftT, fg.ct.groupSeq,
+            baseline: (sg.yTop - fg.ct.groupY) / 12.0 - shiftT));
         fg.ct.model.RecordText(sg.top,
             (sg.yTop - fg.ct.groupY + LineHeightClassEm(fg.ct.groupLineHeight) * sg.fs) / 12.0 - shiftT);
     }

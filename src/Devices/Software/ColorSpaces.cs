@@ -27,13 +27,18 @@ public sealed partial class SoftwarePageRenderer
         public string? AltSpaceName { get; init; }
         // Colorant count of the tint space (1 for /Separation, N for /DeviceN).
         public int TintComponents { get; init; }
+        // The CMYK table of the space's own profile - an ICCBased CMYK space, or the profile under an
+        // Indexed base or a Separation/DeviceN alternate - for its CMYK samples; null: the generic table.
+        public CmykTable? Cmyk { get; init; }
     }
 
     /// <summary>
     /// Resolve a /ColorSpace entry. For Indexed, walks down to the base device space and extracts
     /// the palette lookup bytes (spec §8.6.6.3: [/Indexed base hival lookup], lookup is a string or stream).
     /// </summary>
-    internal static ImageColorSpaceInfo ResolveImageColorSpace(PdfObject? csObj, PdfReader reader)
+    /// <param name="intent">The rendering intent its CMYK profile is read under (an image's /Intent);
+    /// null: relative colorimetric.</param>
+    internal static ImageColorSpaceInfo ResolveImageColorSpace(PdfObject? csObj, PdfReader reader, string? intent = null)
     {
         if (csObj is PdfName name)
             return new ImageColorSpaceInfo { BaseName = name.Value, PaletteComponents = ComponentsForBase(name.Value) };
@@ -52,12 +57,16 @@ public sealed partial class SoftwarePageRenderer
                 {
                     var n = (int)profileStream.Dict.GetInt("N");
                     var derived = n switch { 1 => "DeviceGray", 4 => "DeviceCMYK", _ => "DeviceRGB" };
-                    return new ImageColorSpaceInfo { BaseName = derived, PaletteComponents = ComponentsForBase(derived) };
+                    return new ImageColorSpaceInfo
+                    {
+                        BaseName = derived, PaletteComponents = ComponentsForBase(derived),
+                        Cmyk = n == 4 ? IccCmykProfile.For(profileStream, reader, intent) : null,
+                    };
                 }
             }
             if (first == "Indexed" && arr.Count >= 4)
             {
-                var baseInfo = ResolveImageColorSpace(arr[1], reader);
+                var baseInfo = ResolveImageColorSpace(arr[1], reader, intent);
                 var lookupObj = reader.Resolve(arr[3]);
                 var palette = ExtractPaletteBytes(lookupObj, reader);
 
@@ -85,7 +94,7 @@ public sealed partial class SoftwarePageRenderer
                         // No transform output: fall back to the tint read as an inverted
                         // plate, which is what BuildSeparationLut does for the same case.
                         if (alt is null) r = g = b = (byte)(255 - palette[i * tintComps]);
-                        else (r, g, b) = ComponentsToRgb(alt, baseInfo.AltSpaceName ?? "DeviceGray");
+                        else (r, g, b) = ComponentsToRgb(alt, baseInfo.AltSpaceName ?? "DeviceGray", cmyk: baseInfo.Cmyk);
                         rgbPalette[i * 3] = r; rgbPalette[i * 3 + 1] = g; rgbPalette[i * 3 + 2] = b;
                     }
                     return new ImageColorSpaceInfo
@@ -101,6 +110,7 @@ public sealed partial class SoftwarePageRenderer
                     BaseName = baseInfo.BaseName,
                     Palette = palette,
                     PaletteComponents = baseInfo.PaletteComponents,
+                    Cmyk = baseInfo.Cmyk,
                 };
             }
             // PDF 32000 §8.6.5.2-3: CalRGB / CalGray are device-space colours with
@@ -125,7 +135,12 @@ public sealed partial class SoftwarePageRenderer
                 var tint = Functions.PdfFunction.Parse(arr[3], reader);
                 var alt = ResolveAltSpaceFamily(arr[2], reader);
                 if (tint is not null && alt is not null && tintComps >= 1)
-                    return new ImageColorSpaceInfo { BaseName = "Separation", PaletteComponents = tintComps, TintTransform = tint, AltSpaceName = alt, TintComponents = tintComps };
+                    return new ImageColorSpaceInfo
+                    {
+                        BaseName = "Separation", PaletteComponents = tintComps, TintTransform = tint, AltSpaceName = alt, TintComponents = tintComps,
+                        Cmyk = alt == "DeviceCMYK" && IccCmykProfile.ProfileOf(arr[2], reader) is { } altProfile
+                            ? IccCmykProfile.For(altProfile, reader, intent) : null,
+                    };
             }
             if (first is not null)
                 return new ImageColorSpaceInfo { BaseName = first, PaletteComponents = ComponentsForBase(first) };
@@ -206,7 +221,7 @@ public sealed partial class SoftwarePageRenderer
     {
         byte fr = 0, fg = 0, fb = 0;
         var full = cs.TintTransform!.Evaluate(new[] { 1.0 });
-        if (full is not null) (fr, fg, fb) = ComponentsToRgb(full, cs.AltSpaceName ?? "DeviceGray");
+        if (full is not null) (fr, fg, fb) = ComponentsToRgb(full, cs.AltSpaceName ?? "DeviceGray", cmyk: cs.Cmyk);
         var lut = new byte[256 * 3];
         for (int i = 0; i < 256; i++)
         {
@@ -245,11 +260,14 @@ public sealed partial class SoftwarePageRenderer
             byte r, g, b;
             var alt = cs.TintTransform!.Evaluate(input);
             if (alt is null) { r = g = b = (byte)(255 - i); }
-            else (r, g, b) = ComponentsToRgb(alt, cs.AltSpaceName ?? "DeviceGray");
+            else (r, g, b) = ComponentsToRgb(alt, cs.AltSpaceName ?? "DeviceGray", cmyk: cs.Cmyk);
             lut[i * 3] = r; lut[i * 3 + 1] = g; lut[i * 3 + 2] = b;
         }
         return lut;
     }
+
+    /// <summary>The rendering intent an image names (/Intent), or null.</summary>
+    internal static string? ImageIntent(PdfDictionary image) => (image.Get("Intent") as PdfName)?.Value;
 
     private static int ComponentsForBase(string baseName) => baseName switch
     {

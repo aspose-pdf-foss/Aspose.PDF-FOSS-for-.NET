@@ -200,18 +200,21 @@ internal sealed partial class AcroFormScriptHost
                 case "valueAsString": value = _host.FieldText(_name, _dict); return true;
                 case "name": value = _name; return true;
                 case "type": value = _host.FieldType(_dict); return true;
+                case "display": value = _host.FieldDisplay(_dict); return true;
                 default: return base.TryGetOwn(key, out value);
             }
         }
 
-        public override bool HasOwn(string key) => key is "value" or "valueAsString" or "name" or "type" || base.HasOwn(key);
+        public override bool HasOwn(string key) => IsLive(key) || base.HasOwn(key);
 
-        /// <summary>A script writing another field's value changes nothing here: the document keeps what it holds.</summary>
+        /// <summary>A script writing a field's value or how it shows changes nothing here: the document keeps what it holds.</summary>
         public override void SetOwn(string key, object? value)
         {
-            if (key is "value" or "valueAsString" or "name" or "type") return;
+            if (IsLive(key)) return;
             base.SetOwn(key, value);
         }
+
+        private static bool IsLive(string key) => key is "value" or "valueAsString" or "name" or "type" or "display";
     }
 
     /// <summary>The event a field script runs for: its value (what the script sets), its target field and its name.</summary>

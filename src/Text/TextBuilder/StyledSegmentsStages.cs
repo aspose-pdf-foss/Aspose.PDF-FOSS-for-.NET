@@ -76,7 +76,7 @@ public sealed partial class TextBuilder
                 EmitMarker(ss);
                 ss.lineStarted = true;
             }
-            var piece = lines[li];
+            var piece = BidiReorderer.HebrewToVisual(lines[li]);
             if (piece.Length == 0) continue;
 
             double segComp = 0;

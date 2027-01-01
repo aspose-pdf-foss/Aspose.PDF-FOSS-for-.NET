@@ -70,13 +70,13 @@ public class AutoTagFormulaTests
     [Fact]
     public void AProseLineWithAParagraphNumberOpeningItAndANoteNumberAfterAWordIsNoFormula()
     {
-        // A law's paragraph: its number raised at the margin, a note's number raised after "StGB", prose between them.
-        var paragraph = "BT /F1 8 Tf 72 653 Td (1) Tj ET\nBT /F1 12 Tf 78 650 Td (Der Bundesgerichtsbarkeit unterstehen folgende Straftaten des StGB) Tj ET\n"
+        // A law's paragraph: its number raised at the margin, a note's number raised after "Tals", prose between them.
+        var paragraph = "BT /F1 8 Tf 72 653 Td (1) Tj ET\nBT /F1 12 Tf 78 650 Td (Der Versammlung der Müller gehören folgende Mühlen des Tals) Tj ET\n"
                         + "BT /F1 8 Tf 389 655 Td (5) Tj ET\nBT /F1 12 Tf 394 650 Td (:) Tj ET\n";
         using var doc = Tag(Build(Body(720) + paragraph + Body(600)));
 
         Assert.Empty(doc.TaggedContent.StructTreeRootElement.FindElements<FormulaElement>(true));
-        Assert.Contains(doc.TaggedContent.StructTreeRootElement.FindElements<ParagraphElement>(true), p => Text(p).Contains("unterstehen folgende Straftaten des StGB"));
+        Assert.Contains(doc.TaggedContent.StructTreeRootElement.FindElements<ParagraphElement>(true), p => Text(p).Contains("gehören folgende Mühlen des Tals"));
     }
 
     [Fact]

@@ -185,8 +185,14 @@ internal static partial class HtmlToPdfConverter
                 }
                 if (bmRule.ContainsKey("margin") || bmRule.ContainsKey("margin-bottom"))
                     (pb.style.MarginBottom, pb.style.MarginBottomAuthored) = (bmBox.bottom, true); // (no UA closing gap under it)
-                // …and a class rule's margin-left indents the block.
-                if (bmBox.left > 0) pb.style.LeftIndent += bmBox.left;
+                // …and a class rule's margin-left indents the block, in place of the block's own (a quotation's
+                // `margin: 10px 26px` stands it 26px in, not 26px past the UA's 40px; Chrome).
+                if (bmRule.ContainsKey("margin") || bmRule.ContainsKey("margin-left"))
+                {
+                    pb.style.LeftIndent += Math.Max(0, bmBox.left) - pb.style.OwnMarginLeftPt;
+                    pb.style.OwnMarginLeftPt = Math.Max(0, bmBox.left);
+                }
+                else if (bmBox.left > 0) pb.style.LeftIndent += bmBox.left;
                 // ...and on the styled flow its margin-right ends the block's lines that far short of its container's
                 if (bmBox.right > 0 && pb.uaBoxes && pb.cv is { uaNoFontDoc: true }) pb.style.RightInsetPt += bmBox.right;
             }

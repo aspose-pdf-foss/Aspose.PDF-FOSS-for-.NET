@@ -45,8 +45,11 @@ public sealed partial class TextParagraph
         if (fontData is { TtfData: not null })
             return fontData.MeasureString(text, fontSize);
 
-        // Try Standard14 metrics via font name.
+        // Standard14 metrics of the face the run is shown in: its own name when that is a core face, else the
+        // core face the name maps to (a Calibri the document cannot show is drawn as Helvetica, and measured so).
         var fontName = ts.FontName ?? "Helvetica";
+        if (!Standard14Fonts.IsStandard14(fontName))
+            fontName = TextBuilder.MapToStandard14Public(ts);
         if (Standard14Fonts.IsStandard14(fontName))
         {
             double w = 0;

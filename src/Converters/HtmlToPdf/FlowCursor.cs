@@ -74,6 +74,8 @@ internal static partial class HtmlToPdfConverter
         public double sheetBaselineAbovePt;
         // the block just laid out was a table: the cursor stands on its bottom edge
         public bool lastBlockWasTable;
+        // the block just laid out was a picture in the flow: the cursor stands on its bottom edge
+        public bool lastBlockWasImage;
         public bool prevBlockWasText;
         // the previous text block held no ink (a blank spacer paragraph)
         public bool prevBlockWasBlank;
@@ -92,5 +94,7 @@ internal static partial class HtmlToPdfConverter
         public Core.PdfIndirectRef? flowIconRef;
         /// <summary>A custom font was embedded, so unused faces are pruned at the end.</summary>
         public bool usedCustomFont;
+        /// <summary>The column group being laid out, if any (ColumnGroups.cs).</summary>
+        public ColumnRun? columns;
     }
 }

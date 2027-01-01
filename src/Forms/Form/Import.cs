@@ -99,19 +99,25 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
         return field;
     }
 
-    private static void CollectFields(PdfArray fieldsArray, PdfReader reader, List<Field> result, HashSet<PdfDictionary> expandedGroups, int depth = 0)
+    /// <summary>Lists the fields under <paramref name="fieldsArray"/>. A field naming itself, or a field it stands
+    /// under, among its /Kids is no kid of its own: <paramref name="open"/> holds the fields being walked.</summary>
+    private static void CollectFields(PdfArray fieldsArray, PdfReader reader, List<Field> result, HashSet<PdfDictionary> expandedGroups,
+        HashSet<PdfDictionary>? open = null)
     {
+        open ??= new HashSet<PdfDictionary>(ReferenceEqualityComparer.Instance);
         foreach (var item in fieldsArray)
         {
             var dict = reader.ResolveDict(item);
-            if (dict is null) continue;
+            if (dict is null || open.Contains(dict)) continue;
             var objNum = GetObjectNumber(item);
 
             // If this node has /Kids that are NOT widget annotations, recurse
             var kids = reader.Resolve(dict.Get("Kids")) as PdfArray;
             if (kids is not null && !HasWidgetKids(kids, reader))
             {
-                CollectFields(kids, reader, result, expandedGroups, depth + 1);
+                open.Add(dict);
+                CollectFields(kids, reader, result, expandedGroups, open);
+                open.Remove(dict);
             }
             else if (kids is not null && !dict.ContainsKey("Rect"))
             {
@@ -129,7 +135,9 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
                 {
                     // Container node with no field type — always recurse so that
                     // deeply nested field hierarchies are fully traversed.
-                    CollectFields(kids, reader, result, expandedGroups, depth + 1);
+                    open.Add(dict);
+                    CollectFields(kids, reader, result, expandedGroups, open);
+                    open.Remove(dict);
                     continue;
                 }
 

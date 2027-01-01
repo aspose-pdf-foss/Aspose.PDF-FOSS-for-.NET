@@ -69,6 +69,42 @@ public sealed partial class TextReplacer
         return bf;
     }
 
+    /// <summary>The prefix of the names a print driver gives the fonts it embeds ("CIDFont+F1"): such a name
+    /// says nothing of the face.</summary>
+    private const string AnonymousFaceNamePrefix = "CIDFont+";
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PdfDictionary, string> EmbeddedFaceNames = new();
+
+    /// <summary>The family a font lookup can use for the font: the stated one, or - for a font the document
+    /// names anonymously - the PostScript name its embedded program carries ("TimesNewRomanPS-BoldMT"), which
+    /// tells both the family and the style the stand-in must keep.</summary>
+    private static string? SourceFontFamily(PdfDictionary? fontDict, PdfReader? reader)
+    {
+        var stated = SourceFontFamily(fontDict);
+        if (fontDict is null || reader is null || stated is null
+            || !stated.StartsWith(AnonymousFaceNamePrefix, StringComparison.Ordinal))
+            return stated;
+        if (!EmbeddedFaceNames.TryGetValue(fontDict, out var own))
+        {
+            own = EmbeddedProgramName(fontDict, reader) ?? string.Empty;
+            try { EmbeddedFaceNames.Add(fontDict, own); } catch (ArgumentException) { /* another edit read the same font first */ }
+        }
+        return own.Length > 0 ? own : stated;
+    }
+
+    private static string? EmbeddedProgramName(PdfDictionary fontDict, PdfReader reader)
+    {
+        try
+        {
+            var descriptor = reader.ResolveDict(fontDict.Get("FontDescriptor"));
+            if (descriptor is null && reader.Resolve(fontDict.Get("DescendantFonts")) is PdfArray descendants && descendants.Count > 0)
+                descriptor = reader.ResolveDict(reader.ResolveDict(descendants[0])?.Get("FontDescriptor"));
+            if (descriptor is null || reader.ResolveStream(descriptor.Get("FontFile2")) is not { } program) return null;
+            return FontRepository.ReadTtfPostScriptName(reader.DecodeStream(program));
+        }
+        catch { return null; } // a program that does not decode or parse names nothing
+    }
+
     private static bool ContainsCjk(string text)
     {
         return text.Any(ch => ch >= '　' && ch <= '鿿');
@@ -146,6 +182,12 @@ public sealed partial class TextReplacer
         return reverseMap;
     }
 
+    /// <summary>Whether a run switched to a substitute face would lose text: the edit leaves some of it, and the face has no
+    /// glyph for each of its characters.</summary>
+    private bool SwitchLosesText(string newText, string replacement, PdfDictionary? fontDict, PdfReader reader) =>
+        newText.Length > replacement.Length && (fontDict?.GetName("Subtype") == "Type0" || newText.Any(c => c > 0xFF))
+        && !SubstituteDraws(reader, newText, fontDict, ForcedCidFallbackFamily, PreferredSubstituteFamily);
+
     private static bool NeedsFontSwitch(string text, Dictionary<int, string>? toUnicode,
         PdfDictionary? fontDict, PdfReader? reader = null, bool allowGlyphFallback = false)
     {
@@ -163,6 +205,10 @@ public sealed partial class TextReplacer
         // WriteFontSwitchedReplacement). Without this, the reverse-map check below
         // is skipped and EncodeString silently encodes the char to '?'.
         if (!isCid && toUnicode is null && text.Any(ch => SimpleFontCode(ch, fontDict) is null))
+            return true;
+        // Nor one whose codes read as other characters: a subset that numbers its glyphs from 1.
+        if (!isCid && toUnicode is null && reader is not null
+            && NormalizeForSearch(DecodeString(EncodeString(text, toUnicode, fontDict, reader), toUnicode, fontDict, reader)) != NormalizeForSearch(text))
             return true;
 
         if (toUnicode is not null)
@@ -354,11 +400,16 @@ public sealed partial class TextReplacer
         // encoding is meaningless — and skipping its codes as "remapped" (below) would
         // clear every character it has, which is why these fonts never reported a gap.
         bool differencesOnly = encName is null && diffNames.Count > 0;
-        if (!differencesOnly
+        var charSet = CharSetGlyphNames(descriptor, reader);
+        // A Type1 subset that states no /Encoding draws by its program's built-in one; its
+        // /CharSet still lists every glyph it embeds, so a character whose standard glyph
+        // name is not on that list has no outline (a typeset report's text face lacks the
+        // asterisk although its width table gives one a width).
+        bool builtInEncoding = enc is null && charSet is not null && fontDict.GetName("Subtype") == "Type1";
+        if (!differencesOnly && !builtInEncoding
             && encName is not ("WinAnsiEncoding" or "StandardEncoding" or "MacRomanEncoding"))
             return Array.Empty<char>();
 
-        var charSet = CharSetGlyphNames(descriptor, reader);
         var widths = reader.Resolve(fontDict.Get("Widths")) as PdfArray;
         if (widths is null && charSet is null) return Array.Empty<char>();
         var fc = reader.Resolve(fontDict.Get("FirstChar")) as PdfInteger;
@@ -381,6 +432,7 @@ public sealed partial class TextReplacer
             {
                 "MacRomanEncoding" => PdfEncodings.MacRomanName(code),
                 "StandardEncoding" => Type1StandardEncoding.GetName(code),
+                _ when builtInEncoding => Type1StandardEncoding.GetName(code),
                 _ => PdfEncodings.WinAnsiName(code),
             };
             if (differencesOnly)
@@ -415,7 +467,7 @@ public sealed partial class TextReplacer
     /// /FontWeight, /ItalicAngle and /Flags answer for the faces that do not say it.</summary>
     private static string TimesStyleSuffix(PdfDictionary? fontDict, PdfReader? reader)
     {
-        var name = SourceFontFamily(fontDict) ?? "";
+        var name = SourceFontFamily(fontDict, reader) ?? "";
         bool bold = name.Contains("Bold", StringComparison.OrdinalIgnoreCase);
         bool italic = name.Contains("Italic", StringComparison.OrdinalIgnoreCase)
                    || name.Contains("Oblique", StringComparison.OrdinalIgnoreCase);

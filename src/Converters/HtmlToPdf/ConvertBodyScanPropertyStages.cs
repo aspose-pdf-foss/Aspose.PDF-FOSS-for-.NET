@@ -5,7 +5,23 @@ namespace Aspose.Pdf.Converters;
 
 internal static partial class HtmlToPdfConverter
 {
-    /// <summary>One stylesheet property decides whether it is the declaration that ends the layout-free flow.</summary>
+    /// <summary>The sheet rules the rows of its tables (`thead tr { border-bottom }`): only the styled flow's grid draws
+    /// such a rule, across the row under its cells.</summary>
+    private static bool SheetRulesTableRows(ConvertState cv)
+        => cv.css.Any(kv => SafeRegex.IsMatch(kv.Key.Trim(), @"^(?:table\s+)?(?:thead|tbody)\s+tr$", RegexOptions.IgnoreCase)
+            && (kv.Value.TryGetValue("border-bottom-style", out var line) || kv.Value.TryGetValue("border-bottom", out line))
+            && line.Contains("solid", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>On a page whose sheet rules its table rows, the pagination hints, a side with no border and the float
+    /// of a cell's own text (a currency sign at the start of its cell) end nothing.</summary>
+    private static bool RuledRowsPageKeepsFlow(ConvertState cv, KeyValuePair<string, Dictionary<string, string>> kv, string prop)
+        => (prop is "orphans" or "widows" or "break-after" or "break-before"
+                || prop is "border-top-style" or "border-right-style" or "border-bottom-style" or "border-left-style"
+                    && StripImportant(kv.Value[prop]).Trim().Equals("none", StringComparison.OrdinalIgnoreCase)
+                || prop == "float" && SafeRegex.Match(kv.Key.Trim(), @"^(?:span)?(\.[\w-]+)$", RegexOptions.IgnoreCase) is { Success: true } floated
+                    && ClassStandsInsideTablesOnly(MarkupSansScripts(cv), floated.Groups[1].Value))
+            && SheetRulesTableRows(cv);
+
     /// <summary>The declarations of a page of dressed tables that the styled flow reads itself and that end nothing.</summary>
     private static bool DressedPageRuleStaysInFlow(ConvertState cv, KeyValuePair<string, Dictionary<string, string>> kv, string prop)
     {
@@ -264,7 +280,12 @@ internal static partial class HtmlToPdfConverter
         // `h1 { letter-spacing: 1px }` leaves the reference's page in the UA flow, its heading the UA
         // serif 33.75 centred and its grid's cells apart).
         if (prop == "letter-spacing") return true;
-        if (DressedPageRuleStaysInFlow(cv, kv, prop)) return true;
+        // A multi-column rule this flow does not lay out leaves the rest of the sheet standing: the flow sets the
+        // container's blocks in one column, where leaving it lost every rule of the sheet (a report's `.columns
+        // { column-count: 2 }` cost it its body size, its table rules and its quotation's rule; Chrome). A container of
+        // paragraphs alone is the multi-column dialect's, which takes the page before this scan (CssColumns.cs).
+        if (prop is "column-count" or "column-gap" or "columns") return true;
+        if (DressedPageRuleStaysInFlow(cv, kv, prop) || RuledRowsPageKeepsFlow(cv, kv, prop)) return true;
         // Vertical margins on a rule the block-margin override applies
         // (the h1/p margin resets of the order-ticket family) render in
         // the flow — they do not disqualify it. A class margin-left

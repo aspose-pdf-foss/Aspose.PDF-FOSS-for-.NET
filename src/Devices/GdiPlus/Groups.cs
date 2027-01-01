@@ -250,7 +250,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
         // A form hidden by the default optional-gf.content configuration renders as
         // if absent (e.g. a print-only /Background layer wrapping the page scan).
         if (SoftwarePageRenderer.IsOcHidden(gf.formStream.Dict.Get("OC"), _reader, _ocgHidden)) return;
-        if (_formDepth > 64) return;
+        if (_formDepth > 64 || !_openStreams.Add(gf.formStream)) return;
         _formDepth++;
         gf.savedScope = _scope;
         gf.savedGdi = _g.Save();
@@ -334,6 +334,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
             _patternBaseCtm = gf.savedPatternBase;
             _g.Restore(gf.savedGdi);
             _formDepth--;
+            _openStreams.Remove(gf.formStream);
         }
     }
 

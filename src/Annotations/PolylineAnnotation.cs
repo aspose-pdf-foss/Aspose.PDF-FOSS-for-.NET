@@ -18,6 +18,20 @@ public partial class PolylineAnnotation : PolyAnnotation
 
     public new AnnotationType AnnotationType => AnnotationType.PolyLine;
 
+    /// <summary>The line ending style of the polyline's first vertex (/LE entry, first name).</summary>
+    public LineEnding StartingStyle
+    {
+        get => LineEndingAt(0);
+        set => SetLineEndingAt(0, value);
+    }
+
+    /// <summary>The line ending style of the polyline's last vertex (/LE entry, second name).</summary>
+    public LineEnding EndingStyle
+    {
+        get => LineEndingAt(1);
+        set => SetLineEndingAt(1, value);
+    }
+
     /// <summary>Border with width, style and dash pattern resolved from /BS.</summary>
     public new Border? Border
     {

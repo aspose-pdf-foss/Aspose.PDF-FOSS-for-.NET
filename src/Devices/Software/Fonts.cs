@@ -184,10 +184,20 @@ public sealed partial class SoftwarePageRenderer
         byte r, byte g, byte b, byte a)
     {
         if (unitsPerEm <= 0) return;
-        if (ExactGlyphPlacement)
-            BlitGlyphAtPen(ctx, outline, unitsPerEm, effectiveSize, hScale, penX, penY, r, g, b, a);
+        if (CanvasFillsGlyphs(ctx))
+        {
+            FillGlyphOnCanvas(ctx, outline, unitsPerEm, effectiveSize, hScale, penX, penY, r, g, b, a);
+        }
         else
-            BlitGlyphSnapped(ctx, outline, unitsPerEm, effectiveSize, hScale, penX, penY, r, g, b, a);
+        {
+            var blend = ctx.CurrentBlendMode;
+            BeginLayerDraw(ctx, blend);
+            if (ExactGlyphPlacement)
+                BlitGlyphAtPen(ctx, outline, unitsPerEm, effectiveSize, hScale, penX, penY, r, g, b, a);
+            else
+                BlitGlyphSnapped(ctx, outline, unitsPerEm, effectiveSize, hScale, penX, penY, r, g, b, a);
+            EndLayerDraw(ctx, blend);
+        }
         if (ctx.TextStroke is { } stroke)
             StrokeGlyphOutline(ctx, outline, unitsPerEm, effectiveSize, hScale, penX, penY, stroke);
     }

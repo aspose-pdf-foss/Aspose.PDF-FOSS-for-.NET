@@ -342,7 +342,8 @@ internal static partial class HtmlToPdfConverter
             // above (never at the page top) and stand below it.
             // (a UA-flow table carries a margin only when a bare <p> opened it - see TableSegmentOne)
             // (…and the pt form's own inline margin-top stands above its grid)
-            var tableBoxMargins = (cv.profile.sheetBoxFlow || ((cv.profile.uaStdSerif || cv.profile.ptFormDoc) && block.MarginTop > 0)) && !string.IsNullOrEmpty(block.TableHtml);
+            // (…and a UA-flow table's sheet margin below it: the invoice's head stands its 20 px over the item grid)
+            var tableBoxMargins = (cv.profile.sheetBoxFlow || ((cv.profile.uaStdSerif || cv.profile.ptFormDoc) && (block.MarginTop > 0 || block.MarginBottom > 0))) && !string.IsNullOrEmpty(block.TableHtml);
             if (tableBoxMargins && cv.flow.y < cv.pageHeight - cv.marginTop - 1e-3)
             {
                 // Still inside the body's own opening margin (nothing else spent yet): the
@@ -600,9 +601,14 @@ internal static partial class HtmlToPdfConverter
             else if (UaLineFactorOf(cv, block) is > 0 and var lineFactor) rb.metrics.lineHeight = rb.metrics.blockFontSize * lineFactor;
             rb.metrics.metricDrop = MetricBaselineDrop(rb.metrics.blockFontSize, rb.metrics.lineHeight, blockFaceFm);
             if (block.FontRes == "F2") rb.metrics.metricMeasureFace = cv.profile.metricFace + "-Bold";
+            // (…and the italic variant for a block that draws italic: a quotation wrapped on the upright face's
+            // narrower advances ran its first line past the right edge of its box)
+            else if (DrawsItalic(block) && PosFace(cv.profile.metricFace + "-Italic").ttf is not null)
+                rb.metrics.metricMeasureFace = cv.profile.metricFace + "-Italic";
             // (the styled flow sets a line - right, centred - by its advance in the face the block draws in)
             if (cv.uaNoFontDoc && block.FontFamily is { Length: > 0 } ownFace
-                && ownFace + (block.FontRes == "F2" ? " Bold" : "") is var ownMeasureFace && WinMetricsFor(ownMeasureFace) is not null)
+                && ownFace + (block.FontRes == "F2" ? " Bold" : DrawsItalic(block) ? " Italic" : "") is var ownMeasureFace
+                && WinMetricsFor(ownMeasureFace) is not null)
                 rb.metrics.metricMeasureFace = ownMeasureFace;
         }
         return null;
@@ -899,6 +905,8 @@ internal static partial class HtmlToPdfConverter
         rb.tableAfterText = block.IsTable && cv.flow.prevBlockWasText;
         rb.breakAfterTable = cv.flow.lastWasMetricTable;
         rb.afterTable = cv.flow.lastBlockWasTable;
+        rb.afterImage = cv.flow.lastBlockWasImage;
+        cv.flow.lastBlockWasImage = false;
         cv.flow.lastBlockWasTable = block.IsTable;
         // (a box of another kind ends what the last text block left of its seat)
         if (block.IsTable || block.IsImage || block.IsHorizontalRule || block.Pre is not null)
@@ -936,6 +944,23 @@ internal static partial class HtmlToPdfConverter
         return null;
     }
 
+    /// <summary>A border-only declared box no text block opens - an empty one, or one round a picture - strokes
+    /// where its element opens, on a page that holds it whole, and its content starts under its top border.</summary>
+    private static void OpenDeclaredBox(ConvertState cv, Block block)
+    {
+        var outerHeight = block.BorderBoxHPt + 2 * block.BorderWidth;
+        var pageTop = FreshPageTopY(cv.profile, cv.pageHeight, cv.marginTop);
+        if (cv.flow.y - outerHeight < cv.marginBottom && cv.flow.y < pageTop && pageTop - outerHeight >= cv.marginBottom)
+        {
+            cv.flow.page = cv.doc.Pages.Add(cv.pageWidth, cv.pageHeight);
+            EnsureFonts(cv.flow.page, cv.docFontDict);
+            cv.flow.y = pageTop; cv.flow.pendingTopDrop = cv.profile.hasZeroTopMargin;
+        }
+        StrokeDeclaredBox(cv, block, cv.flow.y, block.BorderBoxHPt);
+        cv.flow.y -= block.BorderWidth;
+        cv.flow.contentPage = cv.flow.page;
+    }
+
     /// <summary>A declared height or min-height is a floor the content grows down into: the start marker remembers, the end marker spends.</summary>
     private static bool? ApplyHeightFloors(ConvertState cv, RenderBlockState rb, Block block)
     {
@@ -944,6 +969,8 @@ internal static partial class HtmlToPdfConverter
         // DOWN into: the start marker only remembers where the element opened.
         if (block.HeightFloorStart)
         {
+            if (cv.profile.uaStdSerif && block.BorderBoxWPt > 0 && block.BorderColor is not null && block.BorderWidth > 0)
+                OpenDeclaredBox(cv, block);
             cv.heightFloorStack.Push((cv.flow.y, cv.flow.page));
             return false;
         }

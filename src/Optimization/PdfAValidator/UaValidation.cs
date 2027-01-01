@@ -113,7 +113,7 @@ internal static partial class PdfAValidator
     /// declares an empty pdfuaid:part has stated its intent and is not reported.</remarks>
     private static void CheckUaMetadata(Document document, UaReport report, bool forConversion)
     {
-        if (!document.HasMetadata)
+        if (!document.WritesXmpPacket)
         {
             report.Add(UaProblems.XmpMetadataMissing, "Metadata", "XMP metadata missing in document");
             // A conversion creates the packet, so the title it goes on to carry is empty
@@ -132,7 +132,7 @@ internal static partial class PdfAValidator
 
         // ContainsKey asks the PACKET; the value getters fall back to /Info, which
         // would hide a title the packet does not actually carry.
-        var metadata = document.Metadata;
+        var metadata = document.PacketMetadata;
         if (!metadata.ContainsKey("dc:title"))
             report.Add(UaProblems.TitleMissingInXmp, "DocumentTitle",
                 "Title missing in document's XMP metadata");

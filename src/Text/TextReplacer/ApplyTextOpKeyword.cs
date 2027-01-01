@@ -50,7 +50,7 @@ public sealed partial class TextReplacer
         {
             ApplyTjArrayOp(ct, tjArr, ep);
         }
-        else if (op == "BT") { ct.tmA = 1; ct.tmB = 0; ct.tmC = 0; ct.tmD = 1; ct.tmTx = 0; ct.tmTy = 0; ct.tlmTx = 0; ct.tlmTy = 0; ct.tlLeading = 0; ct.pendingTm.has = false; ct.pendingTd.has = false; ct.curBtStart = sp; }
+        else if (op == "BT") { ct.tmA = 1; ct.tmB = 0; ct.tmC = 0; ct.tmD = 1; ct.tmTx = 0; ct.tmTy = 0; ct.tlmTx = 0; ct.tlmTy = 0; ct.pendingTm.has = false; ct.pendingTd.has = false; ct.curBtStart = sp; }
         else if ((op == "Td" || op == "TD") && ct.ops2.Count >= 2)
         {
             double dx = ToDouble(ct.ops2[0].obj), dy = ToDouble(ct.ops2[1].obj);

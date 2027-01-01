@@ -305,8 +305,9 @@ var res2 = new Resolution(300, 600);   // 300 x DPI, 600 y DPI
 The default is 150 DPI. The page is rendered at exactly the requested
 resolution — the output is `points × dpi / 72` pixels on each axis, truncated
 to whole pixels (a 595 × 842 pt A4 page at 150 DPI = 1239 × 1754) — and the
-DPI is recorded in the JPEG and TIFF headers. One guard applies: when the page at the requested DPI would
-exceed 40 million pixels, the resolution is halved until it fits.
+DPI is recorded in the JPEG and TIFF headers. A large page is drawn strip by strip at that same
+resolution; a picture too large for one image, or for the memory at hand, stops with an error that
+gives its pixel size.
 
 The `(width, height)` device constructors pin the output size instead: the page
 is drawn straight onto that pixel grid when its aspect ratio matches, and

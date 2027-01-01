@@ -224,45 +224,55 @@ public sealed partial class TextReplacer
         var best = TargetXTolerance;
         for (var i = first; i >= 0; i = text.IndexOf(search, i + 1, StringComparison.Ordinal))
         {
-            var lx = chars[i].x;
-            var pageX = rr.ctmA * (rr.tmA * lx + rr.tmTx) + rr.ctmC * (rr.tmB * lx + rr.tmTy) + rr.ctmTx;
-            var d = Math.Abs(pageX - target);
+            var d = DistanceAlongLine(rr, PenOf(rr, reader) + chars[i].x * rr.horizontalScale, target);
             if (d <= best) { best = d; at = i; }
         }
         if (at < 0) return null;
-        // The window stays inside the shown string that holds the occurrence: a search spanning a kern is
-        // matched by other rules than a string's own text.
-        var element = chars[at].element;
-        if (element < 0 || chars[at + search.Length - 1].element != element) return (search, replacement);
-        int lo = at, hi = at + search.Length;
-        while (lo > 0 && chars[lo - 1].element == element) lo--;
-        while (hi < text.Length && chars[hi].element == element) hi++;
         int s = at, e = at + search.Length;
         bool Unique() => text.IndexOf(text[s..e], StringComparison.Ordinal) == s
             && text.LastIndexOf(text[s..e], StringComparison.Ordinal) == s;
-        while (!Unique() && (s > lo || e < hi))
+        void Widen(int lo, int hi)
         {
-            if (e < hi) e++;
-            if (!Unique() && s > lo) s--;
+            while (!Unique() && (s > lo || e < hi))
+            {
+                if (e < hi) e++;
+                if (!Unique() && s > lo) s--;
+            }
         }
+        // The window stays inside the shown string that holds the occurrence, so that no kern is lost; only an
+        // occurrence that spans kerns itself, or a string that reads the same elsewhere, is told apart beyond one.
+        var element = chars[at].element;
+        if (element >= 0 && chars[e - 1].element == element)
+        {
+            int lo = at, hi = e;
+            while (lo > 0 && chars[lo - 1].element == element) lo--;
+            while (hi < text.Length && chars[hi].element == element) hi++;
+            Widen(lo, hi);
+            if (!Unique()) (s, e) = (at, at + search.Length);
+        }
+        Widen(0, text.Length);
+        // A code that reads as several letters is not cut.
+        while (s > 0 && chars[s].inCode) s--;
+        while (e < text.Length && chars[e].inCode) e++;
         if (!Unique()) return (search, replacement);
         return (text[s..e], text[s..at] + replacement + text[(at + search.Length)..e]);
     }
 
     /// <summary>Each character of a shown string or kerned array, aligned with its concatenated text: the
     /// text-space X it starts at and the index of the array element it comes from (-1 for a breaking kern's
-    /// synthetic space). Null when the font cannot be measured or a string's characters do not map one-to-one
-    /// onto its codes.</summary>
-    private static (double x, int element)[]? ShownChars(PdfArray arr, Dictionary<int, string>? toUnicode, PdfDictionary? fontDict,
+    /// synthetic space), and whether it goes on with the code of the character before it, as the letters of a ligature
+    /// do. Null when the font cannot be measured or a string does not read code by code.</summary>
+    private static (double x, int element, bool inCode)[]? ShownChars(PdfArray arr, Dictionary<int, string>? toUnicode, PdfDictionary? fontDict,
         double fontSize, double tc, double tw, PdfReader reader)
     {
-        if (fontDict is null || fontSize <= 0) return null;
+        if (fontDict is null || fontSize == 0) return null;
         FontMetrics? metrics;
         try { metrics = FontMetrics.FromFontDict(fontDict, reader); } catch { return null; }
         if (metrics is null) return null;
-        var js = new TjSplitComputeState { metrics = metrics, isCid = metrics.IsCid, fontSize = fontSize, tc = tc, tw = tw };
+        var js = new TjSplitComputeState { metrics = metrics, isCid = metrics.IsCid, codes = ShowCodespace.OfShown(fontDict, reader), fontSize = fontSize, tc = tc, tw = tw };
         var rule = TjBreakRuleOf(arr, toUnicode, fontDict, reader);
-        var chars = new List<(double x, int element)>();
+        var codes = js.codes;
+        var chars = new List<(double x, int element, bool inCode)>();
         var last = '\0';
         double x = 0;
         for (var i = 0; i < arr.Count; i++)
@@ -272,18 +282,23 @@ public sealed partial class TextReplacer
                 var dec = DecodeString(str.Value, toUnicode, fontDict, reader);
                 if (dec.Length == 0) continue;
                 var width = str.Value.Length == dec.Length ? 1 : str.Value.Length == dec.Length * 2 ? 2 : 0;
-                if (width == 0) return null;
-                for (var c = 0; c < dec.Length; c++)
+                var before = chars.Count;
+                for (var at = 0; at < str.Value.Length;)
                 {
-                    chars.Add((x, i));
-                    x += AdvOf(js, str.Value[(c * width)..((c + 1) * width)]);
+                    var length = Math.Max(1, width > 0 ? width : codes?.CodeLength(str.Value, at) ?? 1);
+                    var code = str.Value[at..Math.Min(at + length, str.Value.Length)];
+                    var read = width > 0 ? 1 : DecodeString(code, toUnicode, fontDict, reader).Length;
+                    for (var k = 0; k < read; k++) chars.Add((x, i, k > 0));
+                    x += AdvOf(js, code);
+                    at += length;
                 }
+                if (chars.Count - before != dec.Length) return null;
                 last = dec[^1];
             }
             else
             {
                 var v = ToDouble(arr[i]);
-                if (rule.Breaks(v) && chars.Count > 0 && last != ' ') { chars.Add((x, -1)); last = ' '; }
+                if (rule.Breaks(v) && chars.Count > 0 && last != ' ') { chars.Add((x, -1, false)); last = ' '; }
                 x += -v * fontSize / 1000.0;
             }
         }
@@ -344,19 +359,28 @@ public sealed partial class TextReplacer
     /// </summary>
     private static (string resName, byte[] hexIds)? TryEmbedCidFallback(
         PdfDictionary pageDict, PdfReader reader, string text, PdfDictionary? sourceFontDict,
-        string? forcedFamily = null)
+        string? forcedFamily = null, string? preferredFamily = null) =>
+        EmbedFirstCovering(pageDict, reader, text, SubstituteFamilies(reader, text, sourceFontDict, forcedFamily, preferredFamily));
+
+    /// <summary>Whether the face <see cref="TryEmbedCidFallback"/> takes for the text has a glyph for each character of it.</summary>
+    private static bool SubstituteDraws(PdfReader reader, string text, PdfDictionary? sourceFontDict, string? forcedFamily, string? preferredFamily) =>
+        FirstCovering(text, SubstituteFamilies(reader, text, sourceFontDict, forcedFamily, preferredFamily)) is { covers: true };
+
+    /// <summary>The families to look for a substitute face in, the best first.</summary>
+    private static List<string?> SubstituteFamilies(PdfReader reader, string text, PdfDictionary? sourceFontDict,
+        string? forcedFamily, string? preferredFamily)
     {
-        var srcFamily = SourceFontFamily(sourceFontDict);
+        var srcFamily = SourceFontFamily(sourceFontDict, reader);
         // A forced family (the explicit-ReplaceFonts assignment redress) replaces the
         // whole family-preserving walk: the substitution scan already chose the face.
         var candidates = forcedFamily is { Length: > 0 }
             ? new List<string?> { forcedFamily }
-            : new List<string?> { srcFamily };
+            : new List<string?> { preferredFamily, srcFamily };
         if (forcedFamily is { Length: > 0 })
         {
             candidates.Add("TimesNewRoman");
             candidates.Add("Arial");
-            return EmbedFirstCovering(pageDict, reader, text, candidates);
+            return candidates;
         }
         // A legacy-codepage family name carries a charset suffix the installed face
         // does not ("FangSong_GB2312" names the same family as "FangSong") - the
@@ -387,8 +411,7 @@ public sealed partial class TextReplacer
         // last resort for glyphs Times lacks.
         candidates.Add("TimesNewRoman");
         candidates.Add("Arial");
-
-        return EmbedFirstCovering(pageDict, reader, text, candidates);
+        return candidates;
     }
 
     // The foundry tags a PostScript font name ends with: Monotype's "MT" and the "PS" of
@@ -422,11 +445,22 @@ public sealed partial class TextReplacer
     private static (string resName, byte[] hexIds)? EmbedFirstCovering(
         PdfDictionary pageDict, PdfReader reader, string text, List<string?> candidates)
     {
+        if (FirstCovering(text, candidates) is not { } face) return null;
+        try
+        {
+            var fonts = GetOrCreatePageFontDict(pageDict, reader);
+            return Type0FontEmbedder.Embed(fonts, face.ttf, face.family, text, stripSpacesInBaseFont: true, missingCharactersReadBack: false);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>The first candidate family that resolves and covers every non-ASCII character of the text; the first that
+    /// resolves when none covers.</summary>
+    private static (byte[] ttf, string family, bool covers)? FirstCovering(string text, List<string?> candidates)
+    {
         // The non-ASCII characters that actually need a glyph in the fallback face.
         var need = text.Where(c => c > 0x7F).Distinct().ToArray();
 
-        byte[]? ttf = null;
-        var family = "Arial";
         byte[]? firstAvail = null;
         var firstFamily = "";
         foreach (var c in candidates)
@@ -444,20 +478,11 @@ public sealed partial class TextReplacer
                 // (an isolated Arabic form is covered by its letter: the face draws it so)
                 if (need.All(ch => (gp.CMap.TryGetValue(ch, out var g) && g != 0)
                         || (ArabicShaper.BaseOfIsolated(ch) is var b and not '\0' && gp.CMap.ContainsKey(b))))
-                { ttf = t; family = c; break; }
+                    return (t, c, true);
             }
             catch { /* unparseable — skip */ }
         }
-        if (ttf is null) { ttf = firstAvail; family = firstFamily; } // best-effort
-        if (ttf is null) return null;
-
-        try
-        {
-            var fonts = GetOrCreatePageFontDict(pageDict, reader);
-            var (resName, hexIds) = Type0FontEmbedder.Embed(fonts, ttf, family, text, stripSpacesInBaseFont: true, missingCharactersReadBack: false);
-            return (resName, hexIds);
-        }
-        catch { return null; }
+        return firstAvail is null ? null : (firstAvail, firstFamily, false); // best-effort
     }
 
     /// <summary>
@@ -467,7 +492,7 @@ public sealed partial class TextReplacer
     /// the whole run in Times. Returns null when Times isn't resolvable.
     /// </summary>
     private static (string resName, byte[] hexIds)? EmbedTimesCidForRun(
-        PdfDictionary pageDict, PdfReader reader, string text, PdfDictionary? sourceFontDict)
+        PdfDictionary pageDict, PdfReader reader, string text, PdfDictionary? sourceFontDict, string? preferredFamily = null)
     {
         // Prefer re-embedding the SOURCE font's own family when it's installed (keep the
         // family, e.g. an Arial subset → Arial), else fall back to Times New Roman
@@ -478,7 +503,7 @@ public sealed partial class TextReplacer
         // come back regular; the unstyled names close the list for the faces that do not
         // resolve a styled variant.
         var styled = "TimesNewRoman" + TimesStyleSuffix(sourceFontDict, reader);
-        foreach (var fam in new[] { SourceFontFamily(sourceFontDict), styled, "TimesNewRoman", "Times New Roman", "Times" })
+        foreach (var fam in new[] { preferredFamily, SourceFontFamily(sourceFontDict, reader), styled, "TimesNewRoman", "Times New Roman", "Times" })
         {
             if (string.IsNullOrEmpty(fam)) continue;
             byte[]? t;

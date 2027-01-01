@@ -11,12 +11,14 @@ namespace Aspose.Pdf;
 public partial class Table
 {
     /// <summary>Row column chrome: one inline row of a cell drawn - its graphs, rules and text runs.</summary>
-    private static void EmitCellInlineRow(RowColumnState rc, double cellX, List<List<InlineItem>> inlineRows, int ri, double inlineLift)
+    private void EmitCellInlineRow(RowColumnState rc, double cellX, List<List<InlineItem>> inlineRows, int ri, double inlineLift, int firstRow)
     {
+        // A continuation slice registers its faces on the start page, whose fonts its page takes over.
+        var facePage = rc.page ?? _buildPage;
         // Generator cells honour the cell's vertical alignment for
         // inline rows too (a two-line cell centres in its 102 pt row).
         var lineTop = rc.slice.TopY - rc.padTop - (rc.generatorCell ? rc.borderInsetTop + rc.vaOffset : 0)
-            - (rc.generatorCell ? rc.inlineStack : ri * rc.slice.Plan.LineHeight);
+            - (rc.generatorCell ? rc.inlineStack : (ri - firstRow) * rc.slice.Plan.LineHeight);
         if (rc.generatorCell) rc.inlineStack += InlineRowHeight(inlineRows[ri], rc.slice.Plan.LineHeight);
         foreach (var item in inlineRows[ri])
         {
@@ -54,11 +56,12 @@ public partial class Table
                     + item.BaselineShift;
                 // Per-run embedded font (e.g. NotoSans / NotoSansArabic): embed it as a
                 // Type0/CID font and emit the run as hex glyph IDs.
-                if (item.Ttf is not null && rc.page is not null)
+                if (item.Ttf is not null && facePage is not null)
                 {
-                    var fontDict = ResolvePageFontDict(rc.page);
+                    var fontDict = ResolvePageFontDict(facePage);
                     var (resName, hex) = Aspose.Pdf.Text.Type0FontEmbedder.Embed(
-                        fontDict, item.Ttf, item.FontName ?? "Font", t, stripSpacesInBaseFont: true);
+                        fontDict, item.Ttf, item.FontName ?? "Font", Aspose.Pdf.Text.BidiReorderer.HebrewToVisual(t),
+                        stripSpacesInBaseFont: true);
                     rc.builder.BeginText();
                     rc.builder.SetFont(resName, item.FontSize);
                     ApplyColor(rc.builder, item.Color);
@@ -71,8 +74,8 @@ public partial class Table
                 // bold/italic gets the matching Standard-14 face, not the
                 // table's default one.
                 var itemFont = rc.fontName;
-                if ((item.Bold || item.Italic) && rc.page is not null)
-                    itemFont = RegisterFont(rc.page, (item.Bold, item.Italic) switch
+                if ((item.Bold || item.Italic) && facePage is not null)
+                    itemFont = RegisterFont(facePage, (item.Bold, item.Italic) switch
                     {
                         (true, true) => "Helvetica-BoldOblique",
                         (true, _) => "Helvetica-Bold",

@@ -15,6 +15,14 @@ internal static class CrlClient
     /// had and trusted; null with a reason when none can.</summary>
     public static (bool? revoked, string? failure) Check(X509Certificate2 cert, X509Certificate2 issuer, IReadOnlyList<string> urls, int timeoutMs)
     {
+        var (revoked, failure, _) = Fetch(cert, issuer, urls, timeoutMs);
+        return (revoked, failure);
+    }
+
+    /// <summary>As <see cref="Check"/>, with the list the verdict was read from, DER - what a document stores for a
+    /// later check.</summary>
+    internal static (bool? revoked, string? failure, byte[]? list) Fetch(X509Certificate2 cert, X509Certificate2 issuer, IReadOnlyList<string> urls, int timeoutMs)
+    {
         string? failure = null;
         foreach (var url in urls)
         {
@@ -22,8 +30,9 @@ internal static class CrlClient
             if (body is null) continue;
             try
             {
-                var (revoked, why) = Read(Der(body), cert, issuer);
-                if (revoked is not null) return (revoked, null);
+                var der = Der(body);
+                var (revoked, why) = Read(der, cert, issuer, current: true);
+                if (revoked is not null) return (revoked, null, der);
                 failure = why;
             }
             catch (Exception)
@@ -31,7 +40,21 @@ internal static class CrlClient
                 failure = "Failed to obtain certificate revocation list.";
             }
         }
-        return (null, failure ?? "Failed to obtain certificate revocation list.");
+        return (null, failure ?? "Failed to obtain certificate revocation list.", null);
+    }
+
+    /// <summary>Whether a stored list is the issuer's and does not name the certificate, whenever it was issued:
+    /// its expiry is not held against now.</summary>
+    internal static bool ClearsCertificate(byte[] der, X509Certificate2 cert, X509Certificate2 issuer)
+    {
+        try
+        {
+            return Read(der, cert, issuer, current: false).revoked == false;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static byte[] Der(byte[] body)
@@ -45,7 +68,7 @@ internal static class CrlClient
 
     /// <summary>CertificateList ::= SEQUENCE { tbsCertList, signatureAlgorithm, signatureValue }; TBSCertList ::=
     /// SEQUENCE { version OPTIONAL, signature, issuer, thisUpdate, nextUpdate OPTIONAL, revokedCertificates OPTIONAL, ... }.</summary>
-    private static (bool? revoked, string? failure) Read(byte[] der, X509Certificate2 cert, X509Certificate2 issuer)
+    private static (bool? revoked, string? failure) Read(byte[] der, X509Certificate2 cert, X509Certificate2 issuer, bool current)
     {
         var outer = new Asn1Reader(der).ReadSequence();
         var tbsRaw = outer.ReadRawTlv();
@@ -64,7 +87,7 @@ internal static class CrlClient
         if (tbs.HasData && tbs.PeekTag() is UtcTimeTag or GeneralizedTimeTag)
         {
             var (tag, value) = tbs.ReadTlv();
-            if (Time(tag, value) < now - ClockSkew)
+            if (current && Time(tag, value) < now - ClockSkew)
                 return (null, "Failed to obtain certificate revocation list: the list has expired.");
         }
         var serial = OcspClient.SerialBytes(cert);

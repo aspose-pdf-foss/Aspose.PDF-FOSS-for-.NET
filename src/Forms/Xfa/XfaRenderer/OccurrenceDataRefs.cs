@@ -57,6 +57,35 @@ internal static partial class XfaRenderer
         return ReferencedNodes(start, path).Where(c => OccIsGroup(c) && !ox.used.Contains(c)).ToList();
     }
 
+    /// <summary>The unconsumed data groups the cells of a repeating subform that takes no data name as a list: a
+    /// row bound to nothing whose field reads "$.Holders.Contact[*].Name" repeats once per Contact group, each
+    /// instance reading its own group, where the one row read the first group alone. The first cell whose
+    /// reference crosses a list decides; a cell under a container that takes data of its own starts elsewhere.</summary>
+    private static List<XmlElement> CellReferencedGroups(OccurrenceExpandState ox, XmlElement sub, XmlElement? scope)
+    {
+        var none = new List<XmlElement>();
+        if (scope is null || (ox.max >= 0 && ox.max <= 1) || !TakesNoData(sub)) return none;
+        foreach (var field in Descendants(sub, "field"))
+        {
+            if (RelativeRefPath(DataRefOf(field)) is not { } path || !ReachedThroughDatalessContainers(field, sub)) continue;
+            var listEnd = path.IndexOf(AllOccurrences + ".", StringComparison.Ordinal);
+            if (listEnd < 0) continue;
+            var groups = ReferencedNodes(scope, path.Substring(0, listEnd + AllOccurrences.Length))
+                .Where(c => OccIsGroup(c) && !ox.used.Contains(c)).ToList();
+            if (groups.Count > 0) return groups;
+        }
+        return none;
+    }
+
+    /// <summary>True when every container between a box and the given ancestor takes no data, so a relative
+    /// reference of the box starts where the ancestor's does.</summary>
+    private static bool ReachedThroughDatalessContainers(XmlElement box, XmlElement ancestor)
+    {
+        for (var a = box.ParentNode as XmlElement; a is not null && !ReferenceEquals(a, ancestor); a = a.ParentNode as XmlElement)
+            if (a.LocalName is "subform" or "exclGroup" && !TakesNoData(a)) return false;
+        return true;
+    }
+
     /// <summary>The data nodes a dotted reference path reaches from <paramref name="start"/>:
     /// each segment is a child name, alone or as <c>name[n]</c> or <c>name[*]</c>.</summary>
     private static List<XmlElement> ReferencedNodes(XmlElement start, string path)
@@ -102,14 +131,17 @@ internal static partial class XfaRenderer
             if (instance is null && a.ParentNode is not XmlElement { LocalName: "subform" or "pageSet" or "pageArea" or "area" or "exclGroup" }) break;
             if (a.GetAttribute("name").Length > 0 && !BindsNoData(a)) return null;
         }
-        // An instance that takes no data was only paired with the group by its name: the
-        // field's reference starts above the group and names it first, as one or as every.
+        // An instance that takes no data was only paired with the group by its name or by the
+        // list its cells name: the field's reference starts above the group and names it, as one
+        // or as every - first, or after the nodes that lead to the list ("Holders.Contact[*].").
         if (instance is not null && BindsNoData(instance))
         {
             var ownGroups = group.LocalName + AllOccurrences + ".";
             var ownGroup = group.LocalName + ".";
+            var listAt = path.IndexOf("." + ownGroups, StringComparison.Ordinal);
             if (path.StartsWith(ownGroups, StringComparison.Ordinal)) path = path.Substring(ownGroups.Length);
             else if (path.StartsWith(ownGroup, StringComparison.Ordinal)) path = path.Substring(ownGroup.Length);
+            else if (listAt >= 0) path = path.Substring(listAt + 1 + ownGroups.Length);
         }
         if (path.Length == 0) return null;
         var nodes = ReferencedNodes(group, path);

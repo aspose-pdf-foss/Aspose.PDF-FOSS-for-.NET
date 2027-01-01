@@ -65,9 +65,7 @@ internal static class PsCompositeFonts
     private static double ShowEscaped(PsInterpreter i, PsFontInstance font, PsString text,
         PsArray descendants, PsArray? encoding, double startX, double startY)
     {
-        var escape = font.Dict.TryGet("EscChar", out var e) && e.IsNumber
-            ? e.ToInt()
-            : DefaultEscapeChar;
+        var escape = EscapeOf(font);
         var pen = 0.0;
         var chosen = 0;
         var k = 0;
@@ -85,6 +83,40 @@ internal static class PsCompositeFonts
         }
 
         return pen;
+    }
+
+    private static int EscapeOf(PsFontInstance font) =>
+        font.Dict.TryGet("EscChar", out var e) && e.IsNumber ? e.ToInt() : DefaultEscapeChar;
+
+    /// <summary>The characters of a string as this font reads it, each as a string that shows it alone: a pair
+    /// under the two-byte rule; under the escape rule the character's byte, led by the escape and the selector
+    /// in force for it - the selection a string makes holds for the characters after it.</summary>
+    public static List<PsString> Characters(PsFontInstance font, PsString text)
+    {
+        var characters = new List<PsString>(text.Length);
+        var mapType = font.Dict.TryGet("FMapType", out var m) && m.IsNumber ? m.ToInt() : EscapeMapType;
+        if (mapType == PairMapType)
+        {
+            for (var k = 0; k + 1 < text.Length; k += 2) characters.Add(text.Interval(k, 2));
+            return characters;
+        }
+
+        var escape = EscapeOf(font);
+        var selector = -1;
+        for (var k = 0; k < text.Length; k++)
+        {
+            if (text[k] == escape && k + 1 < text.Length)
+            {
+                selector = text[++k];
+                continue;
+            }
+
+            characters.Add(selector < 0
+                ? new PsString(new[] { text[k] })
+                : new PsString(new[] { (byte)escape, (byte)selector, text[k] }));
+        }
+
+        return characters;
     }
 
     /// <summary>The two-byte rule: the first byte of each pair selects the descendant

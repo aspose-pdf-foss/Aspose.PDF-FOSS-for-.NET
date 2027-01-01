@@ -133,8 +133,15 @@ namespace Aspose.Pdf.Printing
             var drawn = System.Text.Encoding.ASCII.GetString(stamp.BuildContentStream(sheet));
             if (placement.Rotated)
                 drawn = $"q {QuarterTurnMatrix(boxLeft, boxBottom, placement.Width, placement.Height)} cm\n{drawn}Q\n";
+            // As on a printer sheet: margins the caller set are kept clear on all four sides.
+            var areaWidth = sheetWidth - left - right;
+            var areaHeight = sheetHeight - top - bottom;
+            if (settings.MarginsGiven && placement.SpillsOver((float)areaWidth, (float)areaHeight))
+                drawn = $"q {Number(left)} {Number(bottom)} {Number(areaWidth)} {Number(areaHeight)} re W n\n{drawn}Q\n";
             sheet.AddContentStream(System.Text.Encoding.ASCII.GetBytes(drawn));
         }
+
+        private static string Number(double value) => value.ToString("0.####", CultureInfo.InvariantCulture);
 
         /// <summary>The matrix that turns a page drawn from the origin a quarter turn into the box at
         /// (<paramref name="x"/>, <paramref name="y"/>) of the given size: counter-clockwise, as a printer
@@ -144,7 +151,7 @@ namespace Aspose.Pdf.Printing
             var m = _options.RotateClockwise
                 ? new[] { 0d, -1, 1, 0, x, y + height }
                 : new[] { 0d, 1, -1, 0, x + width, y };
-            return string.Join(" ", Array.ConvertAll(m, v => v.ToString("0.####", CultureInfo.InvariantCulture)));
+            return string.Join(" ", Array.ConvertAll(m, Number));
         }
 
         /// <summary>The sheet, in points: the paper the settings name, across its long edge when they

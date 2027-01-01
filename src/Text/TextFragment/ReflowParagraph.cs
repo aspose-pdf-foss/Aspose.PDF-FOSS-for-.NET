@@ -106,6 +106,7 @@ public partial class TextFragment
             return false;
         var rp = new ReflowParagraphState();
         rp.fs = TextState.FontSize;
+        if (TryReflowClippedRow(page, myPos, myFont, oldText, newText)) return true;
 
         if (!LocateMatchLine(page, rp, myPos, oldText)) return false;
         GrowParagraph(rp);

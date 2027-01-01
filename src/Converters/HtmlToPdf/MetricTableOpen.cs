@@ -13,11 +13,7 @@ internal static partial class HtmlToPdfConverter
         // A sheet whose td/th rule borders the cells (bare, or through the grid's own chain:
         // `table tr th, td { border: 1px solid black }`) draws the grid bordered, attributes or
         // none (probed: every cell of the 20-column grid strokes its 0.75 box).
-        if (mt.stdSerif && !mt.mps.bordered && SheetBordersCells(mt.css))
-        {
-            mt.mps.bordered = true;
-            mt.mps.borderHugs = true;
-        }
+        ReadSheetBorderedCells(mt);
         if (!(tok.Attributes is { } ta)) { ReadMetricTableSheetBox(mt); return; }
         // (a tag that carries nothing but the scopes handed down to it is a bare tag still)
         if (ta.Count == 1 && ta.TryGetValue(HostTableClassesAttr, out var onlyScopes) && onlyScopes is not null)
@@ -31,6 +27,8 @@ internal static partial class HtmlToPdfConverter
         ReadMetricTableChrome(mt, ta);
         ReadMetricTableSideFrames(mt, ta);
         ReadMetricTableClass(mt, ta);
+        ReadClassRuledGrid(mt);
+        mt.mps.tableElem = ChainTokElem("table", ta);
         CascadePtFormInlineSides(mt, ta);
         // (the cells' class paddings replace this attribute padding in the pt form grid)
         mt.mps.cellPadPt = mt.p;

@@ -22,9 +22,14 @@ internal static partial class AutoTagger
         => line.Size <= pa.bodySize - NoteSizeStep
            && !pa.frames.Any(f => InsideBox(line, f.LLX, f.LLY, f.URX, f.URY))
 #pragma warning disable S1244 // both sides copy one stored value - exact equality is the grouping
-           && !pa.lines.Any(l => l.Running == 0 && l.Frags.Count > 0 && l.ColumnRight == line.ColumnRight
+           && !pa.lines.Any(l => l.Running == 0 && l.Frags.Count > 0 && (l.ColumnRight == line.ColumnRight || Under(l, line))
 #pragma warning restore S1244
                                  && Math.Abs(l.Size - pa.bodySize) <= NoteSizeStep && l.Y < line.Y);
+
+    /// <summary>Whether a line stands under another in the page's column, whatever band of the page each was read in:
+    /// lower, and across some of the same width. A column the page's bands cut in two is one column down the page.</summary>
+    private static bool Under(Line lower, Line line)
+        => line.Frags.Count > 0 && lower.Y < line.Y && lower.MinX < line.Frags[^1].R && lower.Frags[^1].R > line.MinX;
 
     // A footnote's own label: a number, maybe with a full stop, then a space.
     private static readonly Regex NoteNumber = new(@"^\d{1,3}\.?\s", RegexOptions.Compiled, RegexLimits.Timeout);
@@ -49,7 +54,17 @@ internal static partial class AutoTagger
         return beforeLeading > leading || (beforeLeading == leading && (SafeRegex.IsMatch(NoteNumber, before.TrimStart()) || OpensWithRaisedMark(prev)));
     }
 
-    /// <summary>Footnotes: the paragraphs at the foot of a column set smaller than the body,
+    /// <summary>Whether a line is set smaller than the text of its page: than the size most of the page's lines are
+    /// set in, or under text of the body's size. A sheet printed in smaller type throughout has its own text at its
+    /// foot, no notes to it.</summary>
+    private static bool SmallOnItsPage(PageAnalysisState pa, Line line)
+    {
+        var text = pa.lines.Where(l => l.Running == 0 && l.Frags.Count > 0).ToList();
+        var most = text.GroupBy(l => Math.Round(l.Size, 1)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key).FirstOrDefault();
+        return line.Size <= most - NoteSizeStep || text.Any(l => Math.Abs(l.Size - pa.bodySize) <= NoteSizeStep && l.Y > line.Y);
+    }
+
+    /// <summary>Footnotes: the paragraphs at the foot of a column set smaller than the body and than their page's text,
     /// each opening with a note label, with no body text below them in their column. They are
     /// Note elements and read after the page's other blocks: a paragraph the page breaks goes
     /// on from the foot of the text, not from the foot of the notes. Small print below the notes
@@ -64,7 +79,7 @@ internal static partial class AutoTagger
             if (b.Kind != BlockKind.Paragraph || b.Toc || b.Lines is not { Count: > 0 } lines) continue;
             if (!lines.All(l => l.Size <= pa.bodySize - NoteSizeStep)) continue;
             if (!SafeRegex.IsMatch(NoteLabel, string.Concat(lines[0].Frags.Select(f => f.Text)))) continue;
-            if (!IsFootLine(pa, lines[0])) continue;
+            if (!IsFootLine(pa, lines[0]) || !SmallOnItsPage(pa, lines[0])) continue;
             b.Note = true;
             pa.result[i] = b;
             notes.Add(i);

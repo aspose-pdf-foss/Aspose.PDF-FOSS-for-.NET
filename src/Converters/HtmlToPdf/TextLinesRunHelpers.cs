@@ -56,6 +56,20 @@ internal static partial class HtmlToPdfConverter
         return found;
     }
 
+    /// <summary>The rise run covering the position (0 = on the baseline); a run edge caps the segment.</summary>
+    private static double RiseInRuns(BlockTextState bt, int p)
+    {
+        double found = 0;
+        if (bt.block.RiseRuns is not null)
+            foreach (var (rs, rl, rp) in bt.block.RiseRuns)
+            {
+                var re = rs + rl;
+                if (p >= rs && p < re) { found = rp; bt.fSegEnd = Math.Min(bt.fSegEnd, re); }
+                else if (rs > p) bt.fSegEnd = Math.Min(bt.fSegEnd, rs);
+            }
+        return found;
+    }
+
     /// <summary>The face run covering the position (null = the block's own face); a run edge caps the segment.</summary>
     private static string? FamilyInRuns(BlockTextState bt, int p)
     {
@@ -104,18 +118,59 @@ internal static partial class HtmlToPdfConverter
         // 12 pt body pitch 12.75, not the body's 13.5)
         var strutless = _quirksRowStrut && _uaStdSerifFlow && LineWhollyInSizeRuns(block, from, to);
         var (above, below) = strutless ? (0.0, 0.0) : RunLineExtent(block, face, blockPt, blockPt, blockLineHeight);
-        var seen = new HashSet<(string, double)> { (face, blockPt) };
+        var seen = new HashSet<(string, double, double)> { (face, blockPt, 0) };
         if (strutless) seen.Clear();
         for (var i = Math.Max(0, from); i < Math.Min(to, sizes.Length); i++)
         {
             var runFace = FaceAt(block, face, i);
-            if (!seen.Add((runFace, sizes[i]))) continue;
+            // (a raised or lowered run's box stands where its rise put it)
+            var rise = RiseAt(block, i);
+            if (!seen.Add((runFace, sizes[i], rise))) continue;
             var (a, b) = RunLineExtent(block, runFace, sizes[i], blockPt, blockLineHeight);
-            if (a > above) above = a;
-            if (b > below) below = b;
+            if (a + rise > above) above = a + rise;
+            if (b - rise > below) below = b - rise;
         }
         return (above, below);
     }
+
+    /// <summary>The rise of the run the character stands in, in points (0 on the baseline).</summary>
+    private static double RiseAt(Block block, int i)
+    {
+        if (block.RiseRuns is null) return 0;
+        foreach (var (rs, rl, rp) in block.RiseRuns)
+            if (i >= rs && i < rs + rl) return rp;
+        return 0;
+    }
+
+    /// <summary>How far a line holding raised or lowered runs reaches past its own box: above, by a run lifted over
+    /// its top (a footnote mark), below, by a run dropped under its bottom (a subscript). A CSS line box encloses
+    /// every inline box where vertical-align put it, so the line stands that much lower and the next one that much
+    /// further down (`$40<sup>(sup)</sup>` lines stand 2.9 pt lower than a plain line's).</summary>
+    private static (double above, double below) RiseLineGrowth(BlockTextState bt, string face, int from, int to)
+    {
+        if (bt.block.RiseRuns is not { Count: > 0 } rises) return (0, 0);
+        var blockPt = bt.metrics.blockFontSize;
+        var lineHeight = bt.metrics.lineHeight;
+        var (strutAbove, strutBelow) = RunLineExtent(bt.block, face, blockPt, blockPt, lineHeight);
+        double above = 0, below = 0;
+        foreach (var (rs, rl, rise) in rises)
+        {
+            if (rs >= to || rs + rl <= from) continue;
+            var at = Math.Max(rs, from);
+            var runPt = blockPt;
+            if (bt.block.SizeRuns is not null)
+                foreach (var (ss, sl, sp) in bt.block.SizeRuns)
+                    if (at >= ss && at < ss + sl) runPt = sp;
+            var (a, b) = RunLineExtent(bt.block, FaceAt(bt.block, face, at), runPt, blockPt, lineHeight);
+            above = Math.Max(above, rise + a - strutAbove);
+            below = Math.Max(below, b - rise - strutBelow);
+        }
+        return (above, below);
+    }
+
+    /// <summary>The face a line's box is measured in for its rises: the block's family, else the flow's default face.</summary>
+    private static string RiseLineFace(BlockTextState bt)
+        => !string.IsNullOrEmpty(bt.block.FontFamily) ? bt.block.FontFamily : bt.profile.uaStdSerif ? "Times New Roman" : "Arial";
 
     /// <summary>Every non-blank character of text[from..to) lies inside one of the block's size runs.</summary>
     private static bool LineWhollyInSizeRuns(Block block, int from, int to)
@@ -219,30 +274,35 @@ internal static partial class HtmlToPdfConverter
     /// between adjacent glyphs (probed: the TTF kern table's unrounded units scaled to 1/1000
     /// em, written as the negated value between the two glyph strings; unkerned pairs stay in
     /// one string). A face without kerning, or a run of one glyph, is the plain string.</summary>
-    private static string KernedTj(Text.GlyphOutlineParser? parser, double upm, byte[] hexGlyphIds)
+    private static string KernedTj(Text.GlyphOutlineParser? parser, double upm, byte[] hexGlyphIds, double spaceExtraPt = 0, double fontSizePt = 0)
     {
         var n = hexGlyphIds.Length / 2;
-        if (parser is null || n < 2 || upm <= 0)
+        // (a justified line widens each space by the same extra, a TJ offset after the space glyph: a
+        // composite font's word spacing would not reach its spaces)
+        var spaceGid = parser is not null && spaceExtraPt > 0 && fontSizePt > 0 ? parser.GlyphIdOrLookAlike(' ') : -1;
+        if (parser is null || (n < 2 && spaceGid <= 0) || n < 1 || upm <= 0)
             return "<" + Compat.ToHexString(hexGlyphIds) + "> Tj ";
         var ic = System.Globalization.CultureInfo.InvariantCulture;
+        var spaceAdjust = spaceGid > 0 ? -spaceExtraPt * TjUnitsPerEm / fontSizePt : 0;
         var sb = new StringBuilder("[<");
         var prev = (hexGlyphIds[0] << 8) | hexGlyphIds[1];
         sb.Append(hexGlyphIds[0].ToString("X2")).Append(hexGlyphIds[1].ToString("X2"));
         for (var i = 1; i < n; i++)
         {
             var gid = (hexGlyphIds[i * 2] << 8) | hexGlyphIds[i * 2 + 1];
-            var kern = parser.GetKernAdjustment(prev, gid);
-            if (kern != 0)
-                sb.Append("> ").Append((-kern * 1000.0 / upm).ToString("0.####", ic)).Append(" <");
+            var adjust = -parser.GetKernAdjustment(prev, gid) * TjUnitsPerEm / upm + (prev == spaceGid ? spaceAdjust : 0);
+            if (adjust != 0)
+                sb.Append("> ").Append(adjust.ToString("0.####", ic)).Append(" <");
             sb.Append(hexGlyphIds[i * 2].ToString("X2")).Append(hexGlyphIds[i * 2 + 1].ToString("X2"));
             prev = gid;
         }
-        sb.Append(">] TJ ");
+        // (…and a run ending on a space carries its extra over to the next run of the line)
+        sb.Append(prev == spaceGid ? "> " + spaceAdjust.ToString("0.####", ic) + "] TJ " : ">] TJ ");
         return sb.ToString();
     }
 
     /// <summary>A run's glyph string as a kerned `TJ` array for the face whose program these bytes are.</summary>
-    private static string KernedTj(byte[] ttf, byte[] hexGlyphIds)
+    private static string KernedTj(byte[] ttf, byte[] hexGlyphIds, double spaceExtraPt = 0, double fontSizePt = 0)
     {
         if (!_kernParserByTtf.TryGetValue(ttf, out var e))
         {
@@ -254,8 +314,55 @@ internal static partial class HtmlToPdfConverter
             catch { e = (null, 1000); }
             lock (_kernParserByTtf) _kernParserByTtf[ttf] = e;
         }
-        return KernedTj(e.parser, e.upm, hexGlyphIds);
+        return KernedTj(e.parser, e.upm, hexGlyphIds, spaceExtraPt, fontSizePt);
     }
+
+    // A TJ array's offsets are in thousandths of the text space unit, the font size.
+    private const double TjUnitsPerEm = 1000.0;
+
+    /// <summary>A justified block's line, other than its last, spreads over the width it was wrapped to: the extra
+    /// each of its inner spaces takes, in points (0 for a line that keeps its natural width, or whose slack is too
+    /// wide to be a wrap's - a line the wrap measured in another face).</summary>
+    private static double JustifiedSpaceExtraPt(BlockTextState bt, string line, string drawFace)
+    {
+        if (!bt.block.AlignJustify || bt.lineIdx >= bt.metrics.lines.Length - 1 || bt.metrics.wrapWidth <= 0) return 0;
+        var body = line.TrimEnd(' ');
+        var spaces = body.Count(ch => ch == ' ');
+        if (spaces == 0) return 0;
+        var box = bt.metrics.wrapWidth - (bt.lineIdx == 0 ? bt.block.TextIndentPt : 0);
+        var slack = box - MeasureFaceText(drawFace, body, bt.metrics.blockFontSize);
+        return slack > 0 && slack < box * JustifySlackLimit ? slack / spaces : 0;
+    }
+
+    /// <summary>The extra each space of a justified line of runs takes, the line measured run by run in the faces
+    /// and sizes the runs draw in (see <see cref="JustifiedSpaceExtraPt"/>).</summary>
+    private static double JustifiedRunSpaceExtraPt(BlockTextState bt, string line, string uafFam, int lineStart)
+    {
+        if (!bt.block.AlignJustify || bt.lineIdx >= bt.metrics.lines.Length - 1 || bt.metrics.wrapWidth <= 0) return 0;
+        var body = line.TrimEnd(' ');
+        var spaces = body.Count(ch => ch == ' ');
+        if (spaces == 0) return 0;
+        var blockVariant = (bt.block.FontRes == "F2" || bt.block.EmBold ? " Bold" : "") + (DrawsItalicVariant(bt) ? " Italic" : "");
+        double natural = 0;
+        var pos = lineStart;
+        var end = lineStart + body.Length;
+        while (pos < end)
+        {
+            bt.fSegEnd = end;
+            var variant = (InFaceRuns(bt, bt.block.BoldRuns, pos) ? " Bold" : "") + (InFaceRuns(bt, bt.block.ItalicRuns, pos) ? " Italic" : "");
+            var runPt = SizeInRuns(bt, pos);
+            var family = FamilyInRuns(bt, pos) ?? uafFam;
+            natural += MeasureFaceText(family + (variant.Length > 0 ? variant : blockVariant),
+                line.Substring(pos - lineStart, bt.fSegEnd - pos), runPt > 0 ? runPt : bt.metrics.blockFontSize);
+            pos = bt.fSegEnd;
+        }
+        var box = bt.metrics.wrapWidth - (bt.lineIdx == 0 ? bt.block.TextIndentPt : 0);
+        var slack = box - natural;
+        return slack > 0 && slack < box * JustifySlackLimit ? slack / spaces : 0;
+    }
+
+    // The widest slack a justified line still spreads, as a share of its box (the Standard-14 path's limit).
+    private const double JustifySlackLimit = 0.35;
 
     // The glyph parser of a font program the run writers hold by its bytes (the repository
     // hands out one array per face, so the reference is the key).

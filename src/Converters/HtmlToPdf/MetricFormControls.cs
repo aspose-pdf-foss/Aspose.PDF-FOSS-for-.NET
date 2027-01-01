@@ -382,8 +382,11 @@ internal static partial class HtmlToPdfConverter
         // input paints 130.518 + 3 + 3.75 and advances 3 + 3.75 past that again).
         if (bag.TryGetValue("padding-left", out var pdl) && TryParseLength(pdl.Trim()) is { } pdlPt && pdlPt > 0) padH += pdlPt / 2;
         if (bag.TryGetValue("padding-right", out var pdr) && TryParseLength(pdr.Trim()) is { } pdrPt && pdrPt > 0) padH += pdrPt / 2;
+        // A text area with no height of its own is as tall as the rows it asks for (two where it asks for none).
+        var lines = box.Multiline ? TextAreaRows(attrs) : 1;
         box.BoxHPt = bag.TryGetValue("height", out var hd) && TryParseLength(hd.Trim()) is { } hPt && hPt > 0
-            ? hPt : lineBox + 2 * (border + padV);
+            ? hPt : lines * lineBox + 2 * (border + padV);
+        box.Borderless = border <= 0;
         box.WidgetHPt = box.BoxHPt + 2 * UaControlWidgetOverhangPt;
         if (bag.TryGetValue("margin", out var mg) && TryParseLength(mg.Trim()) is { } mgPt && mgPt > 0) box.MarginPt = mgPt;
         box.AdvanceExtraPt = 2 * (border + padH + box.MarginPt);
@@ -391,6 +394,11 @@ internal static partial class HtmlToPdfConverter
         box.IntrinsicWidthPt = columns * UaControlColumnEm(face) * fs + 2 * (border + padH);
         if (box.WidthPt <= 0 && box.WidthFrac <= 0) box.WidthPt = box.IntrinsicWidthPt;
     }
+
+    /// <summary>The rows a text area asks for: its <c>rows</c> attribute, the user agent's two without one.</summary>
+    private static int TextAreaRows(Dictionary<string, string> attrs) =>
+        attrs.TryGetValue("rows", out var rows) && int.TryParse(rows?.Trim(), System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var count) && count > 0 ? count : FbUaTextAreaRows;
 
     /// <summary>The advance of a UA text control the sheet leaves unstyled: `size` columns (20
     /// where the markup states none) in the UA control face and size plus the control's border
@@ -560,6 +568,8 @@ internal static partial class HtmlToPdfConverter
         // the value sets in the control's own font at its own size
         if (box.FontSize > 0)
             field.DefaultAppearance = new Annotations.DefaultAppearance(box.Face ?? cellFace, box.FontSize, System.Drawing.Color.Black);
+        // (a control whose sheet takes its border away has no rule round it)
+        if (box.Borderless) return;
         DrawBox(page, bx + UaInputBorderPt / 2, top - h + UaInputBorderPt / 2,
             w - UaInputBorderPt, h - UaInputBorderPt,
             border: Color.Black, borderWidth: UaInputBorderPt, fill: null);
@@ -726,6 +736,8 @@ internal static partial class HtmlToPdfConverter
         public bool AfterText;
         /// <summary>A textarea: a multi-line text field.</summary>
         public bool Multiline;
+        /// <summary>The sheet gives the control no border: no rule is drawn round it.</summary>
+        public bool Borderless;
         /// <summary>The control may not be edited.</summary>
         public bool ReadOnly;
         /// <summary>A select of a UA form cell: its options, the widget a combo box of them.</summary>

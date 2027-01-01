@@ -219,6 +219,13 @@ public sealed partial class Document
                 // the run widths of a tabbed table are both calibrated to it.
                 const double tabbedDefaultFs = 8;
                 if (!tf.TextState.FontSizeTouched) tf.TextState.SetFontSizeQuiet(tabbedDefaultFs);
+                // Text ahead of the first marker that is wider than the line wraps: the lines it
+                // fills are laid out as a paragraph and the tabs act on the last one.
+                if (SplitOverwideTabbedLead(tf) is { } split)
+                {
+                    WriteTextFragmentCore(split.Lead);
+                    tf = split.Last;
+                }
                 var tabFs = tf.TextState.FontSize > 0 ? tf.TextState.FontSize : tabbedDefaultFs;
                 var tabLine = tabFs * 1.2;
                 if (_curY - tabLine < _marginBottom) StartNewPage(flushEmpty: true);
@@ -229,6 +236,31 @@ public sealed partial class Document
                 return true;
             }
             return null;
+        }
+
+        /// <summary>A tabbed fragment whose text before its first marker overruns the line, as the
+        /// lines that text fills and the fragment that keeps its last line with the markers; null
+        /// when the text fits.</summary>
+        private (Text.TextFragment Lead, Text.TextFragment Last)? SplitOverwideTabbedLead(Text.TextFragment tf)
+        {
+            const string marker = "#$TAB";
+            var lead = tf.Text[..tf.Text.IndexOf(marker, StringComparison.Ordinal)];
+            var width = _startPage.LayoutFrameWidth - _marginRight - _marginLeft;
+            if (lead.Length == 0 || width <= 0 || tf.TextState.MeasureString(lead) <= width) return null;
+            int lineStart = 0, at = 0;
+            while (at < lead.Length)
+            {
+                var next = lead.IndexOf(' ', at);
+                var wordEnd = next < 0 ? lead.Length : next;
+                if (at > lineStart && tf.TextState.MeasureString(lead[lineStart..wordEnd]) > width) lineStart = at;
+                at = wordEnd + 1;
+            }
+            if (lineStart == 0) return null;
+            var first = (Text.TextFragment)tf.Clone();
+            first.Text = lead[..lineStart].TrimEnd();
+            var last = (Text.TextFragment)tf.Clone();
+            last.Text = tf.Text[lineStart..];
+            return (first, last);
         }
 
         /// <summary>The page's default text state (else the document's) supplies the face, size

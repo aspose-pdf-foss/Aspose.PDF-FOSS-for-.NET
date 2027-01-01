@@ -17,7 +17,11 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         {
             ConvertFontsToUnicodeTtf = ConvertFontsToUnicodeTtf,
             PdfXOverprintSim = HasPdfXOutputIntent(px.reader),
+            ImageGrounds = ImageGrounds,
+            GroupLayers = new List<byte[]>(),
+            ClipMasks = new List<byte[]>(),
         };
+        if (px.canvas is not null) ctx.Target = new CanvasTarget(px.canvas);
 
         px.resources = ResolveInheritedPageResources(px.page.Dict, px.reader);
         px.extGStates = ResolveExtGStates(px.resources, px.reader);
@@ -46,17 +50,71 @@ public sealed partial class SoftwarePageRenderer : IPageRenderer
         ctx.Properties = px.reader.ResolveDict(px.resources?.Get("Properties"));
         ctx.OcgHidden = ResolveHiddenOcgs(px.reader);
 
-        px.contentBytes = GetPageContent(px.page.Dict, px.reader);
+        // A page drawn in strips is read once and shown to each strip.
+        px.contentBytes ??= GetPageContent(px.page.Dict, px.reader);
         RenderContent(px.contentBytes, ctx, px.extGStates, initialCtm: px.initialPageCtm);
 
         // Annotations are painted *after* the page content (PDF 32000-1:2008 §12.5):
         // Highlight annotations use Multiply blending so underlying text shows through.
         DrawAnnotations(ctx, px.page.Dict);
+        if (ctx.Target is not null)
+        {
+            ctx.Target.Pending = true;
+            FlushPending(ctx);
+        }
 
         // Clear the objects this render resolved, to prevent memory growth when
         // rendering many pages sequentially.
         px.reader.ClearCacheExcept(px.cachedBefore);
 
+    }
+
+    // The pixels of the largest picture drawn at one go: a letter page at some 580 dpi.
+    private const long WholePagePixels = 40_000_000;
+
+    /// <summary>The pixels above which a page is drawn strip by strip (see
+    /// <see cref="RenderPixelPageInStrips"/>).</summary>
+    internal long StripPixels { get; set; } = WholePagePixels;
+
+    /// <summary>The paper under the page's content: opaque white, or left clear where bare paper
+    /// stays transparent.</summary>
+    private void LayPaper(byte[] pixels)
+    {
+        if (TransparentBackground) Array.Clear(pixels, 0, pixels.Length);
+        else pixels.AsSpan().Fill(byte.MaxValue);
+    }
+
+    /// <summary>Draws a large page strip by strip, from the top down: each strip is the page seen
+    /// through a window of its own rows - a canvas of those rows over the slab of the device box
+    /// they show - and is copied into the page's picture when it is drawn. The layers of the
+    /// page's transparency groups, its soft masks and its clips are of the canvas's size, and a
+    /// sheet of some hundreds of megapixels drawn at one go keeps several of them beside the
+    /// picture - more memory than many machines have; drawn in strips they are a strip's size.</summary>
+    private void RenderPixelPageInStrips(PixelPageRenderState px)
+    {
+        const int BytesPerPixel = 4;
+        var picture = px.pixels;
+        var pageRows = px.pixelH;
+        var deviceBox = px.effectiveMb;
+        var rowBytes = px.pixelW * BytesPerPixel;
+        var stripRows = (int)Math.Min(pageRows, Math.Max(1, StripPixels / px.pixelW));
+        var strip = new byte[stripRows * rowBytes];
+        for (var top = 0; top < pageRows; top += stripRows)
+        {
+            var rows = Math.Min(stripRows, pageRows - top);
+            if (rows != stripRows) strip = new byte[rows * rowBytes];
+            LayPaper(strip);
+            var lowerEdge = deviceBox.LLY + (pageRows - top - rows) / px.scale;
+            px.pixels = strip;
+            px.pixelH = rows;
+            px.effectiveMb = new Aspose.Pdf.Rectangle(deviceBox.LLX, lowerEdge, deviceBox.URX, lowerEdge + rows / px.scale);
+            RenderPixelPageContent(px);
+            Buffer.BlockCopy(strip, 0, picture, top * rowBytes, rows * rowBytes);
+        }
+
+        px.pixels = picture;
+        px.pixelH = pageRows;
+        px.effectiveMb = deviceBox;
     }
 
     /// <summary></summary>

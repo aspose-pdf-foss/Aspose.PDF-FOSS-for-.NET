@@ -1,4 +1,4 @@
-// Copyright (c) 2001-2026 Aspose Pty Ltd. All Rights Reserved.
+// Copyright (c) 2001-2027 Aspose Pty Ltd. All Rights Reserved.
 
 using System;
 using System.Security.Cryptography;

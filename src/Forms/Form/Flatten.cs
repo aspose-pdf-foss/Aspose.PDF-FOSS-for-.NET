@@ -14,7 +14,7 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
     /// FlattenAllFields). <paramref name="flattenNonWidgets"/> also folds non-widget annotations
     /// (e.g. FreeText) into the page content so their FRM index lines up with /Annots — the facade
     /// FlattenAllFields does this; document/form flatten leaves them for the annotation path.</summary>
-    internal void Flatten(Document document, FlattenSettings? settings, int frmStartIndex, bool flattenNonWidgets, bool skipInvisible = false, bool keepAcroFormDict = false)
+    internal void Flatten(Document document, FlattenSettings? settings, int frmStartIndex, bool flattenNonWidgets, bool skipInvisible = false, bool keepAcroFormDict = false, bool keepSignedSignatures = false)
     {
         var fl = new FormFlattenState();
         fl.document = document;
@@ -23,6 +23,7 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
         fl.flattenNonWidgets = flattenNonWidgets;
         fl.skipInvisible = skipInvisible;
         fl.keepAcroFormDict = keepAcroFormDict;
+        fl.keepSignedSignatures = keepSignedSignatures;
         // 0. A DYNAMIC XFA form (no AcroForm widgets — its fields live only in the
         //    XFA template) must first be folded to a standard AcroForm: paint the
         //    form onto real pages (replacing the viewer placeholder page) and
@@ -99,7 +100,8 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
 
         // Remove AcroForm from catalog (the PDF/A flatten keeps the dict — emptied
         // below — so its /DR fonts survive for DefaultResources readers).
-        if (!fl.keepAcroFormDict)
+        // ... and a flatten that leaves signed signatures alone keeps the form they stand in.
+        if (!fl.keepAcroFormDict && !KeepsASignedSignature(fl))
             fl.document.Catalog.Remove("AcroForm");
         // A flattened form has nothing left for a viewer to build from an XFA packet
         fl.document.Catalog.Remove("NeedsRendering");
@@ -195,6 +197,19 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
 
     /// <summary>True when the field's own dict or any of its widget kids is a
     /// non-hidden annotation (F bit 2 clear).</summary>
+    /// <summary>A signature field that has been signed: its type, its own or its parent's, is /Sig and it holds
+    /// a signature value. Flattened it would stop being a signature and keep only the picture of one.</summary>
+    private static bool IsSignedSignature(PdfDictionary fieldOrWidget, Aspose.Pdf.IO.PdfReader reader)
+    {
+        var parent = reader.ResolveDict(fieldOrWidget.Get("Parent"));
+        var type = fieldOrWidget.GetName("FT") ?? parent?.GetName("FT");
+        return type == "Sig" && (fieldOrWidget.ContainsKey("V") || parent?.ContainsKey("V") == true);
+    }
+
+    private static bool KeepsASignedSignature(FormFlattenState fl) =>
+        fl.keepSignedSignatures && fl.document.Reader.Resolve(fl.acroForm?.Get("Fields")) is PdfArray fields
+        && fields.Any(f => fl.document.Reader.ResolveDict(f) is { } field && IsSignedSignature(field, fl.document.Reader));
+
     private static bool HasVisibleWidget(PdfDictionary fieldDict, Aspose.Pdf.IO.PdfReader reader)
     {
         static bool Visible(PdfDictionary d)
@@ -551,7 +566,7 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
         return ft == "Btn" && (ff & (1L << 16)) != 0;
     }
 
-    private static void FlattenFieldsOnPage(Page page, bool hideButtons = false, int frmStartIndex = 0, bool flattenNonWidgets = false, bool skipInvisible = false, System.Collections.Generic.HashSet<PdfDictionary>? fieldWidgets = null, bool dropUnstamped = false)
+    private static void FlattenFieldsOnPage(Page page, bool hideButtons = false, int frmStartIndex = 0, bool flattenNonWidgets = false, bool skipInvisible = false, System.Collections.Generic.HashSet<PdfDictionary>? fieldWidgets = null, bool dropUnstamped = false, bool keepSignedSignatures = false)
     {
         var fp = new FlattenPageState();
         fp.page = page;
@@ -559,6 +574,7 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
         fp.frmStartIndex = frmStartIndex;
         fp.flattenNonWidgets = flattenNonWidgets;
         fp.skipInvisible = skipInvisible;
+        fp.keepSignedSignatures = keepSignedSignatures;
         fp.fieldWidgets = fieldWidgets;
         fp.dropUnstamped = dropUnstamped;
         fp.reader = fp.page.Reader;

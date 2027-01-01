@@ -10,6 +10,61 @@ public sealed partial class SvgDevice
     // The document's fonts as the pages draw them, shipped with each page as web fonts.
     private readonly SvgFontFaces _faces = new();
 
+    // The document's Type 3 fonts, read once per conversion (null: a font with no glyph procedures).
+    private readonly Dictionary<PdfDictionary, Type3Font?> _type3Fonts = new();
+
+    /// <summary>The Type 3 font a font dictionary describes, or null when it has no glyph procedures.</summary>
+    private Type3Font? Type3FontOf(PdfDictionary font, PdfReader reader)
+    {
+        if (_type3Fonts.TryGetValue(font, out var known)) return known;
+        var procedures = reader.ResolveDict(font.Get("CharProcs"));
+        var type3 = procedures is null ? null : new Type3Font(
+            SoftwarePageRenderer.ExtractFontMatrix(font),
+            SoftwarePageRenderer.ResolveEncoding(font, reader),
+            procedures,
+            reader.ResolveDict(font.Get("Resources")));
+        _type3Fonts[font] = type3;
+        return type3;
+    }
+
+    /// <summary>A Type 3 font as its glyphs are drawn: the matrix from glyph space to text space, the glyph name each
+    /// code selects through the font's encoding, the procedure that draws each glyph (decoded once) and the resources
+    /// the procedures name.</summary>
+    private sealed class Type3Font
+    {
+        private readonly string?[] _names;
+        private readonly PdfDictionary _procedures;
+        private readonly Dictionary<int, byte[]> _decoded = new();
+
+        public Type3Font(double[] matrix, string?[] names, PdfDictionary procedures, PdfDictionary? resources)
+        {
+            Matrix = matrix;
+            _names = names;
+            _procedures = procedures;
+            Resources = resources;
+        }
+
+        public double[] Matrix { get; }
+
+        public PdfDictionary? Resources { get; }
+
+        /// <summary>The content of the glyph procedure a code selects; empty when it selects none or it cannot be read.</summary>
+        public byte[] Procedure(int code, PdfReader reader)
+        {
+            if (_decoded.TryGetValue(code, out var known)) return known;
+            var bytes = Array.Empty<byte>();
+            var name = code >= 0 && code < _names.Length ? _names[code] : null;
+            if (name is not null && name != ".notdef" && _procedures.Get(name) is { } entry
+                && reader.ResolveStream(entry) is { } stream)
+            {
+                try { bytes = reader.DecodeStream(stream); }
+                catch { /* an unreadable procedure draws nothing */ }
+            }
+            _decoded[code] = bytes;
+            return bytes;
+        }
+    }
+
     /// <summary>
     /// The embedded fonts of a conversion and the faces each page ships. A font's glyph program and
     /// its code-to-glyph mapping are resolved once per conversion, the way the page renderer resolves
@@ -55,7 +110,9 @@ public sealed partial class SvgDevice
             return name;
         }
 
-        /// <summary>The @font-face rules of the faces the page drew glyphs from, or an empty string.</summary>
+        /// <summary>The @font-face rules of the faces the page drew glyphs from, or an empty string. A bold or italic
+        /// stand-in declares its weight and slant, which its runs ask for: declared as the regular face it is not, a
+        /// browser drew a bold face bolder still.</summary>
         public string Css()
         {
             var css = new StringBuilder();
@@ -64,6 +121,8 @@ public sealed partial class SvgDevice
                 var ttf = face.BuildFont();
                 if (ttf is null) continue;
                 css.Append("@font-face {font-family:'").Append(face.Family).AppendLine("';");
+                if (face.Bold) css.AppendLine("font-weight:bold;");
+                if (face.Italic) css.AppendLine("font-style:italic;");
                 css.Append("src: url(\"data:font/truetype;charset=utf-8;base64,")
                     .Append(Convert.ToBase64String(ttf)).AppendLine("\");");
                 css.AppendLine("}");
@@ -97,7 +156,7 @@ public sealed partial class SvgDevice
             try
             {
                 var subtype = font.GetName("Subtype");
-                // A Type 3 font draws content streams, not outlines.
+                // A Type 3 font draws content streams, not outlines: its glyphs are drawn as shapes (Type3Font).
                 if (subtype == "Type3") return null;
                 var fonts = new Dictionary<string, PdfDictionary>(StringComparer.Ordinal) { [ResourceName] = font };
                 var embedded = SoftwarePageRenderer.HasEmbeddedProgram(fonts, reader, ResourceName);
@@ -227,6 +286,8 @@ public sealed partial class SvgDevice
     {
         private readonly FaceProgram _program;
         private readonly Dictionary<int, int> _charToGlyph = new();
+        // The advance, in the program's units, of each whitespace character the face gives an empty glyph.
+        private readonly Dictionary<int, int> _emptyAdvances = new();
         private readonly Dictionary<int, string> _codeText = new();
         private int _nextSubstitute = SubstituteFirst;
 
@@ -257,8 +318,11 @@ public sealed partial class SvgDevice
 
         /// <summary>The text to write for one code of the font: the decoded text when its single
         /// character can name the code's glyph in this face, else a private-use character that does.
-        /// A code drawing no glyph keeps its decoded text.</summary>
-        public string TextFor(int code, string decoded)
+        /// A code drawing no glyph keeps its decoded text. <paramref name="width"/> is the width the font gives
+        /// the code, in thousandths of the em (null when it gives none): whitespace the face has no glyph for is
+        /// as wide as that, so a run a reader lays out by the face's advances - text turned on the page - keeps
+        /// its words where the page has them.</summary>
+        public string TextFor(int code, string decoded, double? width = null)
         {
             if (_codeText.TryGetValue(code, out var known)) return known;
             var gid = _program.GlyphFor(code, decoded);
@@ -286,8 +350,46 @@ public sealed partial class SvgDevice
                     text = ((char)substitute).ToString();
                 }
             }
+            else if (decoded.Length == 1 && char.IsWhiteSpace(decoded[0]) && Writable(decoded[0]))
+            {
+                // Whitespace the face has no glyph for - an encoding naming it /space resolves to none - paints
+                // nothing: the face gives its character an empty glyph, where it left it to another font.
+                if (_charToGlyph.TryAdd(decoded[0], CffToTrueType.EmptyGlyph) && width is > 0)
+                {
+                    var unitsPerEm = _program.Source.UnitsPerEm > 0 ? _program.Source.UnitsPerEm : WidthUnitsPerEm;
+                    _emptyAdvances[decoded[0]] = (int)Math.Round(width.Value * unitsPerEm / WidthUnitsPerEm);
+                }
+            }
             _codeText[code] = text;
             return text;
+        }
+
+        /// <summary>The units a font's widths are stated in: thousandths of the em.</summary>
+        private const int WidthUnitsPerEm = 1000;
+
+        /// <summary>The text of a glyph slot that has no text: the blank placeholder, which the face maps to a glyph
+        /// painting nothing - the empty glyph of a code that drew one, else one the subset adds - where a face without
+        /// it left the placeholder to another font, which drew a box or a letter of the block.</summary>
+        public string BlankSlot()
+        {
+            _charToGlyph.TryAdd(BlankPlaceholder, CffToTrueType.EmptyGlyph);
+            return ((char)BlankPlaceholder).ToString();
+        }
+
+        /// <summary>The outline of the glyph a code draws in this face, with the face's units per em; null when the code
+        /// draws no glyph or its outline does not read.</summary>
+        public (GlyphOutline Outline, int UnitsPerEm)? Outline(int code, string decoded)
+        {
+            var gid = _program.GlyphFor(code, decoded);
+            if (gid <= 0) return null;
+            try
+            {
+                return _program.Source.GetOutline(gid) is { } outline ? (outline, _program.Source.UnitsPerEm) : null;
+            }
+            catch
+            {
+                return null; // an outline that does not parse clips nothing
+            }
         }
 
         private static bool IsOneSupplementaryChar(string s) => s.Length == 2 && char.IsSurrogatePair(s[0], s[1]);
@@ -319,7 +421,7 @@ public sealed partial class SvgDevice
             if (_charToGlyph.Count == 0) return null;
             try
             {
-                var ttf = CffToTrueType.BuildSubset(_program.Source, _charToGlyph, _program.Vertical);
+                var ttf = CffToTrueType.BuildSubset(_program.Source, _charToGlyph, _program.Vertical, _emptyAdvances);
                 return ttf is null ? null : CffToTrueType.MakeShippable(ttf);
             }
             catch

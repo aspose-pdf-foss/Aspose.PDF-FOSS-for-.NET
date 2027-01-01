@@ -31,6 +31,12 @@ public sealed class TextSegment
         }
     }
 
+    /// <summary>The segment's source where its text is one its span states; null where its glyphs give it.</summary>
+    internal StatedSource? StatedSource { get; set; }
+
+    /// <summary>The segment's text as the page content holds it.</summary>
+    internal string ContentText => StatedSource?.Glyphs ?? Text;
+
     /// <summary>Set the segment text without the page write-back (the caller is
     /// already writing the change to the page some other way).</summary>
     internal void SetTextQuiet(string text) => _text = text;
@@ -38,8 +44,8 @@ public sealed class TextSegment
     /// <summary>Rewrite THIS segment's show operator on the owning fragment's source
     /// page when the caller assigns new segment text — scoped to the segment's own
     /// position exactly like the fragment-level setter, so sibling occurrences stay
-    /// untouched. An Arabic replacement is shaped to its contextual presentation
-    /// forms and written in visual order: the font-switch embeds
+    /// untouched. A right-to-left replacement is written in visual order, an Arabic one
+    /// shaped to its contextual presentation forms: the font-switch embeds
     /// the forms with a /ToUnicode targeting U+FExx, and extraction reads them back
     /// reversed into logical order, "exactly as seen".</summary>
     private void PropagateTextToPage(string oldText, string newText)
@@ -47,27 +53,35 @@ public sealed class TextSegment
         var page = Owner?.SourcePage;
         if (page is null || string.IsNullOrEmpty(oldText) || oldText == newText) return;
         if (Owner?.AttachedSegment is not null) return; // rewritten from state at save
-        var emit = ArabicShaper.ContainsArabic(newText)
-            ? ArabicShaper.ShapeForDisplay(newText)
-            : newText;
-        var segY = (BaselinePosition ?? Position)?.YIndent;
+        if (StatedSource is { } source)
+        {
+            (oldText, newText) = (source.Glyphs, source.Before + newText + source.After);
+            StatedSource = null;
+        }
+        var emit = TextFragment.DrawnForm(newText);
+        var line = TextState.SourceLine ?? Owner?.TextState.SourceLine;
+        var segY = (line is { IsTurned: true } ? Position : BaselinePosition ?? Position)?.YIndent;
         var segX = Position?.XIndent;
         // Whole-op scoped first (an absorbed segment maps to a concrete run), then
         // scoped substring (skipped for whitespace-only text, which would eat the
-        // spaces of every neighbouring operator), then Y-only — never page-wide.
+        // spaces of every neighbouring operator), then the occurrence that starts at the
+        // segment's X inside a longer string, then Y-only — never page-wide.
         var sweeps = oldText.Trim().Length > 0
-            ? new (double? x, bool wholeOp)[] { (segX, true), (segX, false), (null, false) }
-            : new (double? x, bool wholeOp)[] { (segX, true), (null, true) };
+            ? new (double? x, bool wholeOp, double? occurrence)[] { (segX, true, null), (segX, false, null), (null, false, segX), (null, false, null) }
+            : new (double? x, bool wholeOp, double? occurrence)[] { (segX, true, null), (null, true, null) };
         // The segment follows its fragment's adjustment: under a reflowing mode the tail
         // of the run and the runs after it on the line move by the width the text gained.
         var reflow = Owner?.ReplaceOptions.ReplaceAdjustmentAction is not (TextReplaceOptions.ReplaceAdjustment.None
             or TextReplaceOptions.ReplaceAdjustment.AdjustSpaceWidth);
-        foreach (var (mx, mo) in sweeps)
+        // On the segment's own baseline first; near its position where the line it was read on is not known or holds no such run.
+        foreach (var onBaseline in line?.Offset is null || segY is null ? new[] { false } : new[] { true, false })
+        foreach (var (mx, mo, occurrence) in sweeps)
         {
-            var replacer = new TextReplacer { TargetY = segY, TargetX = mx, MatchWholeOperator = mo, ReflowLineOnReplace = reflow };
+            var replacer = new TextReplacer { TargetY = segY, TargetX = mx, OccurrenceX = occurrence, TargetLine = line, OnTargetBaseline = onBaseline, MatchWholeOperator = mo, ReflowLineOnReplace = reflow };
+            if (onBaseline && mo) replacer.TargetXTolerance = TextReplacer.SamePlaceTolerance;
             replacer.Replace(page, oldText, emit);
-            if (replacer.ReplacementCount > 0) break;
-            if (segY is null) break; // no geometry at all: single unscoped try
+            if (replacer.ReplacementCount > 0) return;
+            if (segY is null) return; // no geometry at all: single unscoped try
         }
     }
 
@@ -88,6 +102,7 @@ public sealed class TextSegment
     /// <summary>Take a position into the model alone; the page content is not touched.</summary>
     internal void SetPositionModel(Position? value)
     {
+        if (_position is not null) TextState.SourceLine = TextState.SourceLine?.Moved();
         _position = value;
         // Assigning a position re-seats the run: the seat lift is captured again
         // from the state the segment carries NOW, and stays frozen through later
@@ -288,7 +303,26 @@ public sealed class CharInfo
 /// filled by the text fragment absorber for the segments it finds.</summary>
 public sealed class CharInfoCollection : System.Collections.Generic.IEnumerable<CharInfo>
 {
-    private readonly System.Collections.Generic.List<CharInfo> _items = new();
+    private readonly System.Collections.Generic.List<CharInfo> _list = new();
+    private Action? _fill;
+
+    /// <summary>The characters, filled first when a filler is waiting: a segment read off a page states its
+    /// characters only when they are asked for, as most never are and each costs a position and a rectangle.</summary>
+    private System.Collections.Generic.List<CharInfo> _items
+    {
+        get
+        {
+            if (_fill is { } fill)
+            {
+                _fill = null;
+                fill();
+            }
+            return _list;
+        }
+    }
+
+    /// <summary>Names what fills the collection the first time one of its members is used.</summary>
+    internal void FillOnDemand(Action fill) => _fill = fill;
 
     /// <summary>Creates an empty character collection.</summary>
     public CharInfoCollection() { }
@@ -301,7 +335,8 @@ public sealed class CharInfoCollection : System.Collections.Generic.IEnumerable<
 #pragma warning disable S2325 // public API: the published instance member
     public bool IsSynchronized => false;
 #pragma warning restore S2325
-    public object SyncRoot { get; } = new();
+    public object SyncRoot => _syncRoot ??= new object();
+    private object? _syncRoot;
 
     /// <summary>1-based accessor for the character at the given position.</summary>
     public CharInfo this[int index] => _items[index - 1];

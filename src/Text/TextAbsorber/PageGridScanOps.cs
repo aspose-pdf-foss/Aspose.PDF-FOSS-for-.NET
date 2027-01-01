@@ -136,11 +136,16 @@ public sealed partial class TextAbsorber
         // extraction loop).
         var xobjs = ResolveXObjects(gs.resDict, gs.reader);
         var xstr = xobjs is not null ? gs.reader.ResolveStream(xobjs.Get(doName.Value)) : null;
-        if (xstr is not null && gs.reader.ResolveName(xstr.Dict, "Subtype") == "Form")
+        // A form that draws itself, directly or through another, is measured once, not inside itself.
+        if (xstr is not null && gs.reader.ResolveName(xstr.Dict, "Subtype") == "Form" && pg.openForms.Add(xstr))
         {
-            var xbytes = gs.reader.DecodeStream(xstr);
-            var formFonts = ResolveFonts(xstr.Dict, gs.reader);
-            Scan(pg, gs.reader, gs.bounds, xbytes, formFonts, xstr.Dict, gs.cmA, gs.cmB, gs.cmC, gs.cmD, gs.cmE, gs.cmF, gs.rdepth + 1, gs.recurse);
+            try
+            {
+                var xbytes = gs.reader.DecodeStream(xstr);
+                var formFonts = ResolveFonts(xstr.Dict, gs.reader);
+                Scan(pg, gs.reader, gs.bounds, xbytes, formFonts, xstr.Dict, gs.cmA, gs.cmB, gs.cmC, gs.cmD, gs.cmE, gs.cmF, gs.rdepth + 1, gs.recurse);
+            }
+            finally { pg.openForms.Remove(xstr); }
         }
     }
 }

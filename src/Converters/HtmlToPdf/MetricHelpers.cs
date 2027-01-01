@@ -44,7 +44,10 @@ internal static partial class HtmlToPdfConverter
             || (stdSerif && mc.FontInline && !mc.FontFromClass && mc.FontSize is not null)
             || (stdSerif && _quirksRowStrut && mc.FontFromClass && mc.FontSize is not null && (mc.Face is not null || mc.FontClassLength))
             // (...and a cell whose paragraph the sheet sizes by a length: the paragraph is a block of its own size)
-            || (stdSerif && mc.FontClassLength && mc.FontSize is not null && mc.ParaBlocks > 0))
+            || (stdSerif && mc.FontClassLength && mc.FontSize is not null && mc.ParaBlocks > 0)
+            // (...and a grid whose sheet boxes its cells: a browser's line, the face's hhea box - Chrome: a calendar's
+            //  12 px Arial header row bands 23 px = 14 + the pads + the rule, where the win sum's 13 px gave 22)
+            || mps.sheetBoxCells)
             cSum0 = HheaLineSumFor(mc.Face ?? face) ?? cSum0;
         return MetricLineHeight(cellFs, cSum0 <= 1.0 ? 1.2 : cSum0);
     }
@@ -63,6 +66,36 @@ internal static partial class HtmlToPdfConverter
             "%" => n / 100.0 * cellFs,
             _ => n * cellFs,
         };
+    }
+
+    /// <summary>The line-height a cell inherits from its table's element rule, else the body's: a plain number of the
+    /// cell's own size; a length, percent or em computed where it is declared - the table's size, the body's - and
+    /// inherited as that length; null when neither states one (or says `normal`). A page in quirks mode resets its
+    /// tables' line to normal, so the body's never reaches their cells (a doctype-less invoice's `body { line-height:
+    /// 20px }` cells pitch 18px in a browser, the face's own line).</summary>
+    private static double? InheritedCellLineHeightPt(IReadOnlyDictionary<string, Dictionary<string, string>> css,
+        double cellFs, double tableFs)
+        => InheritedLineHeightPt(css, cellFs, _quirksRowStrut && !_limitedQuirks
+            ? new[] { ("table", tableFs) } : new[] { ("table", tableFs), ("body", 0.0) });
+
+    /// <summary>The line-height an element of size <paramref name="ownFs"/> takes from the first element rule of
+    /// <paramref name="chain"/> (itself, then its ancestors) that states one: a plain number of its own size; a length,
+    /// percent or em computed at the declaring element's size (0: read off that rule, else the root's) and inherited as
+    /// that length; null when none states one (or says `normal`).</summary>
+    private static double? InheritedLineHeightPt(IReadOnlyDictionary<string, Dictionary<string, string>> css,
+        double ownFs, (string Tag, double DeclaredFs)[] chain)
+    {
+        foreach (var (tag, declaredFs) in chain)
+        {
+            if (ElementRule(css, tag) is not { } rule || !rule.TryGetValue("line-height", out var raw)) continue;
+            var value = StripImportant(raw).Trim();
+            if (SafeRegex.IsMatch(value, @"^(\d+(?:\.\d+)?|\.\d+)$")) return CellRuleLineHeightPt(value, ownFs);
+            var atFs = declaredFs > 0 ? declaredFs
+                : rule.TryGetValue("font-size", out var bodyFsV) && TryParseCssFontSize(StripImportant(bodyFsV)) is > 0 and var bodyFs ? bodyFs
+                : UaRootFontPt;
+            return CellRuleLineHeightPt(value, atFs);
+        }
+        return null;
     }
 
     /// <summary>A row with no content of any kind — no text, segments, grids, image or rule.</summary>

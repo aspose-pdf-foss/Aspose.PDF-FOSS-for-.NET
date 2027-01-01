@@ -26,15 +26,20 @@ public sealed partial class Form : ICollection<Aspose.Pdf.Annotations.WidgetAnno
     /// public signature (`Field[] Fields`), so callers
     /// can use .Length and array indexing. Only terminal fields are returned;
     /// intermediate group nodes (kept in <c>_fields</c> for name lookup) are excluded.
+    /// A radio group added to the form with its options is listed by those options, the caller's own
+    /// objects - as a document opened on the saved file lists it - where the group alone stood for them
+    /// and a loop over the options found none before the save.
     /// </summary>
     public Field[] Fields
     {
         get
         {
-            if (_groupFieldDicts.Count == 0) return _fields.ToArray();
             var terminals = new List<Field>(_fields.Count);
             foreach (var f in _fields.Where(f => !_groupFieldDicts.Contains(f.Dict)))
-                terminals.Add(f);
+            {
+                if (f is RadioButtonField { AddedOptions: { Count: > 0 } options }) terminals.AddRange(options);
+                else terminals.Add(f);
+            }
             return terminals.ToArray();
         }
     }

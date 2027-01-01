@@ -54,6 +54,32 @@ internal sealed partial class AcroFormScriptHost
         var util = _engine.NewObject();
         _engine.Method(util, "printf", 1, (_, a) => Printf(a));
         _engine.Global.DefineHidden("util", util);
+        var display = _engine.NewObject();
+        display.SetOwn("visible", (double)DisplayVisible);
+        display.SetOwn("hidden", (double)DisplayHidden);
+        display.SetOwn("noPrint", (double)DisplayNoPrint);
+        display.SetOwn("noView", (double)DisplayNoView);
+        _engine.Global.DefineHidden("display", display);
+    }
+
+    /// <summary>The viewer's display constants a script shows or hides a field with.</summary>
+    private const int DisplayVisible = 0;
+    private const int DisplayHidden = 1;
+    private const int DisplayNoPrint = 2;
+    private const int DisplayNoView = 3;
+
+    /// <summary>The annotation flags field.display reads (PDF 32000-1, table 165).</summary>
+    private const int HiddenFlag = 1 << 1;
+    private const int PrintFlag = 1 << 2;
+    private const int NoViewFlag = 1 << 5;
+
+    /// <summary>field.display: how the field's widget shows, read from its annotation flags.</summary>
+    private double FieldDisplay(PdfDictionary dict)
+    {
+        var flags = _reader.Resolve(dict.Get("F")) is PdfInteger f ? (int)f.Value : 0;
+        if ((flags & HiddenFlag) != 0) return DisplayHidden;
+        if ((flags & NoViewFlag) != 0) return DisplayNoView;
+        return (flags & PrintFlag) != 0 ? DisplayVisible : DisplayNoPrint;
     }
 
     private void InstallAcroFormFunctions()

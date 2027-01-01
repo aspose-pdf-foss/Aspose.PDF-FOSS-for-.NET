@@ -184,7 +184,14 @@ internal sealed partial class JsEngine
         return new JsArray(ArrayPrototype, list, Limits.MaxArrayLength);
     }
 
-    internal JsArray NewArguments(object?[] args) => new(ObjectPrototype, args.ToList(), Limits.MaxArrayLength, "Arguments");
+    /// <summary>An array of a list made for it: the list becomes the array's own, not a copy of it.</summary>
+    internal JsArray NewArrayOf(List<object?> own)
+    {
+        if (own.Count > Limits.MaxArrayLength) throw new JsLimitExceededException("An array grew past " + Limits.MaxArrayLength + " elements");
+        return new JsArray(ArrayPrototype, own, Limits.MaxArrayLength);
+    }
+
+    internal JsArray NewArguments(object?[] args) => new(ObjectPrototype, new List<object?>(args), Limits.MaxArrayLength, "Arguments");
 
     public JsNativeFunction NewFunction(string name, int length, JsNative body) => new(this, name, length, body);
 
@@ -197,12 +204,14 @@ internal sealed partial class JsEngine
         string s => new JsPrimitiveObject(StringPrototype, s, "String"),
         double d => new JsPrimitiveObject(NumberPrototype, d, "Number"),
         bool b => new JsPrimitiveObject(BooleanPrototype, b, "Boolean"),
+        JsSymbol symbol => new JsPrimitiveObject(SymbolPrototype, symbol, "Symbol"),
         _ => throw TypeError("Cannot convert " + TypeOf(value) + " to object"),
     };
 
     public object? GetProperty(object? target, object? key)
     {
-        if (target is JsArray array && key is double d && TryIndex(d, out var i) && i < array.Items.Count) return array.Items[i];
+        if (target is JsArray array && key is double d && TryIndex(d, out var i) && i < array.Items.Count) return array.At(i);
+        if (target is JsTypedArray typed && key is double n && TryIndex(n, out var at)) return at < typed.Length ? typed.GetAt(at) : JsUndefined.Value;
         return GetProperty(target, ToPropertyKey(key));
     }
 
@@ -220,6 +229,8 @@ internal sealed partial class JsEngine
                 return NumberPrototype.Get(key, target);
             case bool:
                 return BooleanPrototype.Get(key, target);
+            case JsSymbol:
+                return SymbolPrototype.Get(key, target);
             case null or JsUndefined:
                 throw TypeError("Cannot read properties of " + ToString(target) + " (reading '" + key + "')");
             default:
@@ -232,6 +243,12 @@ internal sealed partial class JsEngine
         if (target is JsArray array && key is double d && TryIndex(d, out var i) && i <= array.Items.Count)
         {
             array.SetIndex(i, value);
+            return;
+        }
+        if (target is JsTypedArray typed && key is double n && TryIndex(n, out var at))
+        {
+            // (a write past the end is dropped)
+            if (at < typed.Length) typed.SetAt(at, value is double number ? number : ToNumber(value));
             return;
         }
         var name = ToPropertyKey(key);
@@ -251,6 +268,7 @@ internal sealed partial class JsEngine
     {
         string s => s,
         double d => NumberToString(d),
+        JsSymbol symbol => KeyOf(symbol),
         _ => ToString(key),
     };
 
@@ -259,11 +277,25 @@ internal sealed partial class JsEngine
     {
         var keys = new List<string>();
         if (subject is null or JsUndefined) return keys;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var o = ToObject(subject); o is not null; o = o.Prototype)
+        var first = ToObject(subject);
+        // The keys already met are gathered only once a level may repeat one: the object's own keys are listed as
+        // they stand, and a prototype of built-in methods alone lists nothing.
+        HashSet<string>? seen = null;
+        for (var o = first; o is not null; o = o.Prototype)
         {
-            var own = o;
-            keys.AddRange(own.OwnKeys(includeHidden: true).Where(key => seen.Add(key) && own.IsEnumerable(key)));
+            var own = o.OwnKeys(includeHidden: true);
+            bool isFirst = ReferenceEquals(o, first);
+            if (seen is null && isFirst && o.OwnKeysAreDistinct)
+            {
+                if (own is ICollection<string> all) keys.Capacity = all.Count;
+                keys.AddRange(own.Where(o.IsEnumerable));
+            }
+            else if (seen is not null || isFirst || own.Any(o.IsEnumerable))
+            {
+                var below = seen ??= KeysBelow(first, o);
+                var level = o;
+                keys.AddRange(own.Where(key => below.Add(key) && level.IsEnumerable(key)));
+            }
             if (o is JsPrimitiveObject { Primitive: string s })
             {
                 for (int i = 0; i < s.Length; i++) keys.Insert(i, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -272,17 +304,35 @@ internal sealed partial class JsEngine
         return keys;
     }
 
-    /// <summary>The values a for-of or a spread reads: an array's (or arguments') items or a string's characters.</summary>
+    /// <summary>Every key, listed or not, of the objects from <paramref name="first"/> up to its prototype <paramref name="level"/>.</summary>
+    private static HashSet<string> KeysBelow(JsObject first, JsObject level)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var o = first; !ReferenceEquals(o, level); o = o.Prototype!) seen.UnionWith(o.OwnKeys(includeHidden: true));
+        return seen;
+    }
+
+    /// <summary>The values a for-of or a spread reads: an array's (or arguments') items, a string's characters,
+    /// a map's pairs, a set's values, what is left of an iterator, or what the iterator an object makes for
+    /// itself yields.</summary>
     internal IEnumerable<object?> IterateValues(object? subject)
     {
         switch (subject)
         {
             case JsArray array:
                 return IterateArray(array);
+            case JsTypedArray typed:
+                return IterateTypedArray(typed);
             case string s:
                 return IterateString(s);
             case JsPrimitiveObject { Primitive: string boxed }:
                 return IterateString(boxed);
+            case JsCollection { ClassName: "Map" or "Set" } collection:
+                return IterateCollection(collection);
+            case JsIterator iterator:
+                return iterator.Rest();
+            case JsObject o when o.Get(IteratorSymbol.Key) is JsFunction method:
+                return IterateByProtocol(o, method);
             default:
                 throw TypeError(TypeOf(subject) + " is not iterable");
         }
@@ -290,7 +340,7 @@ internal sealed partial class JsEngine
 
     private static IEnumerable<object?> IterateArray(JsArray array)
     {
-        for (int i = 0; i < array.Items.Count; i++) yield return array.Items[i];
+        for (int i = 0; i < array.Items.Count; i++) yield return array.At(i);
     }
 
     private static IEnumerable<object?> IterateString(string s)
@@ -309,7 +359,7 @@ internal sealed partial class JsEngine
     {
         if (source is null or JsUndefined) return;
         var from = ToObject(source);
-        foreach (var key in from.OwnKeys().ToList()) target.Set(key, from.Get(key));
+        foreach (var key in from.OwnKeys().Concat(from.OwnSymbolKeys().Where(from.IsEnumerable)).ToList()) target.Set(key, from.Get(key));
     }
 
     // ---- errors ----

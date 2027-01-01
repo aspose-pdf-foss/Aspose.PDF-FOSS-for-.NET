@@ -136,6 +136,17 @@ internal static partial class HtmlToPdfConverter
         return (w, h);
     }
 
+    /// <summary>The share of its containing box an svg root's side states as a percentage, by its attribute
+    /// (0.5 for `width="50%"`); 0 where the side is a length or is not stated.</summary>
+    internal static double SvgRootShare(string root, string side)
+    {
+        var m = SafeRegex.Match(root, @"(?<![-\w])" + side + @"\s*=\s*['""]?\s*([\d.]+)\s*%", RegexOptions.IgnoreCase);
+        return m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var percent) ? percent / PercentWhole : 0;
+    }
+
+    private const double PercentWhole = 100;
+
     /// <summary>The height of an inline svg's viewBox over its width; 0 where the root states none.</summary>
     internal static double SvgViewBoxAspect(string root)
     {
@@ -154,6 +165,7 @@ internal static partial class HtmlToPdfConverter
         if (string.IsNullOrEmpty(html) || html.IndexOf("<svg", StringComparison.OrdinalIgnoreCase) < 0)
             return (html, svgs);
         var list = svgs;
+        var pageRules = PageRulesForDrawings(SafeRegex.Replace(html, @"<svg\b[\s\S]*?</svg\s*>", "", RegexOptions.IgnoreCase));
         return (SafeRegex.Replace(html, @"<svg\b[\s\S]*?</svg\s*>", m =>
         {
             var idx = list.Count;
@@ -165,7 +177,7 @@ internal static partial class HtmlToPdfConverter
             var svgText = SafeRegex.Replace(m.Value,
                 @"([A-Za-z-]+\s*=\s*""[^""\s>]*)\s+(?=[A-Za-z-]+\s*=)", "$1\" ");
             svgText = RepairInlineSvgMarkup(svgText);
-            list.Add(Encoding.UTF8.GetBytes(svgText));
+            list.Add(Encoding.UTF8.GetBytes(WithThePageRules(svgText, pageRules)));
             var rootEnd = svgText.IndexOf('>');
             var root = rootEnd > 0 ? svgText[..(rootEnd + 1)] : svgText;
             // The placeholder carries the sides the root DECLARES (see SvgRootDeclaredSizePx); a side
@@ -357,7 +369,41 @@ internal static partial class HtmlToPdfConverter
         return null;
     }
 
+    /// <summary>The markup's pictures that say what they show: each `img` source with the `alt` of every image
+    /// that names it, in the markup's order (an image with none holds its place with an empty text). Per
+    /// conversion, so per thread.</summary>
+    [ThreadStatic] private static Dictionary<string, ImageDescriptions.Stated>? ImageAlts;
+
+    private static Dictionary<string, ImageDescriptions.Stated>? ReadImageAlts(string html)
+    {
+        if (html.IndexOf(" alt", StringComparison.OrdinalIgnoreCase) < 0) return null;
+        Dictionary<string, ImageDescriptions.Stated>? alts = null;
+        foreach (Match img in SafeRegex.Matches(html, @"<img\b[^>]*>", RegexOptions.IgnoreCase))
+        {
+            var src = SafeRegex.Match(img.Value, @"\ssrc\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))", RegexOptions.IgnoreCase);
+            var alt = SafeRegex.Match(img.Value, @"\salt\s*=\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase);
+            if (!src.Success) continue;
+            var source = (src.Groups[1].Success ? src.Groups[1].Value : src.Groups[2].Success ? src.Groups[2].Value : src.Groups[3].Value).Trim();
+            if (source.Length == 0) continue;
+            var text = alt.Success ? DecodeEntities(alt.Groups[1].Success ? alt.Groups[1].Value : alt.Groups[2].Value).Trim() : "";
+            alts ??= new Dictionary<string, ImageDescriptions.Stated>(StringComparer.Ordinal);
+            if (!alts.TryGetValue(source, out var stated)) alts[source] = stated = new ImageDescriptions.Stated();
+            stated.Texts.Add(text);
+        }
+        return alts;
+    }
+
+    /// <summary>A picture's bytes by its source; a source the markup describes has its description stated for
+    /// the bytes (see <see cref="ImageDescriptions"/>).</summary>
     private static byte[]? LoadConverterImage(string src, HtmlLoadOptions? options)
+    {
+        var data = LoadConverterImageData(src, options);
+        if (data is not null && ImageAlts is { } alts && (alts.TryGetValue(src.Trim(), out var stated) || alts.TryGetValue(DecodeEntities(src).Trim(), out stated)))
+            ImageDescriptions.Describe(data, stated);
+        return data;
+    }
+
+    private static byte[]? LoadConverterImageData(string src, HtmlLoadOptions? options)
     {
         if (string.IsNullOrWhiteSpace(src)) return null;
         // A URL-valued attribute is stripped of leading and trailing ASCII whitespace before it

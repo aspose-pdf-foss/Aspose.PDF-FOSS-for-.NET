@@ -11,6 +11,8 @@ public sealed partial class TextAbsorber
 /// invocation; never shared.</summary>
 private sealed class PageGridState
 {
+    // The forms being measured now, outermost first.
+    public readonly HashSet<Core.PdfStream> openForms = new(ReferenceEqualityComparer.Instance);
     public double sumW;
     public int rotChars;
     public int uprightChars;

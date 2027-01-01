@@ -36,7 +36,12 @@ internal static partial class HtmlToPdfConverter
             // The sheet-typography box flow: the table's own sheet margins (its tag and
             // class rules) are the box space above and below it (probed: `table
             // { margin-top: 5px }` seats a grid 3.75 under the box above).
-            var (tableMt, tableMb) = fbk.cv.profile.sheetBoxFlow ? SheetTableMargins(fbk.cv.css, seg) : (0.0, 0.0);
+            // (…and so are a UA-flow table's: `table.head { margin-bottom: 20px }` stands the item grid 15 under the
+            //  invoice's head, where it stood flush)
+            var (tableMt, tableMb) = fbk.cv.profile.sheetBoxFlow || fbk.cv.profile.uaStdSerif ? SheetTableMargins(fbk.cv.css, seg) : (0.0, 0.0);
+            // (…a grid the sheet's element rules collapse spends its table rule's margin below itself - see the metric
+            //  close - so the flow leaves that one alone)
+            if (!fbk.cv.profile.sheetBoxFlow && SheetCollapsesElementGrid(fbk.cv.css)) tableMb = 0;
             // A UA-flow table opened by a bare <p> (the quirks idiom `<p> <table>`: the grid sits
             // inside the paragraph) stands the paragraph's block margin above it (measured: the
             // surgery-lights' second grid opens 13.5 under the first, the bare <p> between them).
@@ -49,8 +54,8 @@ internal static partial class HtmlToPdfConverter
             // dunning letter's address grid opens 3.6 cm below the page top).
             if ((fbk.cv.profile.uaStdSerif || fbk.cv.profile.ptFormDoc)
                 && SafeRegex.Match(seg, @"^\s*<table\b[^>]*>", RegexOptions.IgnoreCase) is { Success: true } tagM
-                && SafeRegex.Match(DivStyleOf(tagM.Value), MarginTopDeclRx, RegexOptions.IgnoreCase) is { Success: true } mtM
-                && UaTableMarginPt(fbk.cv.css, mtM.Groups[1].Value.Trim()) is { } mtPt && mtPt > 0)
+                && InlineMarginSide(DivStyleOf(tagM.Value), MarginSideTop) is { } mtDecl
+                && UaTableMarginPt(fbk.cv.css, mtDecl) is { } mtPt && mtPt > 0)
                 tableMt = Math.Max(tableMt, mtPt);
             // …and the margin-top the innermost wrapper's id/class rule declares over a grid it
             // opens with (`#divTable { margin-top: 20px }` seats the grid 15 under the image).
@@ -60,7 +65,8 @@ internal static partial class HtmlToPdfConverter
             {
                 IsTable = true,
                 WrapperFill = OpenWrapperBackground(segs, segIdx, fbk.cv.css),
-                TableHtml = fbk.cv.profile.uaStdSerif ? WithHostScopes(RestoreRowMarks(seg, fbk.rowBlocks), fbk.hostChain) : RestoreRowMarks(seg, fbk.rowBlocks),
+                // (every table is told the scopes it stands in: the sheet pads its cells through them on any page)
+                TableHtml = WithHostScopes(RestoreRowMarks(seg, fbk.rowBlocks), fbk.hostChain),
                 FloatFirst = SafeRegex.IsMatch(seg, @"^<table\b[^>]*\balign\s*=\s*[""']?left",
                     RegexOptions.IgnoreCase),
                 FieldGrid = fieldGrid,
@@ -155,6 +161,25 @@ internal static partial class HtmlToPdfConverter
     /// <summary>A `margin-top:` declaration in a style attribute, up to its terminator.</summary>
     private const string MarginTopDeclRx = @"(?<![-\w])margin-top\s*:\s*([^;""']+)";
 
+    private const int MarginSideTop = 0;
+    private const int MarginSideRight = 1;
+    private const int MarginSideLeft = 3;
+
+    private static readonly string[] MarginSideNames = { "top", "right", "bottom", "left" };
+
+    /// <summary>What an inline style states for one side of its margin (0 top, 1 right, 2 bottom, 3 left): the side's
+    /// own longhand, else that side of the `margin` shorthand in its one to four value grammar; null for neither.</summary>
+    private static string? InlineMarginSide(string style, int side)
+    {
+        if (SafeRegex.Match(style, @"(?<![-\w])margin-" + MarginSideNames[side] + @"\s*:\s*([^;""']+)", RegexOptions.IgnoreCase) is { Success: true } own)
+            return own.Groups[1].Value.Trim();
+        if (SafeRegex.Match(style, @"(?<![-\w])margin\s*:\s*([^;""']+)", RegexOptions.IgnoreCase) is not { Success: true } all) return null;
+        var parts = all.Groups[1].Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return null;
+        var at = side switch { 0 => 0, 1 => parts.Length > 1 ? 1 : 0, 2 => parts.Length > 2 ? 2 : 0, _ => parts.Length > 3 ? 3 : parts.Length > 1 ? 1 : 0 };
+        return parts[at];
+    }
+
     /// <summary>A table's own margin in points, its `em` resolved against the size THE TABLE
     /// carries - the sheet's own `table { font-size }` when it states one, and the UA flow's
     /// base otherwise. The shared length parser assumes the flow's 11 pt default, which spends
@@ -173,6 +198,17 @@ internal static partial class HtmlToPdfConverter
     }
 
     /// <summary>The margins the sheet's `table` rule and the table's class rules declare, in points.</summary>
+    /// <summary>The sheet's td rule strokes a solid border and its table or td rule collapses borders: the element
+    /// rules' collapsed grid, whose metric close spends the table rule's bottom margin itself.</summary>
+    private static bool SheetCollapsesElementGrid(Dictionary<string, Dictionary<string, string>> css)
+    {
+        static bool Collapses(Dictionary<string, string>? rule)
+            => rule is not null && rule.TryGetValue("border-collapse", out var bc) && bc.Contains("collapse", StringComparison.OrdinalIgnoreCase);
+        var td = ElementRule(css, "td");
+        return td is not null && td.TryGetValue("border", out var b) && b.Contains("solid", StringComparison.OrdinalIgnoreCase)
+            && (Collapses(td) || Collapses(css.TryGetValue("table", out var t) ? t : null));
+    }
+
     private static (double top, double bottom) SheetTableMargins(Dictionary<string, Dictionary<string, string>> css, string tableHtml)
     {
         var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

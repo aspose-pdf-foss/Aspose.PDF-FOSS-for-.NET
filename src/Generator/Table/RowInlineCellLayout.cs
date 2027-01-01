@@ -37,6 +37,8 @@ public partial class Table
             if (!LayoutInlineCellParagraph(il, para, defaultFontSize, cellTextState, cellAlign)) break;
         }
         FlushInlineRow(il, cellAlign);
+        // (the line break a text closes on opens no line of its own)
+        if (il.rows.Count > 1 && il.rows[^1].TrueForAll(item => item.Empty)) il.rows.RemoveAt(il.rows.Count - 1);
         if (il.rows.Count == 0) il.rows.Add(new List<InlineItem>());
         lineHeight = il.maxH > 0 ? il.maxH : defaultFontSize;
         return (il.rows, lineHeight);

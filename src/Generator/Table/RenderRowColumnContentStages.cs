@@ -128,6 +128,9 @@ public partial class Table
             if (cl.Runs is { Count: > 0 }) rc.anyType0 = true;
             // A line of runs in their own sizes and faces draws run by run too.
             if (cl.SegRuns is { Count: > 0 }) rc.anyType0 = true;
+            // A line with a background box of its own, or in a translucent colour, draws by itself as well:
+            // the box stands behind that line alone and the alpha ends with it.
+            if (cl.Background is not null || cl.ForegroundColor is { IsEmpty: false, AByte: < byte.MaxValue }) rc.anyType0 = true;
             if (cl.Boxes is { Count: > 0 }) rc.anyBoxes = true;
             // Linked lines draw per-line so the anchor runs can take the
             // link blue + underline styling (lifted dialect only —
@@ -326,8 +329,8 @@ public partial class Table
             rc.effVA = VerticalAlignment.Center;
         // An engine cell keeps its CSS seat on every slice; other css cells only on their first.
         rc.cssCell = rc.slice.Plan.CssCells?.Contains(rc.col) == true
-            // (…and a UA-boxed cell on every slice: its continuation lines keep their faces and boxes)
-            && (rc.slice.LineStart == 0 || SliceOpensOnEngineLine(rc) || UaCellBoxes);
+            // (…and a UA-boxed cell, and a row cut where its lines' own boxes end, on every slice: the lines keep their boxes)
+            && (rc.slice.LineStart == 0 || SliceOpensOnEngineLine(rc) || UaCellBoxes || rc.slice.Plan.CutAtItsBoxes);
         rc.insetBorder = rc.cell.Border ?? rc.row.DefaultCellBorder ?? rc.row.Border ?? DefaultCellBorder;
         rc.borderInsetLeft = 0.0;
         rc.borderInsetTop = 0.0;
@@ -367,6 +370,34 @@ public partial class Table
         if (rc.cellLines![li].ImgReserve && ReservedBlockMarkerAt(rc, li) is { } marker) rc.builder.Raw("% " + marker);
         if (!MeasureStyledLine(rc, li)) return;
         SeatStyledLineAndDecorate(rc, li);
+        FillLineBackground(rc);
+        // (a translucent text colour draws the line's ink under its own fill alpha, which ends with the line)
+        var inkAlpha = !_measureOnly && rc.line.ForegroundColor is { IsEmpty: false } ink && (rc.page ?? _buildPage) is { } inkPage
+            ? Text.TextParagraph.EnsureFillAlphaExtGState(inkPage, ink.AByte) : null;
+        if (inkAlpha is not null) rc.builder.SaveState().SetExtGState(inkAlpha);
+        DrawStyledLineInk(rc, li);
+        if (inkAlpha is not null) rc.builder.RestoreState();
+    }
+
+    /// <summary>The box behind a line whose text declared a background: as wide as the line's text, from
+    /// the face's descent below the baseline, <see cref="LineBackgroundBoxEm"/> of the size tall.</summary>
+    private void FillLineBackground(RowColumnState rc)
+    {
+        if (rc.line.Background is not { } background || rc.w <= 0) return;
+        // (a line in the grid's built-in face is seated by an estimate of its width; its box takes the face's own advance)
+        var width = rc.line.KernedWidth > 0 || rc.line.BaseFont is not null || rc.line.Type0Ttf is not null
+            ? rc.w : MeasureWidthExactAfm(rc.line.Text, rc.line.FontSize);
+        var translucent = BeginFill(rc.builder, background, rc.page);
+        rc.builder.Rectangle(rc.lineX, rc.lineBase - HelveticaDescentEm * rc.line.FontSize, width, LineBackgroundBoxEm * rc.line.FontSize);
+        rc.builder.Fill();
+        EndFill(rc.builder, translucent);
+    }
+
+    private const double LineBackgroundBoxEm = 1.1;
+
+    /// <summary>The seated line's ink: its boxes, its marker and its text, run by run or whole.</summary>
+    private void DrawStyledLineInk(RowColumnState rc, int li)
+    {
         // Inline boxes behind this line (title plates, status pills):
         // rounded fill, the trailing traffic-light circle with its
         // letter, and each box's OWN positioned text run. When the
@@ -732,6 +763,7 @@ public partial class Table
     {
         if (rc.line.Type0Ttf is not null && (rc.page ?? _buildPage) is { } facePage)
         {
+            var lineText = DrawnOrder(rc.line.Text);
             var fontDict = ResolvePageFontDict(facePage);
             // Mixed-style form-grid line: each run in its own face,
             // advancing by its kerned width.
@@ -748,12 +780,12 @@ public partial class Table
                 // token — embedding per token would duplicate the full font
                 // program for every glyph (pathological on large documents).
                 var (rn, fullHex) = Aspose.Pdf.Text.Type0FontEmbedder.Embed(
-                    fontDict, rc.line.Type0Ttf, rc.line.Type0FontName ?? "Arial", rc.line.Text,
+                    fontDict, rc.line.Type0Ttf, rc.line.Type0FontName ?? "Arial", lineText,
                     stripSpacesInBaseFont: true);
                 var tokX = rc.lineX;
                 var spaceW = MeasureWidthWithFont(" ", rc.line.FontSize, rc.line.Type0Ttf);
                 var charIdx = 0; // char index into line.Text (2 hex bytes per char)
-                foreach (var token in rc.line.Text.Split(' '))
+                foreach (var token in lineText.Split(' '))
                 {
                     if (token.Length > 0 && (charIdx + token.Length) * 2 <= fullHex.Length)
                     {
@@ -773,7 +805,7 @@ public partial class Table
                 return false;
             }
             var (resName, hex) = Aspose.Pdf.Text.Type0FontEmbedder.Embed(
-                fontDict, rc.line.Type0Ttf, rc.line.Type0FontName ?? "Arial", rc.line.Text,
+                fontDict, rc.line.Type0Ttf, rc.line.Type0FontName ?? "Arial", lineText,
                 stripSpacesInBaseFont: true);
             rc.builder.BeginText();
             rc.builder.SetFont(resName, rc.line.FontSize);
@@ -782,7 +814,7 @@ public partial class Table
             rc.builder.MoveTextPosition(rc.lineX, rc.lineBase);
             // Bold-serif HTML lines are kerned; all
             // other Type0 lines (shaped Arabic, CJK) stay unkerned.
-            if (rc.line.KernTj && KernAdjustments(rc.line.Text, rc.line.Type0Ttf) is { } kernAdj)
+            if (rc.line.KernTj && KernAdjustments(lineText, rc.line.Type0Ttf) is { } kernAdj)
                 rc.builder.ShowTextHexKerned(hex, kernAdj);
             else
                 rc.builder.ShowTextHex(hex);

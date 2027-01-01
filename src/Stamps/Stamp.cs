@@ -74,8 +74,13 @@ public abstract class Stamp
     /// <summary>Opacity of the outline stroke (0.0 = transparent, 1.0 = opaque).</summary>
     public double OutlineOpacity { get; set; } = 1.0;
 
-    /// <summary>Uniform scale factor. Stored only; <see cref="ZoomX"/> and <see cref="ZoomY"/> drive the drawing.</summary>
-    public double Zoom { get; set; } = 1.0;
+    /// <summary>Uniform scale factor: setting it sets <see cref="ZoomX"/> and <see cref="ZoomY"/>, which drive
+    /// the drawing; read, it is the horizontal one.</summary>
+    public double Zoom
+    {
+        get => ZoomX;
+        set { ZoomX = value; ZoomY = value; }
+    }
 
     /// <summary>Width of the stamp box in points - the wrap width of a text stamp, the
     /// drawn size of a page stamp.</summary>

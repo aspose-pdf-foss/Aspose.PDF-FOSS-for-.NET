@@ -40,7 +40,7 @@ public sealed partial class SoftwarePageRenderer
         if (di.cs == "DeviceRGB" && di.bpc == 8 && di.decoded.Length >= di.imgW * di.imgH * 3)
             BlitRGB(di.ctx, di.decoded, di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, di.smask, di.smaskW, di.smaskH, di.state.FillAlpha, di.flipY, di.flipX, di.overprint);
         else if (di.cs == "DeviceCMYK" && di.bpc == 8 && di.decoded.Length >= di.imgW * di.imgH * 4)
-            BlitCMYK(di.ctx, di.decoded, di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, di.smask, di.smaskW, di.smaskH, di.state.FillAlpha, di.flipY, di.flipX, di.overprint);
+            BlitCMYK(di.ctx, di.decoded, di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, di.smask, di.smaskW, di.smaskH, di.state.FillAlpha, di.flipY, di.flipX, di.overprint, di.csInfo.Cmyk);
         else if (di.cs == "DeviceGray" && di.bpc == 8 && di.decoded.Length >= di.imgW * di.imgH)
             BlitGray(di.ctx, di.decoded, di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, di.smask, di.smaskW, di.smaskH, di.state.FillAlpha, di.flipY, di.flipX);
         else if (di.cs == "DeviceGray" && (di.bpc == 2 || di.bpc == 4))
@@ -51,7 +51,7 @@ public sealed partial class SoftwarePageRenderer
         else if (di.cs == "DeviceRGB" && di.bpc is 1 or 2 or 4)
             BlitRGB(di.ctx, UnpackComponentSamples(di.decoded, di.imgW, di.imgH, di.bpc, 3), di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, di.smask, di.smaskW, di.smaskH, di.state.FillAlpha, di.flipY, di.flipX);
         else if (di.cs == "DeviceCMYK" && di.bpc is 1 or 2 or 4)
-            BlitCMYK(di.ctx, UnpackComponentSamples(di.decoded, di.imgW, di.imgH, di.bpc, 4), di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, di.smask, di.smaskW, di.smaskH, di.state.FillAlpha, di.flipY, di.flipX);
+            BlitCMYK(di.ctx, UnpackComponentSamples(di.decoded, di.imgW, di.imgH, di.bpc, 4), di.imgW, di.imgH, di.px, di.py, di.pw, di.ph, di.smask, di.smaskW, di.smaskH, di.state.FillAlpha, di.flipY, di.flipX, cmyk: di.csInfo.Cmyk);
         else if (di.csInfo.TintTransform is not null && (di.bpc is 1 or 2 or 4 or 8))
             // Single-colorant /Separation (or /DeviceN) image: map each sample through the
             // tint transform. A 1-bpc /Separation/Black image (sample 1 ⇒ full ink) would
@@ -88,12 +88,31 @@ public sealed partial class SoftwarePageRenderer
         return direct ? IO.Filters.SampleDecode.Remap(pixels, pixelCount * comps, comps, decode, reader) ?? pixels : pixels;
     }
 
+    /// <summary>A JPEG of this many samples or more is decoded smaller when it is drawn far smaller.</summary>
+    private const long ReducedDecodeSamples = 1_000_000;
+
+    /// <summary>The largest of 2, 4 and 8 by which a JPEG drawn far smaller than its size is decoded
+    /// smaller, leaving at least two decoded samples per device pixel each way; 1 otherwise - as
+    /// the native surface already asks. Only a plain draw qualifies: a mask, a colour key or a
+    /// /Decode array is applied sample by sample at the image's own size; and only an image of a
+    /// million samples or more, where the decode is what the draw costs. Decoded whole, a
+    /// photograph of 700 megapixels on one page took four gigabytes to draw at any resolution.</summary>
+    private static int ReducedJpegScale(DrawImageState di)
+    {
+        if (di.smask is not null || di.dict.Get("SMask") is not null || di.dict.Get("Mask") is not null
+            || di.dict.Get("Decode") is not null)
+            return 1;
+        var (frameWidth, frameHeight) = IO.Filters.JpegDecoder.FrameSize(di.decoded);
+        if ((long)frameWidth * frameHeight < ReducedDecodeSamples) return 1;
+        return IO.Filters.JpegDecoder.ScaleDenominatorFor(frameWidth, frameHeight, Math.Abs(di.pw), Math.Abs(di.ph));
+    }
+
     /// <summary>Software image draw: a JPEG or JPEG 2000 stream decoded and blitted.</summary>
     private static bool DecodeCompressedImage(DrawImageState di)
     {
         di.bpc = (int)di.dict.GetInt("BitsPerComponent");
         if (di.bpc == 0) di.bpc = 8;
-        di.csInfo = ResolveImageColorSpace(di.dict.Get("ColorSpace"), di.ctx.Reader);
+        di.csInfo = ResolveImageColorSpace(di.dict.Get("ColorSpace"), di.ctx.Reader, ImageIntent(di.dict));
         di.cs = di.csInfo.BaseName;
 
 
@@ -103,9 +122,23 @@ public sealed partial class SoftwarePageRenderer
                         && (di.csInfo.TintTransform is not null || di.cs == "DeviceCMYK");
         if (di.decoded.Length > 2 && di.decoded[0] == 0xFF && di.decoded[1] == 0xD8)
         {
+            // A drawing surface may hold the JPEG decoded already.
+            if (TryDrawDecodedJpegOnCanvas(di)) return false;
             try
             {
-                var jpeg = IO.Filters.JpegDecoder.Decode(di.decoded, CmykDecodeInverts(di.dict));
+                // A CMYK JPEG in a space of its own profile keeps its inks, to be shown through
+                // that profile (a picture pre-blended against a matte keeps the generic path).
+                var keepInks = di.csInfo.Cmyk is not null && di.dict.Get("SMask") is null;
+                var jpeg = IO.Filters.JpegDecoder.Decode(di.decoded, CmykDecodeInverts(di.dict),
+                    scaleDenominator: ReducedJpegScale(di), keepCmyk: keepInks);
+                if (keepInks && jpeg.components == CmykComponents)
+                {
+                    (di.smask, di.smaskW, di.smaskH) = FoldColorKeyMask(di.dict, di.ctx.Reader, jpeg.pixels, jpeg.width, jpeg.height,
+                        jpeg.components, di.smask, di.smaskW, di.smaskH);
+                    BlitCMYK(di.ctx, jpeg.pixels, jpeg.width, jpeg.height, di.px, di.py, di.pw, di.ph, di.smask, di.smaskW, di.smaskH,
+                        di.state.FillAlpha, di.flipY, di.flipX, di.overprint, di.csInfo.Cmyk);
+                    return false;
+                }
                 if (jpeg.components is 1 or >= 3)
                     UnpremultiplyMatte(jpeg.pixels, jpeg.components >= 3 ? 3 : 1, jpeg.width, jpeg.height,
                         di.dict.Get("SMask"), di.smask, di.smaskW, di.smaskH, di.ctx.Reader);
@@ -215,6 +248,7 @@ public sealed partial class SoftwarePageRenderer
                 DrawImageMaskWithPatternAffine(di.ctx, di.decoded, di.imgW, di.imgH, di.ctm, di.state, inv);
                 return false;
             }
+            if (TryDrawTransformedDecodedJpegOnCanvas(di)) return false;
             var aff = DecodeImageToRgba(di.ctx, di.dict, di.decoded, di.imgW, di.imgH, di.isImageMask, di.smask, di.smaskW, di.smaskH, di.state);
             if (aff is not null) BlitRgbaAffine(di.ctx, aff.Value.rgba, aff.Value.w, aff.Value.h, di.ctm, di.state.FillAlpha);
             return false;

@@ -9,13 +9,15 @@ namespace Aspose.Pdf.Devices;
 public sealed partial class SvgDevice
 {
     private void RenderToSvg(byte[] streamBytes, PdfDictionary? resources,
-        PdfReader reader, StringBuilder sb, int depth, GState gs, ISet<string> usedBlendModes,
+        PdfReader reader, StringBuilder sb, int depth, GState gs,
         List<LinkRect>? links)
     {
         var sv = new SvgRenderState();
         sv.fonts = ResolveFonts(resources, reader);
         sv.extGStates = ResolveExtGStates(resources, reader);
         sv.faces = _faces;
+        sv.resources = resources;
+        sv.depth = depth;
         sv.lexer = new PdfLexer(streamBytes);
         sv.operands = new List<PdfObject>();
         sv.tm = new double[] { 1, 0, 0, 1, 0, 0 };
@@ -52,15 +54,16 @@ public sealed partial class SvgDevice
                         {
                             var setState = op == "gs" && sv.operands.Count >= 1 && sv.operands[0] is PdfName stateName
                                 && sv.extGStates.TryGetValue(stateName.Value, out var stateDict) ? stateDict : null;
-                            if (RenderSvgStateOperator(sv, usedBlendModes, op)) return;
-                            if (setState is not null) ApplySoftMask(sv, setState, resources, reader, depth, usedBlendModes);
+                            if (setState?.GetName("BM") is { } blend && blend != "Normal") _usedBlendModes.Add(blend);
+                            if (RenderSvgStateOperator(sv, op)) return;
+                            if (setState is not null) ApplySoftMask(sv, setState, resources, reader, depth);
                             break;
                         }
-                        case "Tf": case "Tc": case "Tw": case "Tz": case "Ts": case "Tr": case "BT": case "Td": case "TD": case "Tm": case "TL": case "T*": case "'": case "Tj": case "TJ":
+                        case "Tf": case "Tc": case "Tw": case "Tz": case "Ts": case "Tr": case "BT": case "ET": case "Td": case "TD": case "Tm": case "TL": case "T*": case "'": case "Tj": case "TJ":
                             if (RenderSvgTextOperator(sv, sb, reader, links, op)) return;
                             break;
                         case "rg": case "RG": case "g": case "G": case "k": case "K": case "cs": case "CS": case "sc": case "scn": case "SC": case "SCN":
-                            if (RenderSvgColorOperator(sv, resources, reader, op, depth, usedBlendModes)) return;
+                            if (RenderSvgColorOperator(sv, resources, reader, op, depth)) return;
                             break;
                         // --- Text show: " (set word+char spacing, next line, show) ---
                         case "\"":
@@ -70,18 +73,18 @@ public sealed partial class SvgDevice
                                 sv.gs.CharSpacing = Num(sv.operands[1]);
                                 sv.tlm = MulAffine(new[] { 1.0, 0, 0, 1, 0, -sv.gs.TextLeading }, sv.tlm);
                                 Array.Copy(sv.tlm, sv.tm, 6);
-                                ShowText(sb, sv.gs, sv.tm, new PdfObject[] { dqs }, reader, links);
+                                ShowText(sv, sb, new PdfObject[] { dqs }, reader, links);
                             }
                             break;
 
                         case "m": case "l": case "c": case "v": case "y": case "h": case "re": case "S": case "s": case "f": case "F": case "f*": case "B": case "B*": case "b": case "b*": case "n": case "W": case "W*": case "Do":
-                            if (RenderSvgPathOperator(sv, sb, resources, reader, depth, usedBlendModes, links, op)) return;
+                            if (RenderSvgPathOperator(sv, sb, resources, reader, depth, links, op)) return;
                             break;
                         case "sh":
                             RenderShadingOperator(sv, sb, resources, reader);
                             break;
                         case "BI":
-                            SkipInlineImage(sv.lexer);
+                            RenderInlineImage(sv, sb, resources, reader, links);
                             sv.operands.Clear();
                             continue;
                     }
@@ -101,15 +104,19 @@ public sealed partial class SvgDevice
     /// char/word spacing, TJ adjustments), and emits a single &lt;text&gt; element.
     /// Horizontal upright runs get per-glyph absolute x positions; rotated runs get a
     /// matrix() transform (y-column negated so glyphs render upright; the importer
-    /// negates it back).
+    /// negates it back). A Type 3 font's glyphs are drawn from their glyph procedures
+    /// instead, as the shapes they paint.
     /// </summary>
-    private static void ShowText(StringBuilder sb, GState gs, double[] tm,
-        PdfObject[] items, PdfReader reader, List<LinkRect>? links)
+    private void ShowText(SvgRenderState sv, StringBuilder sb, PdfObject[] items, PdfReader reader, List<LinkRect>? links)
     {
+        var gs = sv.gs;
+        var tm = sv.tm;
         var fs = gs.FontSize;
         var th = gs.HorizScale;
         var isCid = gs.Metrics?.IsCid ?? (gs.FontDict?.GetName("Subtype") == "Type0");
         var step = isCid ? 2 : 1;
+        var type3 = gs.FontDict is { } font && font.GetName("Subtype") == "Type3" ? Type3FontOf(font, reader) : null;
+        var paints = TextModePaintsFill(gs.RenderMode) || TextModePaintsStroke(gs.RenderMode);
 
         // One <text> element is emitted per TJ string segment — kerning
         // adjustments between segments only move the pen.
@@ -131,29 +138,37 @@ public sealed partial class SvgDevice
             for (var i = 0; i + step - 1 < bytes.Length; i += step)
             {
                 var code = isCid ? ((bytes[i] << 8) | bytes[i + 1]) : bytes[i];
-                var seg = isCid ? new[] { bytes[i], bytes[i + 1] } : new[] { bytes[i] };
-                var glyph = gs.FontDict is not null
-                    ? Text.TextAbsorber.DecodeStringPublic(seg, gs.ToUnicode, gs.FontDict, reader)
-                    : Compat.Latin1.GetString(seg);
-                // A glyph whose decode is empty or XML-invalid (unmapped codes often
-                // carry U+FFFF from a bfrange to FFFF) still occupies a slot on the
-                // line. Substitute the PUA char U+A880 — the "SVG space" — so the
-                // character count stays aligned with the x list.
-                if (gs.Face is not null) glyph = gs.Face.TextFor(code, glyph);
-                glyph = EscapeXml(glyph);
-                if (glyph.Length == 0 && gs.FontDict is not null)
-                    glyph = "ꢀ";
-
                 // Device matrix for this glyph: [fs*th 0 0 fs 0 rise] × tm × ctm
                 var trm = MulAffine(new[] { fs * th, 0, 0, fs, 0, gs.TextRise },
                     MulAffine(tm, gs.Ctm));
-                firstDevice ??= trm;
-                if (glyph.Length > 0)
+                if (type3 is not null)
                 {
-                    // Multi-char decodes (ligature expansions) get one position for the
-                    // first char; SVG flows the rest after it with natural advances.
-                    xs.Add(trm[4]);
-                    text.Append(glyph);
+                    if (paints) DrawType3Glyph(sv, sb, type3, code, trm, reader, links);
+                }
+                else
+                {
+                    var seg = isCid ? new[] { bytes[i], bytes[i + 1] } : new[] { bytes[i] };
+                    var glyph = gs.FontDict is not null
+                        ? Text.TextAbsorber.DecodeStringPublic(seg, gs.ToUnicode, gs.FontDict, reader)
+                        : Compat.Latin1.GetString(seg);
+                    // A glyph whose decode is empty or XML-invalid (unmapped codes often
+                    // carry U+FFFF from a bfrange to FFFF) still occupies a slot on the
+                    // line. Substitute the PUA char U+A880 — the "SVG space" — so the
+                    // character count stays aligned with the x list; the face draws it as nothing.
+                    if (TextModeClips(gs.RenderMode)) AddToTextClip(sv, code, glyph, trm);
+                    if (gs.Face is not null) glyph = gs.Face.TextFor(code, glyph, gs.Metrics?.GetWidth(code));
+                    glyph = EscapeXml(glyph);
+                    if (glyph.Length == 0 && gs.FontDict is not null)
+                        glyph = gs.Face?.BlankSlot() ?? "ꢀ";
+
+                    firstDevice ??= trm;
+                    if (glyph.Length > 0)
+                    {
+                        // Multi-char decodes (ligature expansions) get one position for the
+                        // first char; SVG flows the rest after it with natural advances.
+                        xs.Add(trm[4]);
+                        text.Append(glyph);
+                    }
                 }
 
                 var w = gs.Metrics is not null
@@ -165,11 +180,73 @@ public sealed partial class SvgDevice
 
             if (text.Length == 0 || firstDevice is null) continue;
             // Invisible and clip-only text: the pen has advanced, nothing is painted.
-            if (!TextModePaintsFill(gs.RenderMode) && !TextModePaintsStroke(gs.RenderMode)) continue;
+            if (!paints) continue;
 
             EmitTextRun(sb, gs, tm, firstDevice, xs, text.ToString(), links);
         }
     }
+
+    /// <summary>Draw one glyph of a Type 3 font (PDF 32000-1 §9.6.5): its glyph procedure runs as content through the
+    /// font matrix and the glyph's place on the page, in the state that shows it - a glyph describing only its shape
+    /// is painted in the text's colour, inside whatever clips the text - as the page renderers draw it. A code
+    /// naming no procedure draws nothing.
+    /// The glyph is drawn once per page and paint in glyph space, as a definition each showing uses through its place:
+    /// drawn out at every showing, a manual set in a bitmap font wrote a picture per letter and grew ten times.
+    /// A glyph shown in a pattern is drawn out where it stands, the pattern being placed in the page's space.</summary>
+    private void DrawType3Glyph(SvgRenderState sv, StringBuilder sb, Type3Font font, int code, double[] textToDevice,
+        PdfReader reader, List<LinkRect>? links)
+    {
+        if (sv.depth >= MaxXObjectDepth || font.Procedure(code, reader) is not { Length: > 0 } procedure) return;
+        var glyphToDevice = MulAffine(font.Matrix, textToDevice);
+        var gs = sv.gs;
+        if (gs.FillIsPattern || gs.FillPaint is not null)
+        {
+            var glyphGs = gs.Clone();
+            glyphGs.Ctm = glyphToDevice;
+            RenderToSvg(procedure, font.Resources ?? sv.resources, reader, sb, sv.depth + 1, glyphGs, links);
+            return;
+        }
+        var id = Type3GlyphDefinition(sv, font, code, procedure, reader);
+        var (x, y) = Apply(glyphToDevice, 0, 0);
+        var link = LinkAt(links, x, y);
+        if (link is not null) sb.Append($"<a xlink:href=\"{EscapeXml(link.Uri)}\" target=\"_blank\" >");
+        // The clip and the soft mask are the page's: they go on a group around the use, outside the glyph's space.
+        var shading = ClipAttribute(gs);
+        if (shading.Length > 0) sb.Append($"<g{shading}>");
+        var m = glyphToDevice;
+        sb.Append($"<use xlink:href=\"#{id}\" transform=\"matrix({F(m[0])} {F(m[1])} {F(m[2])} {F(m[3])} {F(m[4])} {F(m[5])})\" />");
+        if (shading.Length > 0) sb.Append("</g>");
+        if (link is not null) sb.Append("</a>");
+        sb.AppendLine();
+    }
+
+    /// <summary>The id of the page's definition of a Type 3 glyph in the paint it is shown in, drawn into the page's
+    /// definitions the first time it is shown: the glyph's procedure in glyph space, unclipped.</summary>
+    private string Type3GlyphDefinition(SvgRenderState sv, Type3Font font, int code, byte[] procedure, PdfReader reader)
+    {
+        var gs = sv.gs;
+        var resources = font.Resources ?? sv.resources;
+        var key = (font, code, resources, Type3GlyphPaint(gs));
+        if (_type3Glyphs.TryGetValue(key, out var id)) return id;
+        id = $"t3g{_type3Glyphs.Count + 1}";
+        _type3Glyphs[key] = id;
+        var glyphGs = gs.Clone();
+        glyphGs.Ctm = (double[])Identity.Clone();
+        glyphGs.ClipId = null;
+        glyphGs.MaskId = null;
+        var content = new StringBuilder();
+        RenderToSvg(procedure, resources, reader, content, sv.depth + 1, glyphGs, null);
+        _type3GlyphDefs.Append($"<g id=\"{id}\">").Append(content).AppendLine("</g>");
+        return id;
+    }
+
+    /// <summary>What of the state showing a Type 3 glyph its procedure paints with: the colours and alphas, the pen
+    /// and the blend mode. Two showings in the same paint share one definition.</summary>
+    private static string Type3GlyphPaint(GState gs) =>
+        FormatOpaqueHex(gs.FillR, gs.FillG, gs.FillB) + " " + F(gs.FillAlpha) + " "
+        + FormatOpaqueHex(gs.StrokeR, gs.StrokeG, gs.StrokeB) + " " + F(gs.StrokeAlpha) + " "
+        + F(gs.LineWidth) + " " + gs.LineCap + " " + gs.LineJoin + " " + string.Join(",", gs.DashArray.Select(F)) + " "
+        + F(gs.DashPhase) + " " + gs.BlendMode;
 
     // Text rendering modes (PDF 32000-1 table 106): 0 fill, 1 stroke, 2 fill and stroke,
     // 3 invisible; 4 to 7 the same four, each adding the glyphs to the clip.
@@ -237,9 +314,21 @@ public sealed partial class SvgDevice
             var link = IsBlankRun(text) ? null : LinkAt(links,
                 (xs.Min() + xs.Max() + size * 0.5) / 2.0, d[5] - size / 2.0);
             style.Append($"font-size:{FD(size)}px;");
-            var xList = string.Join(" ", xs.Select(FD));
+            // Type scaled across - a horizontal scaling (Tz), a text matrix wider than it is tall - keeps its width: the
+            // run is scaled about its origin and its glyphs are placed in that scaled space, where it was drawn at its
+            // height's width and condensed figures ran into each other.
+            var scale = d[0] / size;
+            var scaled = Math.Abs(scale - 1) > HorizontalScaleTolerance;
+            var x0 = d[4];
+            var xList = scaled ? string.Join(" ", xs.Select(x => FD(x0 + (x - x0) / scale))) : string.Join(" ", xs.Select(FD));
+            var transform = scaled ? $" transform=\"matrix({F(scale)} 0 0 1 {F(x0 * (1 - scale))} 0)\"" : "";
+            // The clip is in page space: a run with a transform of its own carries it on a wrapping group.
+            var clip = ClipAttribute(gs);
+            var groupClip = scaled && clip.Length > 0;
             if (link is not null) sb.AppendLine($"<a xlink:href=\"{EscapeXml(link.Uri)}\" target=\"_blank\" >");
-            sb.AppendLine($"<text{ClipAttribute(gs)} x=\"{xList}\" y=\"{FD(d[5])}\"{SpaceAttribute(text)} style=\"{style}\">{text}</text>");
+            if (groupClip) sb.AppendLine($"<g{clip}>");
+            sb.AppendLine($"<text{(groupClip ? "" : clip)}{transform} x=\"{xList}\" y=\"{FD(d[5])}\"{SpaceAttribute(text)} style=\"{style}\">{text}</text>");
+            if (groupClip) sb.AppendLine("</g>");
             if (link is not null) sb.AppendLine("</a>");
         }
         else
@@ -263,6 +352,11 @@ public sealed partial class SvgDevice
             if (link is not null) sb.AppendLine("</a>");
         }
     }
+
+    /// <summary>How far a run's width may stray from its height's before it is drawn scaled across. Each glyph has its
+    /// own x, so the scale changes only the glyphs' own width: within a hundredth of it nothing visible changes, and the
+    /// run stays plain markup.</summary>
+    private const double HorizontalScaleTolerance = 0.01;
 
     /// <summary>The run's font-family list: the page's web font first when the font has one, the
     /// generic family after it for any character the face does not carry.</summary>

@@ -55,12 +55,8 @@ public sealed partial class PdfSigner
             sa.catalogDict.Set("Perms", perms);
         }
 
-        if (sa.options.UseLtv)
-        {
-            sa.offsets[sa.dssCertObjNum] = sa.ms.Position;
-            WriteStreamObject(sa.ms, sa.dssCertObjNum, BuildCertStreamDict(sa.certificate.CertificateDer));
-            sa.catalogDict.Set("DSS", BuildDssDict(sa.dssCertObjNum));
-        }
+        if (sa.ltv is { } ltv)
+            sa.catalogDict.Set("DSS", WriteDss(sa.ms, sa.offsets, sa.dssFirstObjNum, ltv, sa.reader.ResolveDict(sa.catalogDict.Get("DSS"))));
 
         sa.offsets[sa.catalogObjNum] = sa.ms.Position;
         WriteIndirectObject(sa.ms, sa.catalogObjNum, sa.catalogDict);
@@ -168,6 +164,8 @@ public sealed partial class PdfSigner
         sa.sigFieldObjNum = sa.nextObj++;
         sa.acroFormObjNum = sa.nextObj++;
         sa.appearanceStreamObjNum = sa.nextObj++;
-        sa.dssCertObjNum = sa.options.UseLtv ? sa.nextObj++ : 0;
+        sa.ltv = sa.options.UseLtv ? LtvEvidence.Collect(sa.certificate.CertificateDer, sa.certificate.ChainDer, sa.options.RevocationTimeoutMs) : null;
+        sa.dssFirstObjNum = sa.nextObj;
+        sa.nextObj += sa.ltv?.Count ?? 0;
     }
 }

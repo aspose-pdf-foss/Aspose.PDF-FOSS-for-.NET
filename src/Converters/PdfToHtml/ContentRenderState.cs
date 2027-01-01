@@ -99,6 +99,9 @@ private sealed class ContentRenderState
     // Constant-alpha group (/ca < 1 via gs): emitted as <g opacity="v"> around the
     // painted content, scoped to the q…Q that set it — like the soft-mask group.
     public bool opacityGroupOpen;
+    // The content being read is a form its invoker drew translucent, blended or through a soft
+    // mask: nothing it paints replaces what lies under it.
+    public bool drawnThroughSomething;
     public int opacityOpenClipDepth;
     public double opacityGroupValue;
     // TrySaveTextUnderliningAndStrikeoutingInCss: horizontal hairlines (stroked

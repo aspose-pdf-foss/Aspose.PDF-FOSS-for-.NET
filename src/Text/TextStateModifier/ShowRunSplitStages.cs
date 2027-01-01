@@ -11,7 +11,7 @@ internal sealed partial class TextStateModifier
     /// character count they show between them. The list is null when the array holds
     /// anything this rewrite cannot address byte-for-byte.</summary>
     private static (List<(bool isString, int start, int end, int charStart, int charLen)>? items, int chars) ScanTjItems(
-        byte[] original, int arrStart, int arrEnd, Dictionary<int, string>? toUnicode)
+        byte[] original, int arrStart, int arrEnd, Dictionary<int, string>? toUnicode, ShowCodespace? codes)
     {
         var chars = 0;
         var items = new List<(bool isString, int start, int end, int charStart, int charLen)>();
@@ -39,7 +39,7 @@ internal sealed partial class TextStateModifier
                     if (itemEnd - 1 - (innerStart + 1) != bytes.Length) return (null, 0);
                     for (int i = innerStart + 1; i < itemEnd - 1; i++)
                         if (original[i] is 0x5C or 0x28 or 0x29) return (null, 0);   // backslash, ( , )
-                    var decodedItem = DecodeTextString(bytes, toUnicode);
+                    var decodedItem = DecodeTextString(bytes, toUnicode, codes);
                     if (decodedItem.Length != bytes.Length) return (null, 0);
                     items.Add((true, innerStart + 1, itemEnd - 1, chars, bytes.Length));
                     chars += bytes.Length;

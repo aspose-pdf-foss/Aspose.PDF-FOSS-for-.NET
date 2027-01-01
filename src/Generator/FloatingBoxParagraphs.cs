@@ -32,6 +32,7 @@ public partial class FloatingBox : BaseParagraph
                 : Table.DrawHtmlEngineFragment(bx.builder, bx.page, htmlChild.HtmlContent,
                     bx.contentX, bx.contentY, ContentWidth());
             if (consumed is { } usedH) bx.contentY -= usedH;
+            else FlowHtmlChildAsBody(bx, htmlChild);
         }
         else if (paragraph is Table table)
         {
@@ -61,6 +62,20 @@ public partial class FloatingBox : BaseParagraph
         if (document.LayoutBandFragment(child, bx.page, bx.contentX, right, bx.contentY) is not { } spent) return false;
         bx.contentY -= spent;
         return true;
+    }
+
+    /// <summary>An HTML child neither the band flow nor the HTML engine's cell family sets - a table, centred
+    /// lines, a sheet of its own - is laid out as the page body lays such a fragment out, in the box's content
+    /// area. It was dropped: a header box of a centred title over a table's heading row drew nothing.</summary>
+    private void FlowHtmlChildAsBody(FloatingBoxBuildState bx, HtmlFragment child)
+    {
+        if (bx.page.OwnerDocument is not { } document) return;
+        bx.builder.RestoreState();
+        bx.page.AddContentStream(bx.builder.Build());
+        bx.builder = new ContentStreamBuilder();
+        bx.builder.SaveState();
+        var right = bx.page.LayoutFrameWidth - bx.contentX - ContentWidth();
+        bx.contentY -= document.LayoutBoxFragment(child, bx.page, bx.contentX, right, bx.contentY);
     }
 
     /// <summary>A graph child draws with its top-left corner at the content cursor, over the box's

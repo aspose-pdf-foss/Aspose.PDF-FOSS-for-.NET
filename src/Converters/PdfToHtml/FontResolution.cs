@@ -45,6 +45,8 @@ public sealed partial class PdfToHtmlConverter
         /// code → gid → hmtx), for ligature-component measuring.</summary>
         public Func<int, double?>? ProgramCharAdvMilli { get; init; }
         public bool IsCidFont { get; init; }
+        /// <summary>The font writes top to bottom: its origin distance and advance; null for a horizontal font.</summary>
+        public VerticalMetrics? Vertical { get; init; }
         /// <summary>A Type3 face: its glyphs are content-stream procedures, not a
         /// program a browser can be handed, so the text drawn with it is only ever a
         /// best-effort transcription.</summary>

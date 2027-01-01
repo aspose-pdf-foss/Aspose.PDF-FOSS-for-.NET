@@ -76,6 +76,9 @@ public sealed class AttributeName
         Value = value;
     }
 
+    /// <summary>Vertical writing: lines run from the top down and follow one another from right to left.</summary>
+    internal static readonly AttributeName WritingMode_TbRl = new(AttributeKey.WritingMode, "TbRl");
+
     public static readonly AttributeName Placement_Block = new(AttributeKey.Placement, "Block");
     public static readonly AttributeName Placement_Inline = new(AttributeKey.Placement, "Inline");
     public static readonly AttributeName Placement_Before = new(AttributeKey.Placement, "Before");

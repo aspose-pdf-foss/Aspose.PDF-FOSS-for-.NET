@@ -364,21 +364,21 @@ public partial class ImageXObject
     /// <summary>
     /// Save the image to a stream as JPEG: <c>XImage.Save(Stream)</c> emits a
     /// JFIF-tagged JPEG for the base image.
-    /// Source JPEGs are streamed out verbatim so their JFIF density survives;
-    /// other formats are re-encoded to JPEG from the base colour plane. A soft
-    /// mask is a separate image XObject and is not composited
-    /// here. Because JFIF density is an integer dots-per-inch, a resolution
-    /// set on the round-tripped bitmap round-trips exactly — a PNG's
+    /// Source JPEGs are streamed out verbatim so their JFIF density survives - unless their samples are
+    /// pre-blended against a soft mask's matte, when the picture is re-encoded as it lies on white
+    /// paper; other formats are re-encoded to JPEG. Because JFIF density is an
+    /// integer dots-per-inch, a resolution set on the round-tripped bitmap round-trips exactly — a PNG's
     /// pixels-per-metre pHYs cannot represent e.g. 200 dpi without rounding.
     /// </summary>
     public void Save(Stream output)
     {
-        if (IsJpeg)
+        var onWhite = MaskedOnWhite();
+        if (IsJpeg && onWhite is null)
         {
             output.Write(JpegCodestream);
             return;
         }
-        if (GetPixelSource() is { } getter)
+        if ((onWhite ?? GetPixelSource()) is { } getter)
         {
             var (g2, w2, h2) = CapHugeImage(getter, Width, Height);
             output.Write(IO.JpegEncoderImpl.Encode(g2, w2, h2, 95));
@@ -400,12 +400,13 @@ public partial class ImageXObject
         var fmtGuid = format?.Guid ?? System.Drawing.Imaging.ImageFormat.Png.Guid;
         if (fmtGuid == System.Drawing.Imaging.ImageFormat.Jpeg.Guid)
         {
-            if (IsJpeg)
+            var onWhite = MaskedOnWhite();
+            if (IsJpeg && onWhite is null)
             {
                 output.Write(JpegCodestream);
                 return;
             }
-            var getter = GetPixelSource();
+            var getter = onWhite ?? GetPixelSource();
             if (getter is not null)
             {
                 var (g2, w2, h2) = CapHugeImage(getter, Width, Height);
@@ -420,7 +421,7 @@ public partial class ImageXObject
                 Aspose.Pdf.Devices.CompressionType.LZW);
             return;
         }
-        if (fmtGuid == System.Drawing.Imaging.ImageFormat.Bmp.Guid && GetPixelSource() is { } bmpPixel)
+        if (fmtGuid == System.Drawing.Imaging.ImageFormat.Bmp.Guid && (MaskedOnWhite() ?? GetPixelSource()) is { } bmpPixel)
         {
             output.Write(Aspose.Pdf.Devices.BmpDevice.EncodeBmp(Rgba(bmpPixel), Width, Height));
             return;

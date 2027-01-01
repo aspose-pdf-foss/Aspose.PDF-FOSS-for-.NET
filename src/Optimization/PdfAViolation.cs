@@ -43,4 +43,18 @@ internal sealed class PdfAViolation
     /// <summary>How the problem is reported. Only <see cref="PdfAProblemSeverity.Error"/>
     /// fails the verdict.</summary>
     public PdfAProblemSeverity Severity { get; init; } = PdfAProblemSeverity.Error;
+
+    /// <summary>The same problem, filed as one the conversion repairs.</summary>
+    internal PdfAViolation Repaired() => new()
+    {
+        Rule = Rule,
+        Description = Description,
+        PageNumber = PageNumber,
+        Clause = Clause,
+        Convertable = true,
+        ObjectId = ObjectId,
+        Code = Code,
+        Section = Section,
+        Severity = Severity,
+    };
 }

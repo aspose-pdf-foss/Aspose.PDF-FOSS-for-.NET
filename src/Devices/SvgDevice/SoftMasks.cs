@@ -20,7 +20,7 @@ public sealed partial class SvgDevice
     /// element shaped by it painted its whole extent.
     /// </summary>
     private void ApplySoftMask(SvgRenderState sv, PdfDictionary extGState, PdfDictionary? resources, PdfReader reader,
-        int depth, ISet<string> usedBlendModes)
+        int depth)
     {
         var smask = reader.Resolve(extGState.Get("SMask"));
         if (smask is PdfName)
@@ -45,7 +45,7 @@ public sealed partial class SvgDevice
         _masks[(group, space)] = id;
         var content = new StringBuilder();
         var maskGs = new GState { Ctm = (double[])sv.gs.Ctm.Clone(), PatternBase = (double[])sv.gs.Ctm.Clone() };
-        RenderForm(group, resources, reader, content, depth + 1, maskGs, usedBlendModes, null);
+        RenderForm(group, resources, reader, content, depth + 1, maskGs, null);
         _gradientDefs.Append($"<mask id=\"{id}\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{F(_pageWidth)}\" " +
             $"height=\"{F(_pageHeight)}\" color-interpolation=\"sRGB\">");
         if (BackdropGrey(reader.Resolve(mask.Get("BC")) as PdfArray) is { } backdrop and > 0)

@@ -16,6 +16,7 @@ internal static partial class HtmlToPdfConverter
         public double Adv, Above, Below;
         public double X;                                        // pen offset in its line, set at flush
         public bool IsSpace, IsBreak, IsSpacer, VAlignTop;
+        public bool BreakAfter;                                 // a piece of a word ending in a hyphen: the line may break after it
         public FbBox? Box;
         public FbInlineFrame? Frame;                            // a spacer at a framed element's start or end (FloatBoxInlineFrame.cs)
         public bool FrameStart, FrameEnd;
@@ -89,9 +90,28 @@ internal static partial class HtmlToPdfConverter
             while (j < text.Length && text[j] != ' ') j++;
             var word = text[i..j];
             if (st.Own is { } own && FbFaceLacksGlyphs(own, word)) FbAddFallbackSegments(fb, run, word, st, own, above, below);
-            else run.Add(new FbItem { Text = word, St = st, Adv = FbMeasure(st, word), Above = above, Below = below });
+            else FbAddWord(run, word, st, above, below);
             i = j;
         }
+    }
+
+    /// <summary>A word goes to the run whole, or - when it holds a hyphen between two letters or digits
+    /// (`mutual-fund`, a long address, a dialled number) - as the pieces a line may break between, each
+    /// ending in its hyphen, as a browser breaks it. The pieces' advances are differences of the word's own running width, so a word no line
+    /// breaks is as wide, and is set, as it was whole.</summary>
+    private static void FbAddWord(List<FbItem> run, string word, FbStyle st, double above, double below)
+    {
+        var from = 0;
+        var before = 0.0;
+        for (var k = 1; k + 1 < word.Length; k++)
+        {
+            if (word[k] != '-' || !char.IsLetterOrDigit(word[k - 1]) || !char.IsLetterOrDigit(word[k + 1])) continue;
+            var upTo = FbMeasure(st, word[..(k + 1)]);
+            run.Add(new FbItem { Text = word[from..(k + 1)], St = st, Adv = upTo - before, Above = above, Below = below, BreakAfter = true });
+            from = k + 1;
+            before = upTo;
+        }
+        run.Add(new FbItem { Text = word[from..], St = st, Adv = FbMeasure(st, word) - before, Above = above, Below = below });
     }
 
     private static bool FbRunHasContent(List<FbItem> run)
@@ -187,7 +207,7 @@ internal static partial class HtmlToPdfConverter
             var needed = it.Adv + (dashStaysWithWord ? FbTrailingDashAdvance(items, i) : 0) + FbUnspacedTailAdvance(items, i);
             // (text set against text with no space between - `9.9<span>%</span>` - offers no break: the piece
             // goes down whole, or overflows whole)
-            var unspaced = i > pos && FbIsText(items[i - 1]) && FbIsText(it);
+            var unspaced = i > pos && FbIsText(items[i - 1]) && FbIsText(it) && !items[i - 1].BreakAfter;
             if (!nowrap && end > pos && !unspaced && x + needed > lineW + FbEpsilon && it.Text != FbSpacedDash) break;
             x += it.Adv;
             end = i + 1;
@@ -205,7 +225,8 @@ internal static partial class HtmlToPdfConverter
     {
         var adv = 0.0;
         if (!FbIsText(items[word])) return adv;
-        for (var i = word + 1; i < items.Count && FbIsText(items[i]); i++) adv += items[i].Adv;
+        // (up to the next place the line may break: a piece that ends in a word's hyphen carries no tail)
+        for (var i = word + 1; i < items.Count && FbIsText(items[i]) && !items[i - 1].BreakAfter; i++) adv += items[i].Adv;
         return adv;
     }
 

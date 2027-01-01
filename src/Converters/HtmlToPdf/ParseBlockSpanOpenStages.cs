@@ -81,6 +81,16 @@ internal static partial class HtmlToPdfConverter
                         pb.blockSpanDepths.Push(pb.spanDepth);
                         break;
                     }
+            // (a rule reaching the span through the elements above it - `blockquote span { display: block }`,
+            // a quotation's attribution - makes it a block box on every flow: its own line, the next line after it)
+            if ((pb.blockSpanDepths.Count == 0 || pb.blockSpanDepths.Peek() != pb.spanDepth)
+                && pb.css is not null && !tok.IsSelfClosing && ContextRulesDisplayBlock(pb, tok) is { } blockRules)
+            {
+                var blocksBefore = pb.blocks.Count;
+                Flush(pb, pb.controlBoxes, pb.uaBlockRhythm, pb.articleRhythm, pb.spanPtTypography, pb.styleStack.Peek());
+                pb.blockSpanDepths.Push(pb.spanDepth);
+                StyleContextBlockSpan(pb, blockRules, pb.blocks.Count > blocksBefore);
+            }
             // Inline-block title column (quirks CSS-run docs): the span's
             // class rule declares display:inline-block with a width — its
             // text becomes its own run, closed off from what preceded it.

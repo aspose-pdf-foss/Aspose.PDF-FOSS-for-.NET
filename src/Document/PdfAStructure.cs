@@ -115,8 +115,8 @@ public sealed partial class Document
         Walk(structRoot, 0);
     }
 
-    /// <summary>The content problems a conversion reports - the implementation limits of parts 1 and 2, a shown
-    /// .notdef glyph in parts 2 and 3 - found the same way for a validation, which changes nothing. The .notdef
+    /// <summary>The content problems a conversion reports - the implementation limits, a shown .notdef glyph, the
+    /// overprint mode and the metadata of objects in parts 2 and 3 - found the same way for a validation, which changes nothing. The .notdef
     /// shows are the conversion's to settle: once it has run on this document, what it left of them (a show that
     /// mixes CID 0 with visible text) stands as its repaired state, as the cross-reference rule does.</summary>
     internal List<PdfAViolation> ReportContentProblems(string part)
@@ -124,6 +124,7 @@ public sealed partial class Document
         var log = new List<PdfAViolation>();
         if (part is "1" or "2") CheckImplementationLimits(log, part, repairReals: false);
         if (part is "2" or "3" && !PdfAConversionApplied) ReportNotdefGlyphReferences(log, rememberFonts: false);
+        ApplyContentRules(part, log, repair: false, cutStrings: true);
         return log;
     }
 
@@ -348,8 +349,7 @@ public sealed partial class Document
         byte[] data;
         try { data = _reader.DecodeStream(stream, stream.ObjectNumber, stream.Generation); }
         catch { return; }
-        if (pdfOnly && (data.Length < 5 || data[0] != (byte)'%' || data[1] != (byte)'P'
-            || data[2] != (byte)'D' || data[3] != (byte)'F')) return;
+        if (pdfOnly && !IsPdfPayload(data)) return;
         var name = (_reader.Resolve(fs.Get("UF")) as PdfString)?.ToText()
             ?? (_reader.Resolve(fs.Get("F")) as PdfString)?.ToText() ?? "attachment.pdf";
         var desc = (_reader.Resolve(annotDict.Get("Contents")) as PdfString)?.ToText();
@@ -390,74 +390,6 @@ public sealed partial class Document
         if (_reader.Resolve(ocProps.Get("Configs")) is PdfArray configs)
             foreach (var c in configs)
                 CheckConfig(c);
-    }
-
-    private void ConvertEmbeddedPdfAttachmentsToPdfA2B(PdfFormatConversionOptions options, bool strip)
-    {
-        var names = _reader.ResolveDict(_reader.Catalog.Get("Names"));
-        var efTree = names is not null ? _reader.ResolveDict(names.Get("EmbeddedFiles")) : null;
-        var arr = efTree is not null ? _reader.Resolve(efTree.Get("Names")) as PdfArray : null;
-        if (arr is null) return;
-
-        for (var i = arr.Count - 2; i >= 0; i -= 2)
-        {
-            var fsDict = ResolveFileSpecification(arr[i + 1]);
-            var ef = fsDict is null ? null : _reader.ResolveDict(fsDict.Get("EF"));
-            var stream = ef is null ? null : _reader.ResolveStream(ef.Get("F"));
-            if (stream is null) continue;
-
-            byte[] data;
-            try { data = _reader.DecodeStream(stream, stream.ObjectNumber, stream.Generation); }
-            catch { continue; }
-            if (data.Length < 5 || data[0] != (byte)'%' || data[1] != (byte)'P'
-                || data[2] != (byte)'D' || data[3] != (byte)'F')
-            {
-                // ISO 19005-2 §6.8/§6.9 allows only PDF/A attachments; a non-PDF
-                // payload (image, data file, …) can't be made compliant. The log
-                // carries the clause-6.8 error either way; ConvertErrorAction.Delete
-                // removes the entry (2 array slots: name string + filespec) and the
-                // conversion proceeds, while None keeps the file and the conversion
-                // reports failure (the violation is unconvertable then).
-                var entryName = (arr[i] as PdfString)?.ToText()
-                    ?? (_reader.Resolve(arr[i]) as PdfString)?.ToText() ?? string.Empty;
-                options.ConversionLog.Add(new Optimization.PdfAViolation
-                {
-                    Rule = "EmbeddedFileNotPdfA",
-                    Clause = "6.8",
-                    Description = $"Embedded file '{entryName}' can not be converted to PDF/A",
-                    Convertable = strip,
-                });
-                if (strip)
-                {
-                    arr.RemoveAt(i + 1);
-                    arr.RemoveAt(i);
-                    _embeddedFiles = null; // collection re-materialises from the tree
-                }
-                continue;
-            }
-
-            try
-            {
-                using var src = new MemoryStream(data);
-                using var child = new Document(src);
-                var childOpts = new PdfFormatConversionOptions(
-                    Stream.Null, PdfFormat.PDF_A_2B, ConvertErrorAction.Delete);
-                if (!child.Convert(childOpts)) continue;
-                using var outMs = new MemoryStream();
-                child.Save(outMs);
-                var newBytes = outMs.ToArray();
-
-                stream.ReplaceData(newBytes);
-                stream.Dict.Remove("Filter");
-                stream.Dict.Remove("DecodeParms");
-                stream.Dict.Set("Length", new PdfInteger(newBytes.Length));
-                stream.DoNotCompress = true;
-                var prms = _reader.ResolveDict(stream.Dict.Get("Params"));
-                prms?.Set("Size", new PdfInteger(newBytes.Length));
-                prms?.Remove("CheckSum");
-            }
-            catch { /* best-effort: leave the attachment as-is */ }
-        }
     }
 
     /// <summary>Write the ZUGFeRD 1.0 XMP extension schema — the invoice-identification
@@ -623,6 +555,35 @@ public sealed partial class Document
             if (subFilter is "adbe.pkcs7.sha1" or "adbe.x509.rsa_sha1")
                 field.Dict.Remove("V");
         }
+    }
+
+    /// <summary>True when the document has a structure of its own: a structure tree whose elements
+    /// tag some content (a marked-content sequence or an object), or one being written through its
+    /// tagged content. A tree of bare elements that own nothing structures nothing.</summary>
+    private bool HasStructureElements()
+    {
+        if (_taggedContent is not null) return true;
+        var root = _reader.ResolveDict(_reader.Catalog.Get("StructTreeRoot"));
+        if (root is null) return false;
+        var pending = new Stack<PdfObject?>();
+        var seen = new HashSet<PdfDictionary>(ReferenceEqualityComparer.Instance);
+        pending.Push(root.Get("K"));
+        while (pending.Count > 0)
+        {
+            switch (_reader.Resolve(pending.Pop()))
+            {
+                case PdfInteger:
+                    return true;
+                case PdfArray kids:
+                    foreach (var kid in kids) pending.Push(kid);
+                    break;
+                case PdfDictionary kid when seen.Add(kid):
+                    if (kid.GetName("Type") is "MCR" or "OBJR" || kid.Get("MCID") is not null) return true;
+                    pending.Push(kid.Get("K"));
+                    break;
+            }
+        }
+        return false;
     }
 
     private void RetagStructRootAsDocument()
@@ -889,8 +850,22 @@ public sealed partial class Document
         return false;
     }
 
+    /// <summary>The PDF/X output intent: exactly one per file (ISO 15930). A document that states
+    /// one keeps it unless the caller gives a profile or an intent of their own, which replaces it.</summary>
     private void AddPdfXOutputIntent(PdfFormatConversionOptions options)
     {
+        var callersOwn = options.OutputIntent is not null
+            || (options.IccProfileFileName is not null && File.Exists(options.IccProfileFileName));
+        if (_reader.Resolve(_reader.Catalog.Get("OutputIntents")) is PdfArray stated)
+        {
+            var pdfX = Enumerable.Range(0, stated.Count)
+                .Where(i => _reader.ResolveDict(stated[i])?.GetName("S") == "GTS_PDFX").ToList();
+            // The first the document states is kept, unless the caller's replaces it; later ones go.
+            var keep = pdfX.Count > 0 && !callersOwn ? 1 : 0;
+            for (var k = pdfX.Count - 1; k >= keep; k--) stated.RemoveAt(pdfX[k]);
+            if (keep == 1) return;
+        }
+
         var outputIntentDict = new PdfDictionary();
         outputIntentDict.Set("Type", new PdfName("OutputIntent"));
         outputIntentDict.Set("S", new PdfName("GTS_PDFX"));

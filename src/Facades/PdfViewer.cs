@@ -225,6 +225,7 @@ public partial class PdfViewer : IFacade
             AliasedVectorFills = RenderingOptions?.BarcodeOptimization ?? false,
             ConvertFontsToUnicodeTtf = RenderingOptions?.ConvertFontsToUnicodeTTF ?? false,
             PrintedPageImage = true,
+            ForPrinter = true,
         };
         var rgba = renderer.RenderPage(document.Pages[pageNumber], dpi);
         var bitmap = new Bitmap(rgba.Width, rgba.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -266,6 +267,8 @@ public partial class PdfViewer : IFacade
         {
             DefaultFontName = RenderingOptions?.DefaultFontName,
             ConvertFontsToUnicodeTtf = RenderingOptions?.ConvertFontsToUnicodeTTF ?? false,
+            ForPrinter = true,
+            PrintsSystemFontsAsText = RenderingOptions?.SystemFontsNativeRendering ?? false,
         };
         return renderer.TryRenderPageToGraphics(document.Pages[pageNumber], graphics, destination, dpi);
     }

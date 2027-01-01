@@ -415,6 +415,8 @@ public partial class Table
         // uniform LineHeight grid. CssContentH = the tallest such cell's summed box height.
         public HashSet<int>? CssCells;
         public double CssContentH;
+        // The row was cut where its lines' own boxes end: its later slices keep those boxes too.
+        public bool CutAtItsBoxes;
         // Max line count among NON-css cells — the uniform-grid height still applies to them.
         public int NonCssLineCount;
         // RowSpan grid mode (null otherwise): grid column → cell index starting there

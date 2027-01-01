@@ -123,6 +123,27 @@ public sealed class FormattedText
     /// face (facade stamp form BBox) need the original name.</summary>
     internal string? RequestedFontName { get; private set; }
 
+    /// <summary>Dresses the text in the face and size a stamp's bound text state names, for the time the stamp
+    /// is drawn; returns the face it had, for <see cref="RestoreFace"/>.</summary>
+    internal (string Name, string? Requested, double Size) TakeFace(string? fontName, float? fontSize)
+    {
+        var own = (FontName, RequestedFontName, FontSize);
+        if (!string.IsNullOrEmpty(fontName))
+        {
+            RequestedFontName = fontName;
+            FontName = NormalizeFontName(fontName!);
+        }
+        if (fontSize is > 0) FontSize = fontSize.Value;
+        return own;
+    }
+
+    internal void RestoreFace((string Name, string? Requested, double Size) face)
+    {
+        FontName = face.Name;
+        RequestedFontName = face.Requested;
+        FontSize = face.Size;
+    }
+
     /// <summary>Foreground (text) color.</summary>
     public Color ForegroundColor { get; set; } = Color.Black;
 

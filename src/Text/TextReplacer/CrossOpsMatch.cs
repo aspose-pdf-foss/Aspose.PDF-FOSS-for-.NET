@@ -27,6 +27,21 @@ public sealed partial class TextReplacer
              && IsAtTargetX(cx.textOps[rm.firstOp].TmTx, cx.textOps[rm.firstOp].TmTy,
                             cx.textOps[rm.firstOp].CtmA, cx.textOps[rm.firstOp].CtmC, cx.textOps[rm.firstOp].CtmTx));
 
+        if (rm.inTarget && rm.firstOp >= 0 && OnTargetBaseline && TargetLine is { Offset: { } offset })
+            rm.inTarget = Math.Abs(BaselineOffset(cx.textOps[rm.firstOp]) - offset) <= SameBaselineTolerance;
+
+        // Of the places on the line that read the same, the one that starts where the text asked for does.
+        if (rm.inTarget && rm.firstOp >= 0 && OccurrenceX is { } startX)
+        {
+            var first = cx.textOps[rm.firstOp];
+            var lead = LeadBytes(cx, first, rm.msIdx - first.CharStart);
+            var along = ShownAdvance(first.Bytes[..lead], first.FontDict, first.FontSize, first.Tc, first.Tw, cx.reader)
+                ?? Adv(cx, first, first.Bytes[..lead], own: false);
+            if (first.KernAt is { } kerns) along -= kerns.Where(k => k.byteIndex <= lead).Sum(k => k.amount) / 1000.0 * first.FontSize;
+            var (x, y) = (first.TmTx + along * first.TmA, first.TmTy + along * first.TmB);
+            rm.inTarget = Math.Abs(first.CtmA * x + first.CtmC * y + first.CtmTx - startX) <= TargetXTolerance;
+        }
+
         // Matches inside ONE operator belong to the per-op pass; cross-op only adds
         // value for spans covering multiple operators.
         if (rm.inTarget && rm.firstOp >= 0 && rm.lastOp >= 0 && rm.firstOp != rm.lastOp)

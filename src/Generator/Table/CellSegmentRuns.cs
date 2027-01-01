@@ -399,7 +399,7 @@ public partial class Table
             {
                 var srDict = ResolvePageFontDict(page);
                 var (srRes, srHex) = Type0FontEmbedder.Embed(
-                    srDict, run.Ttf, run.FontName ?? "Font", run.Text,
+                    srDict, run.Ttf, run.FontName ?? "Font", BidiReorderer.HebrewToVisual(run.Text),
                     stripSpacesInBaseFont: true);
                 builder.BeginText();
                 builder.SetFont(srRes, run.Size);

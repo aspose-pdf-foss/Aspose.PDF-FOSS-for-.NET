@@ -321,6 +321,7 @@ internal static partial class HtmlToPdfConverter
             || msoParagraphs || spanPtTypography || divBandBg || dwFlow || floatFlow
             || wordMail || wordExport || inlineEmphasisRuns);
         pb.tokens = Tokenize(html);
+        pb.labels = ControlLabels(pb.tokens);
 
         pb.blocks = new List<Block>();
         pb.currentText = new StringBuilder();

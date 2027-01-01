@@ -346,6 +346,7 @@ doc.Save("artwork.pdf");
 | `PageDevice` / `ImagePageDevice` | Page-level device bases                                 |
 | `IPageRenderer`             | Pluggable rendering backend                                  |
 | `SoftwarePageRenderer`      | Built-in pure-managed renderer (all platforms)               |
+| `ICanvasContext` / `CanvasRecording` | Drawing surface a page is played onto, and one that records the calls as text |
 | `GdiPlusPageRenderer`       | GDI+ renderer — `[SupportedOSPlatform("windows")]`           |
 | `RgbaBuffer`                | Raw RGBA pixel buffer                                        |
 | `Resolution`                | DPI resolution settings                                      |

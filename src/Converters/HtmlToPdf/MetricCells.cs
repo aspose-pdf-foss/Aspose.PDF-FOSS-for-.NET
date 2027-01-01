@@ -216,6 +216,7 @@ internal static partial class HtmlToPdfConverter
         // (a font tag the markup never closes has closed with the cell)
         ApplySerifCellInkFloor(mps, stdSerif);
         mps.fontStack.Clear();
+        mps.anchorInks.Clear();
         mps.firstInkSeen = false; mps.firstInkFs = null; mps.firstInkFace = null; mps.firstInkFore = null;
         // Two real sizes met on the cell line: keep the per-size segments
         // so the draw can honour them (a single size stays on the flat path).
@@ -357,6 +358,7 @@ internal static partial class HtmlToPdfConverter
         mps.rowVBottom = false;
         mps.rowTdBags = null;
         mps.rowClasses = null;
+        mps.rowElem = null;
     }
 
     /// <summary>Applies one matched class rule's declarations to a cell: font and colour

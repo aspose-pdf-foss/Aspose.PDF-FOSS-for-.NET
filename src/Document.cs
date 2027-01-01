@@ -127,6 +127,7 @@ public sealed partial class Document : IDisposable
     {
         get
         {
+            ThrowIfDisposed();
             if (_pages is null)
             {
                 _pages = new PageCollection(_reader);

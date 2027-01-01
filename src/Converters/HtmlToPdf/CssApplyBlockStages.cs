@@ -25,7 +25,11 @@ internal static partial class HtmlToPdfConverter
             case "h5": s.FontSize = 9.96; s.FontRes = "F2"; s.MarginTop = 14.9625; s.MarginBottom = 1.5225; break;
             case "h6": s.FontSize = 9; s.FontRes = "F2"; s.MarginTop = 15.2175; s.MarginBottom = 1.7775; break;
             case "p": s.MarginTop = 13.44; s.MarginBottom = 0; break;
-            case "blockquote": s.MarginTop = 13.44; s.MarginBottom = 0; s.LeftIndent += 30; break;
+            case "blockquote":
+                s.MarginTop = 13.44; s.MarginBottom = 0; s.LeftIndent += 30;
+                // (the UA indent is the quotation's own 40px margin-left, which a sheet's replaces)
+                s.OwnMarginLeftPt = 30;
+                break;
             case "ul":
             case "ol":
                 s.LeftIndent += 30; s.MarginTop = 13.44; s.MarginBottom = 0;

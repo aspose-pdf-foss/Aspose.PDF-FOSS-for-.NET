@@ -363,7 +363,9 @@ public sealed partial class Document
         // Only a Type1 face can give a show a verdict (see the state's note): a stream whose
         // fonts are all of other kinds has nothing to find and is not scanned.
         if (!fonts.Keys.Any(key => _reader.ResolveDict(fonts.Get(key)) is { } font
-                && (font.GetName("Subtype") is "Type1" or "MMType1" || _notdefCidFonts?.Contains(font) == true)))
+                && (_notdefTrueTypePass
+                    ? font.GetName("Subtype") == "TrueType"
+                    : font.GetName("Subtype") is "Type1" or "MMType1" || _notdefCidFonts?.Contains(font) == true)))
             return null;
 
         nd.encodings = new Dictionary<string, string?[]?>(StringComparer.Ordinal);

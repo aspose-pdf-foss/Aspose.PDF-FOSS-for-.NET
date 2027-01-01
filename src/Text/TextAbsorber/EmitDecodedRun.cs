@@ -8,7 +8,7 @@ namespace Aspose.Pdf.Text;
 public sealed partial class TextAbsorber
 {
     /// <summary>Show text: one decoded run seated on the grid and appended.</summary>
-    private void EmitDecodedRun(ExtractState xs, PdfString tjStr, string decoded, string fullDecoded, double width, double txClip, bool clipping)
+    private void EmitDecodedRun(ExtractState xs, PdfString tjStr, string decoded, string drawn, string fullDecoded, double width, double txClip, bool clipping)
     {
         // Before the line tracking: the run that opens a new logical line anchors that line, not this one.
         BreakAtBackwardJump(xs, xs.tmE + (txClip - xs.tlmX) * xs.tmAr);
@@ -104,8 +104,11 @@ public sealed partial class TextAbsorber
                     or TextExtractionOptions.TextFormattingMode.MemorySaving)
             && _text.Length > 0 && _text[^1] == ' ' && decoded.Length > 0 && decoded[0] == ' '
             && !RecentTextIsRtl())
+        {
             decoded = decoded.Substring(1);
-        RecordRunSpan(xs, tjStr, decoded, fullDecoded, txClip, clipping);
+            drawn = drawn.Substring(1);
+        }
+        RecordRunSpan(xs, tjStr, decoded, drawn, fullDecoded, txClip, clipping);
         if (!xs.tmRotated && xs.searchRect is null && !xs.rawInlineScripts
             && decoded.Trim().Length > 0)
             xs.dedupPrevOffset = _text.Length;

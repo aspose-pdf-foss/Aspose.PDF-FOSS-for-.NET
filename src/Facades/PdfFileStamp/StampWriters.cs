@@ -70,7 +70,17 @@ public sealed partial class PdfFileStamp
         }
     }
 
+    /// <summary>Draws a text stamp in the face and size of the text state bound to it, where one names them:
+    /// the bound state dresses the stamp's text as it gives it its colours and rendering mode.</summary>
     private static void ApplyTextStamp(Page page, Stamp stamp)
+    {
+        var text = stamp.LogoText!;
+        var own = text.TakeFace(stamp.TextState?.FontName, stamp.TextState?.ExplicitFontSize);
+        try { DrawTextStamp(page, stamp); }
+        finally { text.RestoreFace(own); }
+    }
+
+    private static void DrawTextStamp(Page page, Stamp stamp)
     {
         var ta = new TextStampApplyState();
         ta.page = page;
@@ -116,7 +126,16 @@ public sealed partial class PdfFileStamp
             PlaceRotatedBackgroundTextStamp(ta);
         }
         ta.sb.Append("Q\n");
-        AppendContent(ta.page, Encoding.ASCII.GetBytes(ta.sb.ToString()));
+        var drawn = Encoding.ASCII.GetBytes(ta.sb.ToString());
+        // A background stamp is drawn before the page's content, behind it; one over the content starts from
+        // the page's own space whatever matrix that content leaves set.
+        if (ta.stamp.IsBackground && ta.page.ContentStreamCount > 0)
+            ta.page.PrependContentStream(drawn);
+        else
+        {
+            ta.page.IsolateContentThatLeavesItsMatrix();
+            AppendContent(ta.page, drawn);
+        }
     }
 
     /// <summary>The stamp form's fonts and each line's shown string. Text the WinAnsi encoding spells is shown in the

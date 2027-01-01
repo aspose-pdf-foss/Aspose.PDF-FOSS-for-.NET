@@ -143,6 +143,8 @@ public partial class Table
         /// spacer the cell may collapse.</summary>
         public bool HtmlEngine;
         public Color? ForegroundColor;
+        /// <summary>The background its text fragment's state declares: a box behind the line's own text.</summary>
+        public Color? Background;
         public bool Bold;                // draw with the bold face of the table font
         /// <summary>An underline the paragraph's or the cell's text state declared: one
         /// rule under the drawn run, whatever the dialect.</summary>
@@ -313,6 +315,8 @@ public partial class Table
         public double TopY;
         public double Height;
         public int RowIndex;
+        /// <summary>A repeating header row drawn again at the top of a continuation page.</summary>
+        public bool Repeated;
     }
 
     /// <summary>A cell spanning multiple rows (RowSpan &gt; 1). Its background, border and

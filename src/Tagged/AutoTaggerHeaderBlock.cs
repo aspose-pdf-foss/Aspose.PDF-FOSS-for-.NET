@@ -13,6 +13,8 @@ internal static partial class AutoTagger
     // more than this many ems: a name centred over a column of figures narrower than it.
     private const double HeadingOverhangShare = 0.6;
     private const double HeadingOverhangEms = 2.0;
+    // ... further only when centred over the text of the column it ends at, within this many ems.
+    private const double CentredHeadingEms = 0.5;
     // A mark set in a size this share of the headings' or smaller, of at most MaxMarkChars, is a
     // note call between the headings, no heading.
     private const double HeadingMarkSizeShare = 0.8;
@@ -58,7 +60,7 @@ internal static partial class AutoTagger
                 }
                 continue;
             }
-            var block = HeaderBlock(t, pw.Tables, i, content);
+            var block = HeaderBlock(t, pw.Tables, i, content, pw.Rules, pw.RuledBoxes);
             if (block.Count == 0) continue;
             var rows = HeaderRows(block, t.colX);
             JoinRowsBetween(rows, t.colX);
@@ -114,6 +116,35 @@ internal static partial class AutoTagger
         return ruledCount;
     }
 
+    /// <summary>Whether a rule at <paramref name="at"/> is an edge of a ruled box standing beyond it - over it when
+    /// <paramref name="up"/>, under it else: the box's own edge (a row of cells over a band), no edge of a table it faces.</summary>
+    private static bool EdgeOfBoxBeyond(PageWork pw, double at, bool up)
+        => pw.RuledBoxes.Exists(b => up
+            ? Math.Abs(b.LLY - at) <= GridLineTolerance && b.URY > at + GridLineTolerance
+            : Math.Abs(b.URY - at) <= GridLineTolerance && b.LLY < at - GridLineTolerance);
+
+    /// <summary>Whether a rule drawn across from <paramref name="from"/> to <paramref name="to"/> stands between heights
+    /// <paramref name="low"/> and <paramref name="high"/>: one rule, or pieces of it drawn end to end at one height.</summary>
+    private static bool RuledAcross(List<PageContentScan.Rule> rules, double low, double high, double from, double to)
+        => rules.Where(r => r.Horizontal && r.Drawn && r.At > low && r.At < high).GroupBy(r => Math.Round(r.At)).Any(level => Spans(level, from, to));
+
+    /// <summary>Whether the pieces of a rule at one height, drawn end to end, run from <paramref name="from"/> to <paramref name="to"/>.</summary>
+    private static bool Spans(IEnumerable<PageContentScan.Rule> level, double from, double to)
+    {
+        var pieces = level.OrderBy(r => r.From).ToList();
+        if (pieces[0].From > from) return false;
+        var reach = pieces[0].To;
+        foreach (var piece in pieces.Skip(1))
+        {
+            if (piece.From > reach + RulePieceGap) break;
+            reach = Math.Max(reach, piece.To);
+        }
+        return reach >= to;
+    }
+
+    // Pieces of one rule drawn end to end leave at most this gap (points) between them.
+    private const double RulePieceGap = 1.0;
+
     /// <summary>Whether a table's region holds lines, every one of them a line of a header block.</summary>
     private static bool HoldsOnly(Rectangle region, List<Line> block, List<Line> content)
     {
@@ -127,7 +158,8 @@ internal static partial class AutoTagger
     /// fragment standing over this one, and no caption: a one-cell line starting at the table's
     /// left edge that runs to several words or is set larger.</summary>
     private static List<Line> HeaderBlock((Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) t,
-        List<(Rectangle region, int rows, int cols, List<double> colX, List<double> rowY)> tables, int index, List<Line> content)
+        List<(Rectangle region, int rows, int cols, List<double> colX, List<double> rowY)> tables, int index, List<Line> content,
+        List<PageContentScan.Rule> rules, List<Rectangle> boxes)
     {
         var block = new List<Line>();
         var own = content.Where(l => InRegion(l, t.region)).ToList();
@@ -135,9 +167,20 @@ internal static partial class AutoTagger
         var size = own.Max(l => l.Size);
         var overhang = Math.Min(HeadingOverhangShare * (t.colX[^1] - t.colX[0]) / t.cols, HeadingOverhangEms * size);
         var prevY = own.Max(l => l.Y);
+        var prevBaseline = own.Max(l => l.Baseline);
+        // (a heading wider than its column - a name over a column of single figures - stands centred over the column's text)
+        bool CentredOver((double X, double R) cell, int column)
+        {
+            var text = own.SelectMany(l => l.Frags).Where(f => f.Text.Trim().Length > 0 && (f.X + f.R) / 2 >= t.colX[column] && (f.X + f.R) / 2 <= t.colX[column + 1]).ToList();
+            return text.Count > 0 && Math.Abs((cell.X + cell.R) / 2 - (text.Min(f => f.X) + text.Max(f => f.R)) / 2) <= CentredHeadingEms * size;
+        }
         foreach (var line in content.Where(l => l.Y > prevY && l.Frags.Count > 0).OrderBy(l => l.Y))
         {
             if (line.Y - prevY > HeaderLinePitchFactor * size) break;
+            // A rule drawn across the whole table over a heading is the table's top: what stands over it - its title - is no
+            // heading. (The lower edge of a box ruled round headings over it is the headings' frame, no top of the table.)
+            if (block.Count > 0 && RuledAcross(rules.Where(r => !boxes.Exists(b => Math.Abs(b.LLY - r.At) <= GridLineTolerance && b.URY > r.At + GridLineTolerance)).ToList(),
+                    prevBaseline, line.Y, t.colX[0] + 2 * AlignTolerance, t.colX[^1] - 2 * AlignTolerance)) break;
             if (block.Count >= MaxHeaderRows) break;
             // A note call between the headings is no line of them.
             if (line.Size <= HeadingMarkSizeShare * size && line.Frags.All(f => f.Text.Trim().Length <= MaxMarkChars)) continue;
@@ -147,7 +190,8 @@ internal static partial class AutoTagger
             if (other >= 0 && other != index
                 && (tables[other].rows > MaxHeaderFragmentRows || tables[other].region.LLY < t.region.URY - size)) break;
             var cells = Cells(line);
-            if (cells.Count == 0 || cells[0].X < t.colX[0] - overhang || cells[^1].R > t.colX[^1] + overhang) break;
+            if (cells.Count == 0 || (cells[0].X < t.colX[0] - overhang && !CentredOver(cells[0], 0))
+                || (cells[^1].R > t.colX[^1] + overhang && !CentredOver(cells[^1], t.cols - 1))) break;
             // Headings stand apart over their columns; a line of prose fills its measure, its
             // words a cell each, and no table has a row of more cells than columns.
             var filled = cells.Sum(c => c.R - c.X) / Math.Max(1, cells[^1].R - cells[0].X);
@@ -156,6 +200,7 @@ internal static partial class AutoTagger
                 && (line.Size > 1.15 * size || Words(line) >= CaptionMinWords)) break;
             block.Add(line);
             prevY = line.Y;
+            prevBaseline = line.Baseline;
         }
         return block;
     }
@@ -190,10 +235,13 @@ internal static partial class AutoTagger
             if (t.rowY.Count < 3) continue;
             var edges = t.rowY.OrderBy(y => y).ToList();
             var (bottom, top) = (edges[0], edges[^1]);
-            if (EdgeRule(pw, content, t.colX, bottom, bottom - (edges[1] - edges[0])) is { } closing)
+            // (or within the last row, under its text, clear of the edge read: the rule closing it, the row read down to a line's
+            // pitch under its text - a rule a hair over that edge is the edge as read)
+            if ((EdgeRule(pw, content, t.colX, bottom, bottom - (edges[1] - edges[0]))
+                 ?? (EdgeRule(pw, content, t.colX, bottom, edges[1]) is { } inside && inside - bottom > InsideRuleClearance ? inside : null)) is { } closing)
             {
                 t.rowY[t.rowY.IndexOf(bottom)] = closing;
-                t = (new Rectangle(t.region.LLX, Math.Min(t.region.LLY, closing), t.region.URX, t.region.URY), t.rows, t.cols, t.colX, t.rowY);
+                t = (new Rectangle(t.region.LLX, closing < bottom ? Math.Min(t.region.LLY, closing) : closing, t.region.URX, t.region.URY), t.rows, t.cols, t.colX, t.rowY);
             }
             if (EdgeRule(pw, content, t.colX, top, top + (edges[^1] - edges[^2])) is { } opening)
             {
@@ -257,14 +305,19 @@ internal static partial class AutoTagger
     private static double? EdgeRule(PageWork pw, List<Line> content, List<double> colX, double edge, double reach)
     {
         var (lo, hi) = (Math.Min(edge, reach), Math.Max(edge, reach));
+        // (a rule drawn in pieces end to end - one a column - is one rule)
 #pragma warning disable S1244 // the edge is a rule position from the same list - exact equality skips the edge's own rule
-        return pw.Rules.Where(r => r.Horizontal && r.Drawn && r.At >= lo && r.At <= hi && r.At != edge
+        return pw.Rules.Where(r => r.Horizontal && r.Drawn && r.At >= lo && r.At <= hi && r.At != edge).GroupBy(r => Math.Round(r.At))
 #pragma warning restore S1244
-                                   && r.From <= colX[0] + 2 * AlignTolerance && r.To >= colX[^1] - 2 * AlignTolerance
-                                   && !content.Any(l => l.Frags.Count > 0 && l.Baseline > Math.Min(r.At, edge) && l.Y < Math.Max(r.At, edge)
-                                                        && l.MinX < colX[^1] && l.Frags[^1].R > colX[0]))
-            .Select(r => (double?)r.At).OrderBy(at => Math.Abs(at!.Value - edge)).FirstOrDefault();
+            .Where(level => Spans(level, colX[0] + 2 * AlignTolerance, colX[^1] - 2 * AlignTolerance)
+                            && level.First().At is var at && !EdgeOfBoxBeyond(pw, at, reach > edge)
+                            && !content.Any(l => l.Frags.Count > 0 && l.Baseline > Math.Min(at, edge) && l.Y < Math.Max(at, edge)
+                                                 && l.MinX < colX[^1] && l.Frags[^1].R > colX[0]))
+            .Select(level => (double?)level.First().At).OrderBy(at => Math.Abs(at!.Value - edge)).FirstOrDefault();
     }
+
+    // A rule closing a table within its last row stands more than this far (points) over the row's edge as read.
+    private const double InsideRuleClearance = 2.0;
 
     // A row edge stands at least this far (points) under the lowest baseline of the row above it.
     private const double RowEdgeClearance = 0.5;

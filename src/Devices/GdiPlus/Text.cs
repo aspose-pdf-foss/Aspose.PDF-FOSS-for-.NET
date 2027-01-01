@@ -63,7 +63,7 @@ public sealed partial class GdiPlusPageRenderer
         if (cid is not null && rawBytes is not null
             && (cid.IsTwoByteEncoding || (cid.CMapCodeToCid is not null && cid.HasFixedSingleByteCMap)
                 || parser is CffGlyphSource { IsCidKeyed: true }))
-            DrawCidText(rawBytes, cid, parser, metrics, state, hScale, fill);
+            DrawCidText(rawBytes, cid, parser, metrics, state, hScale, fill, text);
         else
             DrawSimpleText(text, rawBytes, parser, metrics, state, hScale, fill,
                 EncGidMap(state.FontName, parser), UndefinedCodes(state.FontName));
@@ -148,6 +148,7 @@ public sealed partial class GdiPlusPageRenderer
         // can't resolve — and drop the run's glyphs. Re-key the loop on the raw codes
         // when the lengths disagree, drawing the OWN-font run per byte (the ligature
         // code draws its single ligature glyph).
+        var shownText = text;
         if (rawBytes is not null && rawBytes.Length != text.Length && !useFallback)
         {
             var chars = new char[rawBytes.Length];
@@ -155,6 +156,8 @@ public sealed partial class GdiPlusPageRenderer
             text = new string(chars);
         }
         bool useBytes = rawBytes is not null && rawBytes.Length == text.Length;
+        // A character per glyph is known unless the loop was re-keyed on the raw codes just above.
+        var charactersKnown = ReferenceEquals(text, shownText);
         // Only an embedded program's own table is keyed by the codes; a host face standing
         // in for a named font shows a code through the font's encoding alone (a MacRoman
         // bullet drew as the yen sign its byte is in the host face's table).
@@ -163,6 +166,7 @@ public sealed partial class GdiPlusPageRenderer
         var dingbats = useFallback && useBytes && parser == _dingbatsParser;
         var dingbatCodes = dingbats ? DingbatCodes(state.FontName) : null;
         using var brush = new SolidBrush(fill);
+        _printedFace = charactersKnown && !dingbats ? PrintedFace(state.FontName, upm) : null;
 
         for (int i = 0; i < text.Length; i++)
         {
@@ -200,6 +204,7 @@ public sealed partial class GdiPlusPageRenderer
             }
             var blank = undefined is not null && rawBytes is not null && i < rawBytes.Length
                 && rawBytes[i] < undefined.Length && undefined[rawBytes[i]];
+            _printedChar = ch;
             if (parser is not null && gid > 0 && !blank)
                 PaintGlyph(parser, gid, dingbats ? SeatDingbat(parser, gid, dingbatCode, tm, tfs, th, upm) : tm,
                     ctm, tfs, th, state.Rise, hScale, upm, brush);
@@ -229,6 +234,7 @@ public sealed partial class GdiPlusPageRenderer
             double tx = (advance / 1000.0 * tfs + state.CharSpacing + (wordSpace ? state.WordSpacing : 0)) * th;
             tm = GraphicsState.MultiplyMatrices(new double[] { 1, 0, 0, 1, tx, 0 }, tm);
         }
+        _printedFace = null;
     }
 
     /// <summary>Whether a glyph advances by its font's width as written, fraction and all, rather
@@ -242,7 +248,7 @@ public sealed partial class GdiPlusPageRenderer
     /// </remarks>
     private bool PrintsReferenceAdvances => _vectorTarget || PrintedPageImage;
 
-    private void DrawCidText(byte[] rawBytes, CidFontInfo cid, IGlyphOutlineSource? parser, FontMetrics? metrics, GraphicsState state, double hScale, GdiColor fill)
+    private void DrawCidText(byte[] rawBytes, CidFontInfo cid, IGlyphOutlineSource? parser, FontMetrics? metrics, GraphicsState state, double hScale, GdiColor fill, string text)
     {
         var ct = new GdiCidTextDrawState();
         ct.rawBytes = rawBytes;
@@ -285,10 +291,14 @@ public sealed partial class GdiPlusPageRenderer
 
         ct.vertical = ct.cid.IsVertical;
         ct.step = ct.cid.IsTwoByteEncoding ? 2 : 1;
+        // A character per code, upright: the run can go to a printer as text.
+        ct.shown = ct.vertical || ct.parser is null ? null : CharactersPerCode(text, ct.rawBytes.Length / ct.step, ct.step);
+        _printedFace = ct.shown is not null ? PrintedFace(ct.state.FontName, ct.upm) : null;
         for (int i = 0; i + ct.step <= ct.rawBytes.Length; i += ct.step)
         {
             DrawCidGlyph(ct, i, brush);
         }
+        _printedFace = null;
     }
 
     /// <summary>
@@ -382,6 +392,13 @@ public sealed partial class GdiPlusPageRenderer
 
         var saved = _g.Transform;
         using var world = WorldMatrix(m);
+
+        if (PrintsAsCharacter(brush, parser, gid))
+        {
+            saved.Dispose();
+            PrintCharacter(world, brush);
+            return;
+        }
 
         // Clip modes (4-7): collect the glyph outline in device space for the text clip.
         if (_curTextMode >= 4)
@@ -801,7 +818,8 @@ public sealed partial class GdiPlusPageRenderer
             {
                 byte[] cp;
                 try { cp = _reader.DecodeStream(cpStream); } catch { cp = System.Array.Empty<byte>(); }
-                if (cp.Length > 0)
+                // A glyph procedure that shows its own glyph is drawn once, not inside itself.
+                if (cp.Length > 0 && _openStreams.Add(cpStream))
                 {
                     var tmCtm = GraphicsState.MultiplyMatrices(tm, state.Ctm);
                     var sizeTmCtm = GraphicsState.MultiplyMatrices(fontSizeMatrix, tmCtm);
@@ -813,7 +831,7 @@ public sealed partial class GdiPlusPageRenderer
                     // the colour the text is set in (PDF 32000 §9.6.5), so the char proc
                     // starts from the state that shows it.
                     try { RenderContentStream(cp, glyphCtm, null, state); }
-                    finally { _scope = savedScope; _g.Restore(savedGdi); }
+                    finally { _scope = savedScope; _g.Restore(savedGdi); _openStreams.Remove(cpStream); }
                 }
             }
 

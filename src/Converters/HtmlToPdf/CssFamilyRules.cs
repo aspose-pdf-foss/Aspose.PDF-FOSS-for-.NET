@@ -1,4 +1,4 @@
-using System.Runtime.CompilerServices;
+﻿using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 namespace Aspose.Pdf.Converters;
@@ -24,10 +24,16 @@ internal static partial class HtmlToPdfConverter
         public readonly List<(string Selectors, string Value, bool Shorthand)> FamilyDecls = new();
         /// <summary>The page's body element: its id, classes and own face.</summary>
         public CssElem Body = null!;
+        /// <summary>The rules that state a padding: their selector lists and declarations, in source order.</summary>
+        public readonly List<(string Selectors, Dictionary<string, string> Decls)> PaddingDecls = new();
         private List<SheetFamilyRule>? _families;
+        private List<CssChainRule>? _paddings;
 
         /// <summary>The face rules, one per selector, read on first use.</summary>
         public List<SheetFamilyRule> Families => LazyInitializer.EnsureInitialized(ref _families, () => ReadFamilyRules(FamilyDecls))!;
+
+        /// <summary>The padding rules, one per selector the chains read, read on first use.</summary>
+        public List<CssChainRule> Paddings => LazyInitializer.EnsureInitialized(ref _paddings, () => ReadPaddingRules(PaddingDecls))!;
     }
 
     /// <summary>Per parsed sheet, the rules it keeps whole (see <see cref="KeptSheetRules"/>).</summary>
@@ -39,8 +45,10 @@ internal static partial class HtmlToPdfConverter
     {
         var family = decls.TryGetValue("font-family", out var declared) ? declared : null;
         var shorthand = decls.TryGetValue("font", out var font) ? font : null;
-        if (family is null && shorthand is null) return kept;
+        var pads = decls.ContainsKey("padding") || Array.Exists(PaddingSideNames, decls.ContainsKey);
+        if (family is null && shorthand is null && !pads) return kept;
         kept ??= new KeptSheetRules();
+        if (pads) kept.PaddingDecls.Add((selectors, decls));
         if (family is not null) kept.FamilyDecls.Add((selectors, family, false));
         if (shorthand is not null) kept.FamilyDecls.Add((selectors, shorthand, true));
         return kept;
@@ -57,6 +65,20 @@ internal static partial class HtmlToPdfConverter
             foreach (var selector in SelectorsAsWritten(selectors))
                 rules.Add(new SheetFamilyRule { Selector = selector, Family = family, Subject = FaceRuleSubject(selector) });
         }
+        return rules;
+    }
+
+    /// <summary>The kept padding rules read per selector, in source order; a selector the chains do not read (a
+    /// pseudo-class, an attribute test, a sibling) gives none.</summary>
+    private static List<CssChainRule> ReadPaddingRules(List<(string Selectors, Dictionary<string, string> Decls)> decls)
+    {
+        var rules = new List<CssChainRule>();
+        foreach (var (selectors, declarations) in decls)
+            foreach (var selector in SelectorsAsWritten(selectors))
+            {
+                var (segs, spec, _, _) = ParseChainSelector(selector);
+                if (segs is not null) rules.Add(new CssChainRule { Segs = segs, Decls = declarations, Spec = spec, Order = rules.Count });
+            }
         return rules;
     }
 

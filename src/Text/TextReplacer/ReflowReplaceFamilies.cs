@@ -15,8 +15,7 @@ public sealed partial class TextReplacer
         {
             case "Tj":
                 if (rr.operands.Count >= 1 && rr.operands[0].obj is PdfString str
-                    && IsAtTargetY(rr.tmTx, rr.tmTy, rr.ctmB, rr.ctmD, rr.ctmTy)
-                    && IsAtTargetX(rr.tmTx, rr.tmTy, rr.ctmA, rr.ctmC, rr.ctmTx)
+                    && IsAtTarget(rr, reader)
                     && RenderModeMatches(rr.renderMode))
                 {
                     var decoded = DecodeString(str.Value, rr.currentToUnicode, rr.currentFontDict, reader);
@@ -29,11 +28,17 @@ public sealed partial class TextReplacer
                     }
                     if (MatchesSearch(normalizedDecoded, effSearch))
                     {
+                        if (FindOnly)
+                        {
+                            Found = true;
+                            break;
+                        }
                         var newText = ApplyReplace(normalizedDecoded, effSearch, replacement);
                         if (Environment.GetEnvironmentVariable("ASPOSE_FOSS_REPLDEBUG") == "1")
                             Console.Error.WriteLine($"[tj-match] decoded='{normalizedDecoded}' search='{effSearch}' new='{newText}' tmY={rr.tmTy:F1} tmX={rr.tmTx:F1}");
                         // Write everything before this operand
                         rr.result.Write(streamBytes, rr.lastWritePos, rr.operands[0].startPos - rr.lastWritePos);
+                        if (rr.lineMove is { } move) rr.result.Write(Encoding.ASCII.GetBytes(move));
 
                         if (newText.Length == 0)
                         {
@@ -46,6 +51,8 @@ public sealed partial class TextReplacer
                             // zero-length fragment in place.
                             if (KeepEmptyShowOperator)
                                 rr.result.Write("() Tj"u8);
+                            else
+                                WriteDeletedAdvance(rr, new PdfArray { str }, streamBytes, endPos, reader);
                         }
                         else if (AnchorTrailingOnReplace && replacement.Length == 0
                             // Pure deletion of a proper substring under an anchored
@@ -62,7 +69,7 @@ public sealed partial class TextReplacer
                             && WriteAnchoredTJSplit(rr.result, new PdfArray { str }, effSearch, replacement,
                                 rr.currentToUnicode, rr.currentFontDict, rr.currentFontSize,
                                 rr.tmA, rr.tmB, rr.tmC, rr.tmD, rr.tmTx, rr.tmTy, rr.tcSpacing, rr.twSpacing, reader,
-                                NeedsTlmRestore(streamBytes, endPos)))
+                                NeedsTlmRestore(streamBytes, endPos), rr.penMoved))
                         {
                             // Anchored split written.
                         }
@@ -77,14 +84,16 @@ public sealed partial class TextReplacer
                             var singleOccurrence = effSearch.Length > 0
                                 && normalizedDecoded.IndexOf(effSearch, StringComparison.Ordinal)
                                     == normalizedDecoded.LastIndexOf(effSearch, StringComparison.Ordinal);
-                            if (!(AnchorTrailingOnReplace && singleOccurrence
+                            var losesText = singleOccurrence && SwitchLosesText(newText, replacement, rr.currentFontDict, reader);
+                            if (!((AnchorTrailingOnReplace || losesText) && singleOccurrence
                                   && WriteFontSwitchedTJSplit(rr.result,
                                       new PdfArray { str }, effSearch, replacement,
                                       rr.currentToUnicode, rr.currentFontDict, rr.currentFontName, rr.currentFontSize,
                                       rr.tmA, rr.tmB, rr.tmC, rr.tmD, rr.tmTx, rr.tmTy, rr.tcSpacing, rr.twSpacing, reader, pageDict,
-                                      NeedsTlmRestore(streamBytes, endPos), anchored: true)))
+                                      NeedsTlmRestore(streamBytes, endPos), anchored: AnchorTrailingOnReplace, keepRest: losesText,
+                                      forcedFamily: ForcedCidFallbackFamily, preferredFamily: PreferredSubstituteFamily)))
                                 WriteFontSwitchedReplacement(rr.result, newText, rr.currentFontDict,
-                                    rr.currentFontName, rr.currentFontSize, pageDict, reader, "Tj", AllowSubsetGlyphFallback, ForcedCidFallbackFamily);
+                                    rr.currentFontName, rr.currentFontSize, pageDict, reader, "Tj", AllowSubsetGlyphFallback, ForcedCidFallbackFamily, PreferredSubstituteFamily);
                         }
                         else
                         {
@@ -108,8 +117,7 @@ public sealed partial class TextReplacer
         {
             case "TJ":
                 if (rr.operands.Count >= 1 && rr.operands[0].obj is PdfArray arr
-                    && IsAtTargetY(rr.tmTx, rr.tmTy, rr.ctmB, rr.ctmD, rr.ctmTy)
-                    && IsAtTargetX(rr.tmTx, rr.tmTy, rr.ctmA, rr.ctmC, rr.ctmTx)
+                    && IsAtTarget(rr, reader)
                     && RenderModeMatches(rr.renderMode))
                 {
                     // Pre-check: compute what the replaced text would be to decide
@@ -125,6 +133,11 @@ public sealed partial class TextReplacer
                     }
                     if (MatchesSearch(tjNormalizedOrig, tjNormalizedSearch))
                     {
+                        if (FindOnly)
+                        {
+                            Found = true;
+                            break;
+                        }
                         RewriteShownArray(rr, arr, tjNormalizedOrig, tjNormalizedSearch, endPos, streamBytes, search, replacement, pageDict, reader);
                     }
                     else if (tjNormalizedOrig == tjOrigText && tjNormalizedSearch == search)
@@ -137,7 +150,7 @@ public sealed partial class TextReplacer
 
     /// <summary>A search this array shows only as the absorbers read it - a per-glyph run whose word gaps are
     /// tracked or back-jump kerns: the replacement is rewritten as the characters it changes, so the gaps between
-    /// them keep their kerns; a change spanning such a gap stays unmade, as before.</summary>
+    /// those it keeps hold their kerns; a gap inside the change goes with the characters round it.</summary>
     private void RewriteAcrossAbsorbedGaps(ReflowReplaceState rr, PdfArray arr, string narrowText, int endPos, byte[] streamBytes, string search, string replacement, PdfDictionary pageDict, PdfReader reader)
     {
         if (_isRegex || MatchAnyOperator || (ReplaceFirstOnly && _replacementCount > 0) || search.Length == 0
@@ -149,6 +162,11 @@ public sealed partial class TextReplacer
             || (MatchWholeOperator && search.Length != wide.Text.Length)
             || EditCutBetweenGaps(wide, narrowText, at, search, replacement) is not { } cut)
             return;
+        if (FindOnly)
+        {
+            Found = true;
+            return;
+        }
         var whole = MatchWholeOperator;
         MatchWholeOperator = false;
         var lead = 0;
@@ -158,46 +176,26 @@ public sealed partial class TextReplacer
         finally { MatchWholeOperator = whole; _cutLead = -1; }
     }
 
-    /// <summary>The ' operator: advance a line, then replace as Tj does.</summary>
+    /// <summary>The ' and " operators: they move to the next line - " sets the spacings first - and show the string as Tj
+    /// does; a rewritten one is written as those operators in turn.</summary>
     private void ReplaceNextLineString(ReflowReplaceState rr, int endPos, byte[] streamBytes, string replacement, PdfDictionary pageDict, PdfReader reader, string op)
     {
-        switch (op)
+        rr.tmTx = -rr.tlLeading * rr.tmC + rr.tmTx;
+        rr.tmTy = -rr.tlLeading * rr.tmD + rr.tmTy;
+        SeatPen(rr);
+        if (rr.operands.Count == 0 || rr.operands[^1].obj is not PdfString) return;
+        rr.lineMove = " T* ";
+        if (op == "\"" && rr.operands.Count >= 3)
         {
-            case "'":
-                // ' implicitly does T* before showing — advance the
-                // text matrix in text space (dy = -leading) so
-                // IsAtTargetY sees the post-T* position.
-                rr.tmTx = -rr.tlLeading * rr.tmC + rr.tmTx;
-                rr.tmTy = -rr.tlLeading * rr.tmD + rr.tmTy;
-                if (rr.operands.Count >= 1 && rr.operands[0].obj is PdfString str2
-                    && IsAtTargetY(rr.tmTx, rr.tmTy, rr.ctmB, rr.ctmD, rr.ctmTy)
-                    && IsAtTargetX(rr.tmTx, rr.tmTy, rr.ctmA, rr.ctmC, rr.ctmTx)
-                    && RenderModeMatches(rr.renderMode))
-                {
-                    var decoded = DecodeString(str2.Value, rr.currentToUnicode, rr.currentFontDict, reader);
-                    var normalizedDecoded2 = NormalizeForSearch(decoded);
-                    if (MatchesSearch(normalizedDecoded2, rr.normalizedSearch))
-                    {
-                        var newText = ApplyReplace(normalizedDecoded2, rr.normalizedSearch, replacement);
-
-                        rr.result.Write(streamBytes, rr.lastWritePos, rr.operands[0].startPos - rr.lastWritePos);
-                        if (ForcedCidFallbackFamily is not null || NeedsFontSwitch(newText, rr.currentToUnicode, rr.currentFontDict, reader, AllowSubsetGlyphFallback))
-                        {
-                            WriteFontSwitchedReplacement(rr.result, newText, rr.currentFontDict,
-                                rr.currentFontName, rr.currentFontSize, pageDict, reader, "'", AllowSubsetGlyphFallback, ForcedCidFallbackFamily);
-                        }
-                        else
-                        {
-                            var encoded = EncodeString(newText, rr.currentToUnicode, rr.currentFontDict, reader);
-                            WriteStringOperand(rr.result, encoded, str2.IsHex);
-                            rr.result.Write(" '"u8);
-                        }
-                        rr.lastWritePos = endPos;
-                    }
-                }
-                break;
-
+            (rr.twSpacing, rr.tcSpacing) = (ToDouble(rr.operands[^3].obj), ToDouble(rr.operands[^2].obj));
+            rr.lineMove = $" {N(rr.twSpacing)} Tw {N(rr.tcSpacing)} Tc T* ";
         }
+        var (kind, shown, _, end) = rr.operands[^1];
+        var start = rr.operands[0].startPos;
+        rr.operands.Clear();
+        rr.operands.Add((kind, shown, start, end));
+        ReplaceShownString(rr, endPos, streamBytes, replacement, pageDict, reader, "Tj");
+        rr.lineMove = null;
     }
 
     /// <summary>The text-object and text-matrix operators the target-position test reads.</summary>
@@ -207,7 +205,6 @@ public sealed partial class TextReplacer
         {
             case "BT":
                 rr.tmA = 1; rr.tmB = 0; rr.tmC = 0; rr.tmD = 1; rr.tmTx = 0; rr.tmTy = 0;
-                rr.tlLeading = 0;
                 break;
 
             case "Td":
@@ -278,7 +275,8 @@ public sealed partial class TextReplacer
             case "q":
                 rr.ctmStack.Push((rr.ctmA, rr.ctmB, rr.ctmC, rr.ctmD, rr.ctmTx, rr.ctmTy));
                 rr.trStack.Push(rr.renderMode);
-                rr.spacingStack.Push((rr.tcSpacing, rr.twSpacing));
+                rr.spacingStack.Push((rr.tcSpacing, rr.twSpacing, rr.horizontalScale));
+                rr.fontStack.Push((rr.currentFontName, rr.currentFontDict, rr.currentToUnicode, rr.currentFontSize, rr.tlLeading));
                 break;
 
             case "Q":
@@ -287,7 +285,9 @@ public sealed partial class TextReplacer
                 if (rr.trStack.Count > 0)
                     rr.renderMode = rr.trStack.Pop();
                 if (rr.spacingStack.Count > 0)
-                    (rr.tcSpacing, rr.twSpacing) = rr.spacingStack.Pop();
+                    (rr.tcSpacing, rr.twSpacing, rr.horizontalScale) = rr.spacingStack.Pop();
+                if (rr.fontStack.Count > 0)
+                    (rr.currentFontName, rr.currentFontDict, rr.currentToUnicode, rr.currentFontSize, rr.tlLeading) = rr.fontStack.Pop();
                 break;
 
             case "Tr":
@@ -298,6 +298,11 @@ public sealed partial class TextReplacer
             case "Tc":
                 if (rr.operands.Count >= 1)
                     rr.tcSpacing = ToDouble(rr.operands[0].obj);
+                break;
+
+            case "Tz":
+                if (rr.operands.Count >= 1)
+                    rr.horizontalScale = ToDouble(rr.operands[0].obj) / 100;
                 break;
 
             case "Tw":
@@ -363,10 +368,11 @@ public sealed partial class TextReplacer
                             // metrics paths silently degrade to metric-less rewrites.
                             var xobjOwnRes = reader.ResolveDict(xobjStream.Dict.Get("Resources"));
                             var xobjScope = xobjOwnRes is null ? pageDict : xobjStream.Dict;
+                            var at = FormPlacement.Under(xobjStream, reader, rr.ctmA, rr.ctmB, rr.ctmC, rr.ctmD, rr.ctmTx, rr.ctmTy);
                             var xobjReplaced = ReplaceInContentStream(xobjBytes,
                                 search, replacement,
                                 xobjScope, reader, processedXObjects,
-                                rr.ctmA, rr.ctmB, rr.ctmC, rr.ctmD, rr.ctmTx, rr.ctmTy);
+                                at.A, at.B, at.C, at.D, at.Tx, at.Ty);
                             if (_walkSawText) rr.sawText = true;
                             else xobjStream.ShowsNoText = true;
                             if (_replacementCount > beforeXobj)
@@ -422,32 +428,36 @@ public sealed partial class TextReplacer
                 var op = token.StringValue!;
                 switch (op)
                 {
-                    case "Tf": case "q": case "Q": case "Tr": case "Tc": case "Tw": case "cm":
+                    case "Tf": case "q": case "Q": case "Tr": case "Tc": case "Tw": case "Tz": case "cm":
                         TrackGraphicsState(rr, reader, op);
                         break;
                     case "Tj":
                         rr.sawText = true;
                         ReplaceShownString(rr, endPos, streamBytes, replacement, pageDict, reader, op);
+                        AdvancePen(rr);
                         break;
                     case "TJ":
                         rr.sawText = true;
                         ReplaceShownArray(rr, endPos, streamBytes, search, replacement, pageDict, reader, op);
+                        AdvancePen(rr);
                         break;
                     case "'":
+                    case "\"":
                         rr.sawText = true;
                         ReplaceNextLineString(rr, endPos, streamBytes, replacement, pageDict, reader, op);
+                        AdvancePen(rr);
                         break;
                     case "BT": case "Td": case "TD": case "Tm": case "TL": case "T*":
                         TrackTextMatrix(rr, op);
+                        if (op != "TL") SeatPen(rr);
                         break;
                     case "Do":
                         ReplaceInFormXObject(rr, search, replacement, pageDict, reader, processedXObjects, op);
                         break;
                     case "BI":
-                        // Write bytes up to (but not including) BI operator
-                        rr.result.Write(streamBytes, rr.lastWritePos, startPos - rr.lastWritePos);
+                        // Step over the image's data so its bytes are not lexed as operators;
+                        // the image itself stays in the stream, copied with the bytes around it.
                         SkipInlineImage(rr.lexer);
-                        rr.lastWritePos = (int)rr.lexer.Position;
                         rr.operands.Clear();
                         return true;
                 }

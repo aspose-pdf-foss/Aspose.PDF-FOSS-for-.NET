@@ -345,7 +345,10 @@ internal static partial class HtmlToPdfConverter
             co.ps.cellChainPadBotPt = Math.Max(co.ps.cellChainPadBotPt, uaB);
             if (uaL + uaR > 0 && co.ps.cellCssPadPt <= 0) { co.ps.cellCssPadPt = uaL + uaR; co.ps.cellPadLeftPt = uaL; }
         }
+        // (a UA-boxed cell reads the rules its own reader knows first; the rules it does not - a class of an element
+        //  round the table, a longer chain - are read as written after it, so the page is as wide as the grid drawn)
         if (co.uaCellBoxes) ApplyUaSheetCellPadding(co);
+        ApplySheetCellPadding(co);
         if ((co.uaCellBoxes || co.liftNestedTables) && co.ps.cellCssPadPt <= 0
             && co.tok.Attributes is not null && co.tok.Attributes.TryGetValue("style", out var tdSt3) && tdSt3 is not null
             && SafeRegex.Match(tdSt3, @"(?<![-\w])padding\s*:\s*([^;""]+)", RegexOptions.IgnoreCase) is { Success: true } shPad)
@@ -1009,14 +1012,7 @@ internal static partial class HtmlToPdfConverter
         if (!ApplyClassBorderRules(co)) return;
         if (!co.ps.alignSet && co.bgRule.TryGetValue("text-align", out var clsTa))
         {
-            var caF = clsTa.Trim().ToLowerInvariant() switch
-            {
-                "right" => HorizontalAlignment.Right,
-                "center" => HorizontalAlignment.Center,
-                "left" => HorizontalAlignment.Left,
-                _ => (HorizontalAlignment?)null,
-            };
-            if (caF is { } caFv) { co.ps.alignSet = true; co.ps.cellAlign = caFv; }
+            if (ParseAlignAttr(clsTa) is { } caFv) { co.ps.alignSet = true; co.ps.cellAlign = caFv; }
         }
         if (co.ps.cellChainColor is null && co.bgRule.TryGetValue("color", out var clsCo)
             && ParseCssColor(clsCo) is { } clsCoc)

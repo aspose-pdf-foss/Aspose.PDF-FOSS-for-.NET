@@ -22,6 +22,8 @@ public partial class ImageXObject
         // JPEG 2000 (JPXDecode): decode the codestream to raw samples.
         if (IsJpeg2000 && IO.Filters.JpxDecoder.TryDecode(ps.decoded) is (var jp, var jw, var _, var jc))
         {
+            // (palette indices under an /Indexed colour space read through the palette)
+            if (jc == 1 && IndexedToRgb(jp) is { } looked) (jp, jc) = (looked, 3);
             return (int x, int y) =>
             {
                 int o = (y * jw + x) * jc;
@@ -144,10 +146,13 @@ public partial class ImageXObject
         // through - is its transparency, as for every other codec: without it the plane fills its whole box.
         if (IsJpeg2000 && IO.Filters.JpxDecoder.TryDecode(decoded) is (var jp, var jw, var jh, var jc))
         {
+            // (one component under an /Indexed colour space holds palette indices, not grey levels: each is looked up in
+            // the palette, as the renderers do - a map's zones, drawn in a handful of colours, came out black)
+            if (jc == 1 && IndexedToRgb(jp) is { } looked) (jp, jc) = (looked, 3);
             var jpxComponents = jc >= 3 ? 3 : 1;
             if (MaskAlpha(jw, jh) is { } jpxMask)
             {
-                var (withAlpha, alphaColorType) = InterleaveAlpha(jp, jpxMask, jw, jh, jpxComponents);
+                var (withAlpha, alphaColorType) = WithAlpha(jp, jpxMask, jw, jh, jpxComponents);
                 return IO.PngEncoder.Encode(withAlpha, jw, jh, alphaColorType, 8, level);
             }
             return IO.PngEncoder.Encode(jp, jw, jh, jpxComponents == 3 ? 2 : 0, 8, level);
@@ -173,7 +178,7 @@ public partial class ImageXObject
                 // exported without it is the opaque rectangle of its colour.
                 if (MaskAlpha(pjw, pjh) is { } jpegMask)
                 {
-                    var (withAlpha, alphaColorType) = InterleaveAlpha(pj, jpegMask, pjw, pjh, jpegComponents);
+                    var (withAlpha, alphaColorType) = WithAlpha(pj, jpegMask, pjw, pjh, jpegComponents);
                     return IO.PngEncoder.Encode(withAlpha, pjw, pjh, alphaColorType, 8, level);
                 }
                 return IO.PngEncoder.Encode(pj, pjw, pjh, jpegComponents == 3 ? 2 : 0, 8, level);
@@ -199,7 +204,7 @@ public partial class ImageXObject
             // (its soft mask is its alpha, as an RGB image's is below: what it masks out shows the page under it)
             if (MaskAlpha(w, h) is { } mask)
             {
-                var (withAlpha, alphaColorType) = InterleaveAlpha(rgb, mask, w, h, 3);
+                var (withAlpha, alphaColorType) = WithAlpha(rgb, mask, w, h, 3);
                 return IO.PngEncoder.Encode(withAlpha, w, h, alphaColorType, 8, level);
             }
             return IO.PngEncoder.Encode(rgb, w, h, colorType: 2, bitDepth: 8, level: level);
@@ -213,7 +218,7 @@ public partial class ImageXObject
         {
             if (MaskAlpha(w, h) is { } exportAlpha)
             {
-                var (withAlpha, alphaColorType) = InterleaveAlpha(samples, exportAlpha, w, h, channels);
+                var (withAlpha, alphaColorType) = WithAlpha(samples, exportAlpha, w, h, channels);
                 return IO.PngEncoder.Encode(withAlpha, w, h, alphaColorType, 8, level);
             }
             return IO.PngEncoder.Encode(samples, w, h, channels == 3 ? 2 : 0, 8, level);
@@ -251,7 +256,7 @@ public partial class ImageXObject
             ((alpha = MaskAlpha(w, h)) is not null
              || (alpha = TryBuildColorKeyAlpha(decoded, w, h, colorType == 2 ? 3 : 1)) is not null))
         {
-            var (withAlpha, alphaColorType) = InterleaveAlpha(decoded, alpha, w, h, colorType == 2 ? 3 : 1);
+            var (withAlpha, alphaColorType) = WithAlpha(decoded, alpha, w, h, colorType == 2 ? 3 : 1);
             return IO.PngEncoder.Encode(withAlpha, w, h, alphaColorType, 8, level);
         }
 
@@ -365,6 +370,21 @@ public partial class ImageXObject
     /// produce a best-effort RGB palette by replicating gray or treating CMYK
     /// as RGBA-like inversion.
     /// </summary>
+    /// <summary>One-byte samples of an image under an /Indexed colour space, each looked up in its palette (an index past
+    /// the palette's end reads its last entry); null for an image under any other colour space.</summary>
+    private byte[]? IndexedToRgb(byte[] indices)
+    {
+        var (palette, size) = ResolveIndexedPalette();
+        if (palette is null || size <= 0) return null;
+        var rgb = new byte[indices.Length * 3];
+        for (var i = 0; i < indices.Length; i++)
+        {
+            var src = Math.Min(indices[i], size - 1) * 3;
+            (rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]) = (palette[src], palette[src + 1], palette[src + 2]);
+        }
+        return rgb;
+    }
+
     private (byte[]? result, int paletteSize) ResolveIndexedPalette()
     {
         int paletteSize = default;

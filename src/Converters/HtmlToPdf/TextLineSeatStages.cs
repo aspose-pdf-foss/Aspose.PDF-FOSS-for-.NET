@@ -12,6 +12,7 @@ internal static partial class HtmlToPdfConverter
 
     private static bool SeatLineOnPage(BlockTextState bt, double needRoom)
     {
+        if (bt.flow.columns is { } run && NextColumn(bt, run, needRoom)) return true;
         if (bt.flow.y - needRoom < bt.marginBottom)
         {
             // Inside a float column the overflow is clipped, not paginated.
@@ -35,6 +36,7 @@ internal static partial class HtmlToPdfConverter
             else if (bt.flow.pendingTopDrop && !bt.profile.metricFlow)
                 bt.flow.y -= bt.metrics.blockFontSize * ZeroTopMarginLineBoxEm;
             bt.flow.pendingTopDrop = false;
+            bt.flow.columns?.OpenPage(bt.flow.page, bt.flow.y);
         }
         return true;
     }

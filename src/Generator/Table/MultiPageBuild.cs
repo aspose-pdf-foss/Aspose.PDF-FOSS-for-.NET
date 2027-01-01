@@ -55,6 +55,9 @@ public partial class Table
         mp.pageStartY = mp.tableTopY;
         mp.firstPageDone = false;
         mp.repeatCount = Math.Max(0, Math.Min(RepeatingRowsCount, mp.rowPlans.Count));
+        _curRepeatCount = mp.repeatCount;
+        _curRepeatedBandRoom = 0;
+        for (var h = 0; h < mp.repeatCount; h++) _curRepeatedBandRoom += BandSliceHeight(mp.rowPlans[h]) + CellSpacingV;
         PlanFooterBand(mp);
         mp.truncatedUnbroken = false;
         // A continued-from band is not laid on the page the table OPENS on: the
@@ -519,7 +522,7 @@ public partial class Table
         mp.wholeRowInSlice = mp.lineIdx == 0 && mp.take == mp.plan.LineCount;
         if (Environment.GetEnvironmentVariable("ASPOSE_TRACE_ROWBOX") is not null)
             Console.WriteLine(
-                $"[rowbox] lines={mp.plan.LineCount} take={mp.take} lineH={mp.plan.LineHeight:0.###} "
+                $"[rowbox] lines={mp.plan.LineCount} take={mp.take} fit={mp.linesFit} usable={mp.usable:0.##} runBoxes={CssRunBoxes} uaBoxes={UaCellBoxes} generator={GeneratorDialect} lineH={mp.plan.LineHeight:0.###} "
                 + $"tight={mp.plan.TightLine:0.###} cssContentH={mp.plan.CssContentH:0.###} "
                 + $"cssRowH={(mp.plan.CssContentH > 0 ? CssRowContentH(mp.plan) : 0):0.###} "
                 + $"vpad={mp.plan.VertPadding:0.###} minRow={mp.plan.Row.MinRowHeight:0.###} "
@@ -596,7 +599,8 @@ public partial class Table
                     try
                     {
                         ct.Slices = innerT.BuildMultiPage(_buildPage, ctTop,
-                            mp.pageBottom, mp.pageHeight - mp.fullPageTopY);
+                            mp.pageBottom, mp.pageHeight - mp.fullPageTopY
+                                + (mp.rowPlans.IndexOf(mp.plan) >= mp.repeatCount ? _curRepeatedBandRoom : 0));
                         ct.Consumed = 0;
                         if (innerT.LastPageConsumedH.Count > 0)
                         {
@@ -612,6 +616,11 @@ public partial class Table
         if (mp.plan.LineCount == 0) mp.sliceContentH = UaCellBoxes ? 0 : mp.plan.MinBlankHeight;
         else if (mp.plan.CssContentH > 0 && mp.lineIdx == 0 && mp.take == mp.plan.LineCount) mp.sliceContentH = CssRowContentH(mp.plan);
         else if (GeneratorCellModel && EngineStackCell(mp.plan) is { } stack) mp.sliceContentH = EngineStackH(stack, mp.lineIdx, mp.take);
+        else if (CutsAtItsRunBoxes(mp))
+        {
+            mp.plan.CutAtItsBoxes = true;
+            mp.sliceContentH = RunBoxesH(mp.plan, mp.lineIdx, mp.take);
+        }
         else mp.sliceContentH = (mp.take - 1) * mp.plan.LineHeight + mp.plan.TightLine;
     }
 
@@ -728,6 +737,7 @@ public partial class Table
                         TopY = mp.currentY,
                         Height = hSliceH,
                         RowIndex = h,
+                        Repeated = true,
                     });
                     // (…and its gap follows the repeated band as it follows every row; the
                     // HTML row gap is left as it was here)
@@ -805,6 +815,21 @@ public partial class Table
             mp.linesFit = 0;
     }
 
+    /// <summary>A row of a table a converter laid out, whose lines stand in CSS boxes taller than the row's uniform
+    /// pitch and whose stack does not fit the space left, is cut where those boxes end.</summary>
+    private bool CutsAtItsRunBoxes(MultiPageBuildState mp) =>
+        !GeneratorDialect && !XmlGeneratorModel && !UaCellBoxes && mp.plan.CellTables is null
+        && mp.plan.CssContentH > (mp.plan.LineCount - 1) * mp.plan.LineHeight + mp.plan.TightLine + 1e-3
+        && (mp.lineIdx > 0 || CssRowContentH(mp.plan) > mp.currentY - mp.pageBottom - mp.plan.VertPadding + 1e-6);
+
+    /// <summary>The height of <paramref name="count"/> lines of the row from <paramref name="first"/>, each at its own box.</summary>
+    private static double RunBoxesH(RowPlan plan, int first, int count)
+    {
+        double height = 0;
+        for (var line = first; line < first + count && line < plan.LineCount; line++) height += NestedRowLineH(plan, line);
+        return height;
+    }
+
     /// <summary>How many of the row's lines fit the slice, their heights and the row's full height.</summary>
     private void MeasureRowLineHeights(MultiPageBuildState mp)
     {
@@ -843,7 +868,10 @@ public partial class Table
         // FontSize), so how many fit is their cumulative sum against the
         // space — the uniform LineHeight arithmetic would split a row that
         // actually fits, or overfill one that does not.
-        if ((NestedTableRender && mp.plan.CellTables is not null || UaCellBoxes && mp.plan.CssContentH > 0) && mp.plan.LineCount > 0)
+        // …and so does a row of CSS line boxes that does not fit whole: its lines are drawn at their
+        // own boxes, so a cut priced on the uniform pitch took lines the page had no room for and
+        // drew them past the bottom margin, the next table over them.
+        if ((NestedTableRender && mp.plan.CellTables is not null || UaCellBoxes && mp.plan.CssContentH > 0 || CutsAtItsRunBoxes(mp)) && mp.plan.LineCount > 0)
         {
             double accFit = 0;
             var fitN = 0;

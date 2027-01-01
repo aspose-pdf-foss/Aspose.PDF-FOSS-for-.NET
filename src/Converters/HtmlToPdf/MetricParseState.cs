@@ -19,6 +19,8 @@ private sealed class MetricParseState
     /// <summary>The grid stands in a right-to-left document: its cell lines draw in the paragraph's bidi order.</summary>
     public bool rtlParagraph;
     public int boldDepth;
+    // the underlining inlines open round a UA cell's ink (`u`, or a span stating `text-decoration: underline`)
+    public int underlineDepth;
     public Color borderColor = null!;
     /// <summary>The legacy grid's outer frame: a thick border attribute's width in pt (0 = the cell stroke), and its dashed/dotted style from the tag's border-style.</summary>
     public double frameW;
@@ -46,7 +48,7 @@ private sealed class MetricParseState
     public Color? rowRuleBottomCol;
     // The sheet's rules that address a row or a cell by its position, and its row rule, read once per table.
     public List<(string Tag, CssNth Nth, Dictionary<string, string> Rule)>? positionRules;
-    public (double HeightPt, double BottomW, Color? BottomCol)? sheetRowRule;
+    public (double HeightPt, double BottomW, Color? BottomCol)?[] sheetRowRules = new (double, double, Color?)?[3];
     // The sheet's row rule states a height: the band its middle-aligned cells centre in.
     public bool sheetRowHeightBand;
     public Color collapsedCol = null!;
@@ -54,6 +56,11 @@ private sealed class MetricParseState
     // the table's class): light 1px cell borders share row boundaries — the
     // pitch grows one border per row and the grid strokes in the rule's colour.
     public bool collapsedGrid;
+    /// <summary>The sheet borders and sizes the cells of a grid that collapses its borders: the cells keep their own
+    /// rules on the box model, a class height their content box (see ReadSheetBorderedCells).</summary>
+    public bool sheetBoxCells;
+    /// <summary>The colour a grid's cells inherit from the table's rule, else the body's (null: none states one).</summary>
+    public Color? sheetCellFore;
     // the sheet zeroes the table's border-spacing: it authors the cell boxes (paddings, borders) precisely
     public bool sheetSpacingZero;
     public double collapsedLineH;
@@ -72,6 +79,8 @@ private sealed class MetricParseState
     public double fontSize;
     public int hiddenDepth;
     public string? hiddenTag;
+    /// <summary>The open hidden element is a span hidden in place: its text keeps its width on the line.</summary>
+    public bool hiddenKeepsSpace;
     // The elements open inside the current cell, for the sheet's hiding descendant rules.
     public List<HtmlNode>? cellOpenElems;
     // The saved-statement idiom (inline border-spacing + per-cell inline
@@ -166,6 +175,12 @@ private sealed class MetricParseState
     /// <summary>The grid's cell padding was read off the sheet's cell rule: a cell's own vertical padding counts
     /// only past it (the row pads the grid's on its own).</summary>
     public bool cellPadFromSheet;
+    // The table pads its cells by the browser's default: no attribute and no rule of the sheet states its cell padding.
+    public bool cellPadIsDefault;
+    /// <summary>The grid's cells inherit a line-height from the table's or the body's rule: they are laid out on the
+    /// browser's box model - the sheet's padding replacing the table's own, a cell's top and bottom borders in its row's
+    /// height.</summary>
+    public bool cellLineInherited;
     /// <summary>The page margin box's corner (the sheet margin, inside which the body inset
     /// sits): what absolutely positioned content offsets from, the same in every nested grid.</summary>
     public double pageMarginLeft;
@@ -225,6 +240,11 @@ private sealed class MetricParseState
     /// <summary>The classes of the blocks open round THIS grid in its host cell, for the sheet's descendant rules.</summary>
     public string[]? hostBlockClasses;
     public List<string>? rowClasses = null;
+    /// <summary>The table element and the open row as the sheet's selectors see them: tag, id and classes.</summary>
+    public CssElem? tableElem;
+    public CssElem? rowElem;
+    /// <summary>The classes of the open thead, tbody or tfoot.</summary>
+    public List<string>? sectionClasses = null;
     public List<bool> rowHeightExact = new List<bool>();
     public List<bool> rowHeightAttr = new List<bool>();
     public List<double> rowHeights = new List<double>();
@@ -234,6 +254,8 @@ private sealed class MetricParseState
     /// <summary>UA cells: the typography each open &lt;font&gt; tag replaced, restored at its close,
     /// and the typography the cell's first ink saw - the cell's own once its fonts have closed.</summary>
     public Stack<(double? Fs, string? Face, Color? Fore)> fontStack = new();
+    /// <summary>UA cells: the ink colour each open link replaced, restored at its close.</summary>
+    public Stack<Color?> anchorInks = new();
     public bool firstInkSeen;
     /// <summary>The cell text's length when its last paragraph opened: a paragraph closing at the
     /// same length held nothing.</summary>

@@ -41,7 +41,7 @@ internal static partial class PdfLinearizer
     /// </summary>
     public static byte[] Linearize(byte[] normalPdf, bool useObjectStreams = false)
     {
-        try { return LinearizeCore(normalPdf, useObjectStreams); }
+        try { return LinearizeCore(normalPdf, useObjectStreams, encryption: null) ?? normalPdf; }
         catch { return normalPdf; }
     }
 
@@ -57,25 +57,30 @@ internal static partial class PdfLinearizer
         return v.Length == 0 ? "1.7" : v;
     }
 
-    private static byte[] LinearizeCore(byte[] src, bool useObjectStreams)
+    /// <summary>The linearized file, or null when the body cannot be laid out so. With
+    /// <paramref name="encryption"/> the body is plain and the file is encrypted on the way.</summary>
+    private static byte[]? LinearizeCore(byte[] src, bool useObjectStreams, Encryption? encryption)
     {
         var lz = new LinearizeState();
         lz.src = src;
         lz.packObjects = useObjectStreams;
+        lz.enc = encryption;
         lz.reader = PdfReader.FromBytes(lz.src);
 
-        // Encrypted documents: re-laying-out object bytes by offset is unsound (encryption
-        // keys depend on object identity/position). Keep the compact output.
-        if (lz.reader.IsDecrypted || lz.reader.Trailer.Get("Encrypt") is not null) return lz.src;
-        if (!CollectObjects(lz)) return lz.src;
+        // A body that is encrypted already cannot be re-laid-out: its objects' keys follow the
+        // numbers they have. Encryption is applied here, to a plain body, or not at all.
+        if (lz.reader.IsDecrypted || lz.reader.Trailer.Get("Encrypt") is not null) return null;
+        if (!CollectObjects(lz)) return null;
         if (lz.reader.Trailer.Get("Root") is not PdfIndirectRef rootRef || !lz.objs.ContainsKey(rootRef.ObjectNumber))
-            return lz.src;
+            return null;
+        if (encryption is not null && !lz.objs.ContainsKey(encryption.EncryptObjectNumber)) return null;
         lz.rootNum = rootRef.ObjectNumber;
         lz.infoNum = lz.reader.Trailer.Get("Info") is PdfIndirectRef infoRef ? infoRef.ObjectNumber : 0;
-        if (!WalkPageTree(lz)) return lz.src;
+        if (!WalkPageTree(lz)) return null;
 
         MarkUses(lz);
         OrderSections(lz);
+        if (encryption is not null) EncryptObjects(lz);
         return WriteLinearized(lz);
     }
 

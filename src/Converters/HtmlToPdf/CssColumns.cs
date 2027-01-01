@@ -35,6 +35,10 @@ internal static partial class HtmlToPdfConverter
                 && int.TryParse(cv.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n) && n is > 1 and <= 12)
             { nCols = n; colClass = sel[1..]; break; }
         if (nCols == 0 || colClass is null) return null;
+        // (the dialect sets the UA serif: a sheet that names its own faces is the block flow's, which lays its columns
+        //  out in those faces - ColumnGroups.cs)
+        foreach (var decls in css.Values)
+            if (decls.ContainsKey("font-family") || decls.ContainsKey("font")) return null;
         var contM = SafeRegex.Match(html,
             @"class\s*=\s*[""']" + Regex.Escape(colClass) + @"[""'][^>]*>(?<body>[\s\S]*)</div>",
             RegexOptions.IgnoreCase);

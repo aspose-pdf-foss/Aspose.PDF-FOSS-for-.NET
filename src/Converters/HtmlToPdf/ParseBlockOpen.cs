@@ -85,6 +85,7 @@ internal static partial class HtmlToPdfConverter
             pb.style.FrameSpanId = ++pb.frameSpanSeq;
             pb.frameSpans.Push((pb.blocks.Count, pb.styleStack.Count + 1, pb.style.FrameSpanId));
         }
+        OpenColumnSpan(pb, tok, tag);
         // A declared height/min-height opens a FLOOR: remember the flow
         // cursor here, and at the element's close drop it to (start - H)
         // if the content has not already reached that far.

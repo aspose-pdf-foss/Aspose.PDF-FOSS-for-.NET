@@ -174,8 +174,9 @@ internal static partial class HtmlToPdfConverter
         // drops a line box first, as a block opening a page does: else its glyphs stand in the table's
         // last row (a mail page's body over the header table's Subject row, a form's closing line struck
         // through by its last table's bottom rule). A blank line - a mail's spacer paragraph between two
-        // tables - draws no glyphs there, so it keeps its place.
-        else if (rb.afterTable && !string.IsNullOrWhiteSpace(block.Text) && SeatsBaselineOnCursor(cv, rb, block))
+        // tables - draws no glyphs there, so it keeps its place. A picture in the flow leaves the cursor on
+        // its bottom edge the same way: the heading under a chart stood with its glyphs inside the chart.
+        else if ((rb.afterTable || rb.afterImage) && !string.IsNullOrWhiteSpace(block.Text) && SeatsBaselineOnCursor(cv, rb, block))
             cv.flow.y -= rb.metrics.blockFontSize * ZeroTopMarginLineBoxEm + block.MarginTop;
         // Browser margin-collapse: the FIRST flow block's top margin collapses with the
         // page/body top margin at the document top — it does not stack on top of it (an
@@ -320,7 +321,9 @@ internal static partial class HtmlToPdfConverter
             // in all, the rule's 6 inside it, not 19.44).
             // (the rule's margins are 0.5 em of ITS size: 7.15 inside the evaluation form's 14.3 pt heading)
             var hrMarginPt = HrCellMarginEm * (block.FontSize > 0 ? block.FontSize : UaDefaultFontPt);
-            var hrBoxTop = cv.flow.y - Math.Max(0, hrMarginPt - rb.uaPrevMB);   // bottom-up box top edge
+            var hrMarginTopPt = block.RuleMarginsStated ? block.MarginTop : hrMarginPt;   // (the styled flow: the margins the sheet states for the rule, and the width of the box it stands in)
+            if (block.RuleBoxWidthPt > 0) hrW = Math.Min(hrW, block.RuleBoxWidthPt);
+            var hrBoxTop = cv.flow.y - Math.Max(0, hrMarginTopPt - rb.uaPrevMB);   // bottom-up box top edge
             if (hrBoxTop - 1.5 >= cv.marginBottom)
             {
                 DrawBox(cv.flow.page, cv.marginLeft, hrBoxTop - 0.75, hrW, 0.75, null, 0, Color.Black);
@@ -332,8 +335,8 @@ internal static partial class HtmlToPdfConverter
                 cv.flow.contentPage = cv.flow.page;
             }
             // (…and the trailing margin is the rule's own or the heading's it closes, whichever is wider)
-            var hrMarginBottomPt = Math.Max(hrMarginPt, block.MarginBottom);
-            cv.flow.y -= hrMarginPt + 1.5 + hrMarginBottomPt;
+            var hrMarginBottomPt = block.RuleMarginsStated ? block.MarginBottom : Math.Max(hrMarginPt, block.MarginBottom);
+            cv.flow.y -= (block.RuleMarginsStated ? Math.Max(0, hrMarginTopPt - rb.uaPrevMB) : hrMarginPt) + 1.5 + hrMarginBottomPt;
             // The rule's trailing 0.5em is a MARGIN — it max-collapses with
             // the following block's own top margin (probed: hr then an empty
             // p's 13.44 opens 13.44 total, not 6 + 13.44).
@@ -476,8 +479,9 @@ internal static partial class HtmlToPdfConverter
             LayoutImageBlock(block, cv.flow, cv.profile, cv.doc, cv.docFontDict, options, inlineSvgs, cv.bandStack, cv.marginBottom, cv.marginLeft, cv.marginTop, cv.pageHeight, cv.pageWidth, rb.metrics.lineHeight);
             // The box that closed around the image (an image-only heading) keeps its UA
             // closing gap for the block that follows, exactly as a text block does.
-            cv.flow.uaPrevMarginBottom = block.MarginBottom;
-            cv.flow.uaClosingGap = block.UaClosingGapPt;
+            (cv.flow.uaPrevMarginBottom, cv.flow.uaClosingGap) = (block.MarginBottom, block.UaClosingGapPt);
+            // (the styled flow: the bottom margin the box it closes states stands under the picture, as under a line of text)
+            if (cv.uaNoFontDoc && block.MarginBottom > 0) cv.flow.y -= block.MarginBottom;
             return false;
         }
 

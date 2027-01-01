@@ -150,7 +150,7 @@ var custom = new DocumentPrivilege
 | `AllowFillIn`           | Fill in form fields                          |
 | `AllowScreenReaders`    | Extract text for accessibility               |
 | `AllowAssembly`         | Insert, rotate, or delete pages              |
-| `AllowDegradedPrinting` | Low-resolution printing only                 |
+| `AllowDegradedPrinting` | Print at low resolution only                 |
 
 Single-permission presets (`DocumentPrivilege.Print`, `.Copy`, `.FillIn`, …)
 exist for each flag, `ChangeAllowLevel` / `CopyAllowLevel` / `PrintAllowLevel`
@@ -442,4 +442,5 @@ and `IsCertified` summarise the document; `GetBlankSignNames()` lists unsigned
 signature fields. `RemoveSignature(name)` clears a signature (pass
 `removeField: true` to drop the field too), `RemoveSignatures()` clears them
 all, and `Save(path)` / `Save(stream)` writes the result. `IsLtvEnabled`
-reports whether long-term-validation data is present.
+reports whether the document's security store clears every signer's chain up to
+a self-issued certificate.

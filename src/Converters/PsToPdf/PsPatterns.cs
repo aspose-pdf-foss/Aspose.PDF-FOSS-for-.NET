@@ -45,25 +45,30 @@ internal static class PsPatterns
 
     /// <summary><c>setpattern</c>: make a pattern the current colour, taking the
     /// components an uncoloured one paints with from underneath it.</summary>
-    public static void SetPattern(PsInterpreter i) => Install(i, takeComponents: true);
+    public static void SetPattern(PsInterpreter i) => Install(i);
 
-    /// <summary><c>setcolor</c> in the pattern space names the PATTERN and nothing
-    /// else. The reference conversion leaves the tint lying on the stack, where the
-    /// rectangle that follows reads it as its own height — which is the thin bar its
-    /// etalon draws beside the circle.</summary>
-    public static void SetPatternColor(PsInterpreter i) => Install(i, takeComponents: false);
+    /// <summary><c>setcolor</c> in the pattern space: the pattern, and beneath it - for an uncoloured one - the
+    /// colour it paints in, in the space the pattern space was made over.</summary>
+    public static void SetPatternColor(PsInterpreter i) => Install(i);
 
-    private static void Install(PsInterpreter i, bool takeComponents)
+    /// <summary>The key a tinted copy of an uncoloured pattern records its colour under.</summary>
+    private const string TintKey = "PsToPdfPatternTint";
+
+    private static void Install(PsInterpreter i)
     {
         var pattern = i.PopDict();
-        // Only an UNCOLOURED pattern takes components, and only as many as its
-        // underlying space has.
-        var wanted = takeComponents && PaintTypeOf(pattern) != ColouredPaintType
-            ? i.Graphics.State.PatternBaseComponents
-            : 0;
-        var components = new List<double>();
-        for (var k = 0; k < wanted && i.OperandCount > 0 && i.Peek().IsNumber; k++)
-            components.Insert(0, i.PopNumber());
+        // An UNCOLOURED pattern is a stencil: it paints in the colour set with it, as many numbers as the
+        // space under the pattern space has. The cell is written as a coloured one in that colour, so one
+        // pattern set in two colours is two cells.
+        if (PaintTypeOf(pattern) != ColouredPaintType)
+        {
+            var wanted = i.Graphics.State.PatternBaseComponents;
+            var components = new List<double>();
+            for (var k = 0; k < wanted && i.OperandCount > 0 && i.Peek().IsNumber; k++)
+                components.Insert(0, i.PopNumber());
+            pattern = Tinted(i, pattern, components);
+        }
+
         // Building the cell saves and restores the graphics state, and a restore
         // installs the saved COPY, so the state to write into is the one standing
         // afterwards — a reference taken before the build would be an orphan.
@@ -71,11 +76,40 @@ internal static class PsPatterns
         var state = i.Graphics.State;
         state.Space = PsColorSpace.Pattern;
         state.Pattern = pattern;
-        // The components are read off the stack because the language puts them there,
-        // but nothing is written with them: an uncoloured cell is baked into a coloured
-        // one, so the pattern is named on its own.
         state.PatternComponents = null;
         state.PatternName = name;
+    }
+
+    /// <summary>The copy of an uncoloured pattern that paints in the given colour, one per pattern and colour.</summary>
+    private static PsDictionary Tinted(PsInterpreter i, PsDictionary pattern, List<double> components)
+    {
+        var key = string.Join(" ", components.ConvertAll(c => c.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+        if (!i.TintedPatterns.TryGetValue(pattern, out var byColour))
+            i.TintedPatterns[pattern] = byColour = new Dictionary<string, PsDictionary>(StringComparer.Ordinal);
+        if (byColour.TryGetValue(key, out var tinted)) return tinted;
+        tinted = new PsDictionary(pattern.Count + 1);
+        foreach (var pair in pattern.Entries) tinted.Put(pair.Key, pair.Value);
+        var tint = new PsArray(components.Count);
+        for (var k = 0; k < components.Count; k++) tint[k] = PsValue.Real(components[k]);
+        tinted.Put(TintKey, PsValue.Arr(tint));
+        byColour[key] = tinted;
+        return tinted;
+    }
+
+    /// <summary>The colour a tinted pattern paints in: grey, RGB or CMYK by how many numbers it was set with;
+    /// black when it was set with none.</summary>
+    private static PsColor TintOf(PsDictionary pattern)
+    {
+        var tint = pattern.TryGet(TintKey, out var v) ? v.AsArray : null;
+        if (tint is null) return PsColor.FromGray(0);
+        double At(int k) => tint[k].IsNumber ? tint[k].Number : 0;
+        return tint.Length switch
+        {
+            1 => PsColor.FromGray(At(0)),
+            3 => PsColor.FromRgb(At(0), At(1), At(2)),
+            4 => PsColor.FromCmyk(At(0), At(1), At(2), At(3)),
+            _ => PsColor.FromGray(0),
+        };
     }
 
     /// <summary>Write the pattern as a page resource, building its cell once, and
@@ -114,7 +148,6 @@ internal static class PsPatterns
         if (!TryReadBox(pattern, out var box)) return null;
         if (i.PatternDepth >= MaxDepth) return null;
         var uncoloured = PaintTypeOf(pattern) != ColouredPaintType;
-        if (uncoloured) box = GroundBox(pattern, box);
         var cell = new PsPageWriter(box[2] - box[0], box[3] - box[1]);
         cell.SuppressPagePrologue();
         var graphics = i.Graphics;
@@ -133,7 +166,12 @@ internal static class PsPatterns
             graphics.State.Pattern = null;
             graphics.State.PatternName = null;
             graphics.SetPath(new PsPath());
-            if (uncoloured) PaintGround(graphics, box);
+            if (uncoloured)
+            {
+                // The stencil's colour: the one the pattern was set with.
+                graphics.State.Space = PsColorSpace.Rgb;
+                graphics.State.Color = TintOf(pattern);
+            }
             i.Push(PsValue.Dict(pattern));
             i.Invoke(proc);
         }
@@ -151,47 +189,12 @@ internal static class PsPatterns
         return Wrap(pattern, box, cell);
     }
 
-    /// <summary>The box an uncoloured cell's ground covers: a whole step, so the tiles
-    /// meet with nothing showing between them, and never smaller than the cell's own
-    /// bounding box, so the shape it paints stays whole.</summary>
-    private static double[] GroundBox(PsDictionary pattern, double[] box) => new[]
-    {
-        box[0], box[1],
-        box[0] + Math.Max(Math.Abs(StepOf(pattern, "XStep", box[2] - box[0])), box[2] - box[0]),
-        box[1] + Math.Max(Math.Abs(StepOf(pattern, "YStep", box[3] - box[1])), box[3] - box[1]),
-    };
-
-    /// <summary>Lay the ground an uncoloured cell is painted over, and leave the colour
-    /// its procedure paints in. The reference conversion turns such a cell into a
-    /// PICTURE of itself whose unpainted pixels come out black and whose marks come out
-    /// red, whatever tint the caller asked for, and it is that picture the etalons
-    /// hold — so the cell is baked the same way and written as a coloured one.</summary>
-    private static void PaintGround(PsGraphics graphics, double[] box)
-    {
-        var ground = new PsPath();
-        ground.MoveTo(box[0], box[1]);
-        ground.LineTo(box[2], box[1]);
-        ground.LineTo(box[2], box[3]);
-        ground.LineTo(box[0], box[3]);
-        ground.ClosePath();
-        graphics.SetPath(ground);
-        graphics.State.Color = PsColor.FromGray(0);
-        graphics.Paint(PsPaintMode.Fill);
-        graphics.State.Space = PsColorSpace.Rgb;
-        graphics.State.Color = PsColor.FromRgb(GroundMarkRed, 0, 0);
-    }
-
-    /// <summary>The red the reference conversion's picture of a cell paints its marks
-    /// in, whatever tint the caller asked for.</summary>
-    private const double GroundMarkRed = 1.0;
-
     private static PdfStream Wrap(PsDictionary pattern, double[] box, PsPageWriter cell)
     {
         var dict = new PdfDictionary();
         dict.Set("Type", new PdfName("Pattern"));
         dict.Set("PatternType", new PdfInteger(1));
-        // Both kinds are written as coloured: an uncoloured cell has had its ground and
-        // its mark colour baked in.
+        // Both kinds are written as coloured: an uncoloured cell is drawn in the colour it was set with.
         dict.Set("PaintType", new PdfInteger(ColouredPaintType));
         dict.Set("TilingType", new PdfInteger(TilingTypeOf(pattern)));
         dict.Set("BBox", new PdfArray(new List<PdfObject>

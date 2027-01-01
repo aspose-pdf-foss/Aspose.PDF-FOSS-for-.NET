@@ -9,9 +9,47 @@ internal sealed class JsUndefined
 {
     public static readonly JsUndefined Value = new();
 
+    /// <summary>What an array's list holds at an index that has no element - one a literal leaves out, an
+    /// assignment past the end skips, a delete empties, <c>new Array(n)</c> never fills. It is undefined to every
+    /// reader; the array alone tells it from an element whose value is undefined, and lists no key for it.</summary>
+    public static readonly JsUndefined Hole = new();
+
     private JsUndefined() { }
 
     public override string ToString() => "undefined";
+}
+
+/// <summary>The two booleans as script values: a comparison hands out one of these, not a new object each time.</summary>
+internal static class JsBoolean
+{
+    public static readonly object True = true;
+    public static readonly object False = false;
+
+    public static object Of(bool value) => value ? True : False;
+}
+
+/// <summary>A symbol: a value equal to itself alone, which a script uses as a property key no text can name. An
+/// object keeps a symbol's property under the symbol's key text, which starts with a character that the listings
+/// of an object's text keys pass over.</summary>
+internal sealed class JsSymbol
+{
+    /// <summary>What every symbol's key text starts with: not a character.</summary>
+    private const char KeyMark = '\uFFFF';
+
+    public JsSymbol(string? description, int number)
+    {
+        Description = description;
+        Key = KeyMark + number.ToString(System.Globalization.CultureInfo.InvariantCulture) + ':' + description;
+    }
+
+    public string? Description { get; }
+
+    /// <summary>The name objects keep this symbol's property under.</summary>
+    public string Key { get; }
+
+    public static bool IsKey(string key) => key.Length > 0 && key[0] == KeyMark;
+
+    public override string ToString() => "Symbol(" + Description + ")";
 }
 
 /// <summary>How far an engine lets the scripts it runs go: a run that passes one of these is stopped
@@ -23,6 +61,7 @@ internal sealed class JsLimits
     private const int DefaultMaxNesting = 160;
     private const int DefaultMaxStringLength = 1 << 24;
     private const int DefaultMaxArrayLength = 1 << 22;
+    private const int DefaultMaxBufferLength = 1 << 26;
 
     public static readonly JsLimits Default = new();
 
@@ -40,6 +79,9 @@ internal sealed class JsLimits
 
     /// <summary>Elements an array may grow to.</summary>
     public int MaxArrayLength { get; init; } = DefaultMaxArrayLength;
+
+    /// <summary>Bytes one buffer of a typed array may hold.</summary>
+    public int MaxBufferLength { get; init; } = DefaultMaxBufferLength;
 }
 
 // The engine's exceptions stay internal: a host inside the library catches them, nothing outside sees them.

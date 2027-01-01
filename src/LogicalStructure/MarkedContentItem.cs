@@ -74,6 +74,10 @@ public sealed class MarkedContentItem
     /// filled and stroked to look bold.</summary>
     public bool IsBold { get; internal set; }
 
+    /// <summary>Whether the text is drawn unseen (text rendering mode 3): the text layer of a scanned page, whose
+    /// words the scan over it shows.</summary>
+    public bool IsInvisible { get; internal set; }
+
     /// <summary>Whether the text is italic or oblique (by its face's name, angle or flags).</summary>
     public bool IsItalic { get; internal set; }
 
@@ -85,6 +89,10 @@ public sealed class MarkedContentItem
     /// text extraction places its text): the run's baseline span from its descent to its ascent,
     /// or the image's placement.</summary>
     public Rectangle Rectangle { get; internal set; } = new(0, 0, 0, 0);
+
+    /// <summary>For an image a rectangular clip cuts - a cover photo set larger than its frame, <see cref="Rectangle"/>
+    /// being the part that shows: the area the whole image covers; null when the whole image shows.</summary>
+    public Rectangle? UnclippedRectangle { get; internal set; }
 
     /// <summary>The direction of the run's baseline on the page as it is shown, in whole degrees counter-clockwise
     /// (0: left to right; 90: running up the page); <see cref="Rectangle"/> is the box a turned run covers. 0 for an

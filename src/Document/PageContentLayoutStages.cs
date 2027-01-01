@@ -143,6 +143,13 @@ public sealed partial class Document : IDisposable
         {
             LayoutGraphParagraph(graph, lc.pl.flow, lc.pl.marginLeft);
         }
+        else if (para is Forms.RadioButtonOptionField option)
+        {
+            // A radio option added through Paragraphs is its widget, of the option's own size, with its
+            // caption beside it: a block at the flow cursor, or - inline - the next thing on the line of
+            // the option before it.
+            lc.pl.flow.PlaceOptionBlock(option);
+        }
         else if (para is Forms.Field fieldPara)
         {
             // A form field added through Paragraphs is a block of its
@@ -298,7 +305,7 @@ public sealed partial class Document : IDisposable
             if (!tf.HasExplicitPosition)
                 tf.Position = new Text.Position(
                     lc.pl.marginLeft, lc.page.LayoutFrameHeight - lc.pl.marginTop - (tf.TextState.FontSize > 0 ? tf.TextState.FontSize : 12));
-            lc.pl.tb.AppendTextInline(tf);
+            if (!AppendPositionedWrapped(lc, tf)) lc.pl.tb.AppendTextInline(tf);
             // The fragment's hyperlink covers the box it was written in, as a flowed fragment's does.
             EmitPositionedFragmentLink(lc.page, tf);
         }
@@ -306,5 +313,52 @@ public sealed partial class Document : IDisposable
         if (tfBottomMargin > 0) lc.pl.flow.AdvanceY(tfBottomMargin);
         // FootNote marker + page-bottom band are emitted inside
         // WriteTextFragment (the marker needs the last line's
+    }
+
+    /// <summary>A fragment the caller positioned whose lines overrun the page's right edge, or whose
+    /// later lines are indented: its lines are wrapped at that edge and written from its position
+    /// down, the ones after the first set in by the indent. False when it is written as it stands.</summary>
+    private static bool AppendPositionedWrapped(PageContentLayoutState lc, Text.TextFragment tf)
+    {
+        var state = tf.TextState;
+        if (!tf.HasExplicitPosition || tf.Segments.Count > 1 || state.Rotation % 360.0 != 0) return false;
+        var indent = (double)(state.FormattingOptions?.SubsequentLinesIndent ?? 0f);
+        if (tf.Position is not { } seat) return false;
+        var room = lc.page.LayoutFrameWidth - seat.XIndent;
+        if (room <= indent) return false;
+        var lines = new List<string>();
+        var wrapped = false;
+        foreach (var line in tf.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            int lineStart = 0, at = 0;
+            while (at < line.Length)
+            {
+                var next = line.IndexOf(' ', at);
+                var wordEnd = next < 0 ? line.Length : next;
+                var width = lines.Count == 0 ? room : room - indent;
+                if (at > lineStart && state.MeasureString(line[lineStart..wordEnd]) > width)
+                {
+                    lines.Add(line[lineStart..at].TrimEnd());
+                    lineStart = at;
+                    wrapped = true;
+                }
+                at = wordEnd + 1;
+            }
+            lines.Add(line[lineStart..]);
+        }
+        if (!wrapped && (indent == 0 || lines.Count < 2)) return false;
+
+        var fontSize = state.FontSize > 0 ? state.FontSize : 12;
+        var pitch = state.FlowLinePitch ?? (state.LineSpacing > 0 ? fontSize + state.LineSpacing : fontSize * 1.2);
+        var first = (Text.TextFragment)tf.Clone();
+        first.Text = indent == 0 ? string.Join("\n", lines) : lines[0];
+        first.Position = new Text.Position(seat.XIndent, seat.YIndent);
+        lc.pl.tb.AppendTextInline(first);
+        if (indent == 0 || lines.Count < 2) return true;
+        var rest = (Text.TextFragment)tf.Clone();
+        rest.Text = string.Join("\n", lines.Skip(1));
+        rest.Position = new Text.Position(seat.XIndent + indent, seat.YIndent - pitch);
+        lc.pl.tb.AppendTextInline(rest);
+        return true;
     }
 }

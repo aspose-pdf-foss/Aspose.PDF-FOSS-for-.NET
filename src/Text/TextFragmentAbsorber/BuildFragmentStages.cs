@@ -10,7 +10,7 @@ public sealed partial class TextFragmentAbsorber
     /// <summary>Text fragment build: the fragment built from the run's clipped text and added to the results.</summary>
     private void EmitRunFragment(BuildFragmentsState bf, RawTextRun run)
     {
-        var frag = new TextFragment(LogicalizeRtlPresentationForms(bf.clipText), bf.rect, bf.textState)
+        var frag = new TextFragment(ReadFragment(bf.clipText, bf.clipText == run.Text ? run.DrawnText : bf.clipText), bf.rect, bf.textState)
         {
             PageIndex = bf.pageIndex,
             Position = new Position(Q(bf.px), Q(bf.py)),
@@ -45,7 +45,9 @@ public sealed partial class TextFragmentAbsorber
             // Per-character layout for the whole-run segment. The unclipped case
             // (the common one) maps one character per glyph exactly from the run
             // start; PopulateCharacters bounds the range to the run text length.
-            PopulateCharacters(frag.Segments[1], run, 0, bf.clipText.Length - 1);
+            DeferCharacters(frag.Segments[1], run, 0, bf.clipText.Length - 1);
+            if (run.Glyphs is not null && run.Text.IndexOf(bf.clipText, StringComparison.Ordinal) is >= 0 and var at)
+                frag.Segments[1].StatedSource = new StatedSource(run.Glyphs, run.Text[..at], run.Text[(at + bf.clipText.Length)..]);
             // From here on a change to the segment's state is a change to the run on the
             // page, as it is for the segments of a fragment read off several runs.
             frag.Segments[1].TextState.OwnerSegment = frag.Segments[1];
@@ -199,6 +201,7 @@ public sealed partial class TextFragmentAbsorber
 
         bf.rotDeg = RotationFromDirection(bf.tdx, bf.tdy);
         if (bf.rotDeg.HasValue) bf.textState.Rotation = bf.rotDeg.Value;
+        bf.textState.SourceLine = LineOf(run);
         return false;
     }
 

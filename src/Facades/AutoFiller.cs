@@ -144,7 +144,7 @@ public sealed class AutoFiller : ISaveableFacade
                 else
                 {
                     _output ??= new Document();
-                    _output.Pages.Add(rowDoc.Pages);
+                    _output.Pages.Add(rowDoc.Pages, carryStructure: false);
                 }
                 first = false;
                 rowIndex++;

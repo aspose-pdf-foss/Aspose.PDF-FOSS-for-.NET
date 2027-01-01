@@ -14,6 +14,8 @@ private sealed class TjSplitComputeState
 {
     public FontMetrics? metrics;
     public bool isCid;
+    /// <summary>How the strings split into codes; null for a simple font (a byte per code).</summary>
+    public ShowCodespace? codes;
     // Per-element char-start in the concatenated text (mirroring ConcatenateTJText's
     // synthetic-space rule) and the pen advance before each element (kern-aware).
     public int[] charStart = null!;

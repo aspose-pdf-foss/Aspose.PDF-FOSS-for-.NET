@@ -199,14 +199,17 @@ public partial class TextBoxField
         double cellStep = (w - 2) / maxLen;     // inner cells (1-unit inset) → glyph stepping
         double inset = 1;
         bool bordered = borderRgb is not null;
-        string GrayOrRgb(string op)
+        // The border's stroking colour: as a grey where the short form is asked and its three components
+        // agree, as RGB otherwise. Both are stroking operators - the grey used to be cut from the letters of
+        // "RG" and came out as "R", which is none.
+        string StrokeColour(bool shortGrey)
         {
             if (borderRgb is null) return "";
 #pragma warning disable S1244 // gray test on colour components as given - exact equality picks the gray operator
-            if (borderRgb[0] == borderRgb[1] && borderRgb[1] == borderRgb[2])
+            if (shortGrey && borderRgb[0] == borderRgb[1] && borderRgb[1] == borderRgb[2])
 #pragma warning restore S1244
-                return $"{Format(borderRgb[0])} {op.ToUpperInvariant()[0]}";            // gray shortcut
-            return $"{Format(borderRgb[0])} {Format(borderRgb[1])} {Format(borderRgb[2])} {op}";
+                return $"{Format(borderRgb[0])} G";
+            return $"{Format(borderRgb[0])} {Format(borderRgb[1])} {Format(borderRgb[2])} RG";
         }
 
         var sb = new System.Text.StringBuilder();
@@ -217,7 +220,7 @@ public partial class TextBoxField
         if (bordered)
         {
             // Outer border + comb divider rules (stroked, outside the marked content).
-            sb.Append($"{GrayOrRgb("G")}\n");
+            sb.Append($"{StrokeColour(shortGrey: true)}\n");
             sb.Append($"0.5 0.5 {Format(w - 1)} {Format(h - 1)} re\n");
             sb.Append("s\n");
             for (int k = 1; k < maxLen; k++)
@@ -230,15 +233,20 @@ public partial class TextBoxField
         }
 
         // Marked-content text: re-fill the box white, optionally re-border, clip to the inner
-        // box, then centre each glyph in its cell.
+        // box, then centre each glyph in its cell. The second fill is the layout of the appearance as it
+        // is written into a file, operator for operator; it lies over the divider rules just drawn, so an
+        // appearance made only to be painted (KeepsCombDividers) leaves it out and shows its cells.
         sb.Append("/Tx BMC\nq\nq\n");
-        sb.Append("1 1 1 rg\n");
-        sb.Append($"0 0 {Format(w)} {Format(h)} re\n");
-        sb.Append("f\n");
+        if (!KeepsCombDividers)
+        {
+            sb.Append("1 1 1 rg\n");
+            sb.Append($"0 0 {Format(w)} {Format(h)} re\n");
+            sb.Append("f\n");
+        }
         if (bordered)
         {
             sb.Append("q\n");
-            sb.Append($"{GrayOrRgb("RG")}\n");
+            sb.Append($"{StrokeColour(shortGrey: false)}\n");
             sb.Append($"0.5 0.5 {Format(w - 1)} {Format(h - 1)} re\n");
             sb.Append("1 w\n");
             sb.Append("s\n");

@@ -49,7 +49,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
         {
             // Corrupt-geometry tolerance: a path whose device bounds are non-finite
             // or astronomically beyond the page (damaged content streams carry
-            // run-together coordinates like "4787938" or 5.7e17) overflows GDI+'s
+            // run-together coordinates like "5151515" or 5.7e17) overflows GDI+'s
             // scan conversion and smears garbage across the page. Skip the paint —
             // treat such ops as if they were absent.
             var pathBounds = path.GetBounds(world);
@@ -124,6 +124,15 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
             FillWithShadingPattern(tl.path, tl.state, spd);
             return;
         }
+        // A cell that paints with its own pattern is painted once, not inside itself.
+        if (tl.patObj is PdfStream cell && !_openStreams.Add(cell)) return;
+        try { FillWithTilingCells(tl); }
+        finally { if (tl.patObj is PdfStream painted) _openStreams.Remove(painted); }
+    }
+
+    /// <summary>The tiling fill itself, once the pattern is known to be a cell not being painted now.</summary>
+    private void FillWithTilingCells(TilingPatternFillState tl)
+    {
         if (!ComputeTilingExtent(tl)) return;
 
         tl.needsComposite = tl.state.FillAlpha < 0.999
@@ -293,6 +302,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
         try
         {
             using (var fillWorld = _g.Transform) IntersectClip(path, fillWorld);
+            PaintPatternBackground(shading, ps.FillAlpha);
             if (shading is AxialShading ax) DrawAxialShading(ax, ps, fillRegion: true);
             else if (shading is RadialShading ra) DrawRadialShading(ra, ps);
             else DrawMeshShading(shading, ps);
@@ -343,6 +353,7 @@ public sealed partial class GdiPlusPageRenderer : IPageRenderer
 
             _g = lg; _bitmap = layer; _blendScratch = null;
             _g.SetClip(path, CombineMode.Intersect);
+            PaintPatternBackground(shading, ps.FillAlpha);
             if (shading is AxialShading ax) DrawAxialShading(ax, ps, fillRegion: true);
             else if (shading is RadialShading ra) DrawRadialShading(ra, ps);
             else DrawMeshShading(shading, ps);

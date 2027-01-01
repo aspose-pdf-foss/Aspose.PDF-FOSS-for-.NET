@@ -110,6 +110,8 @@ internal static partial class HtmlToPdfConverter
         /// the holdings grid fills 449.75 + its frame on the 455.91 box the returns grid's 455.75 of
         /// floors overrun; a percent table's box is the inset span already).</summary>
         public bool minFloorSheet;
+        // the flow's content box already ends at the body margin on its right (a UA page of tables under explicit page margins)
+        public bool bodyBoxBothSides;
         public double bodyPinnedW;
         public double bodyCssFontPt;
         public bool cssBoxBody;   // the sheet-typography body pads its own box: CSS page box, margins and line boxes

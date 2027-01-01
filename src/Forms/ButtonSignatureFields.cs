@@ -28,6 +28,7 @@ public partial class ButtonField : Field
         var d = new PdfDictionary();
         d.Set("FT", new PdfName("Btn"));
         d.Set("Ff", new PdfInteger(1 << 16));
+        d.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         if (rect is not null)
         {
             var arr = new PdfArray();
@@ -696,6 +697,7 @@ public class SignatureField : Field
         dict.Set("FT", new PdfName("Sig"));
         dict.Set("Type", new PdfName("Annot"));
         dict.Set("Subtype", new PdfName("Widget"));
+        dict.Set("F", new PdfInteger(Aspose.Pdf.Annotations.WidgetAnnotation.PrintFlag));
         var r = new Aspose.Pdf.Core.PdfArray();
         r.Add(new Aspose.Pdf.Core.PdfReal(rect.LLX));
         r.Add(new Aspose.Pdf.Core.PdfReal(rect.LLY));
@@ -746,8 +748,64 @@ public sealed class RadioButtonOptionField : RadioButtonField
     /// <summary>Caption text shown next to the radio glyph. Stored only.</summary>
     public Aspose.Pdf.Text.TextFragment? Caption { get; set; }
 
-    /// <summary>The /Opt name written into the parent field when this option is added.</summary>
-    public string? OptionName { get; set; }
+    /// <summary>The option's name: the /Opt entry and the on-state of the option's widget. Set before the option
+    /// is added, it is the name the option is added under; set on an option of a group - one just added, or one
+    /// read from a document - it renames the option there: its /Opt entry, the on-state of its appearances and,
+    /// when the option is the one chosen, the group's value.</summary>
+    public string? OptionName
+    {
+        get => _optionName ?? StoredOptionName()?.Name;
+        set
+        {
+            if (!string.IsNullOrEmpty(value) && StoredOptionName() is { } stored && stored.Name != value)
+                Rename(stored, value!);
+            _optionName = value;
+        }
+    }
+    private string? _optionName;
+
+    private const string OffState = "Off";
+
+    /// <summary>The option as its group stores it: the on-state key of its widget's normal appearance, its place
+    /// among the group's kids, and its name - the /Opt entry of that place, or the key itself when the group
+    /// lists no export values. Null for an option that stands in no group yet.</summary>
+    private (string Name, string State, int Index)? StoredOptionName()
+    {
+        if (KidDict is null || KidReader is null) return null;
+        var normal = KidReader.ResolveDict(KidReader.ResolveDict(KidDict.Get("AP"))?.Get("N"));
+        var state = normal?.Keys.FirstOrDefault(k => k != OffState);
+        if (state is null) return null;
+        var parent = KidReader.ResolveDict(KidDict.Get("Parent"));
+        var index = -1;
+        if (KidReader.Resolve(parent?.Get("Kids")) is PdfArray kids)
+            for (var i = 0; i < kids.Count && index < 0; i++)
+                if (ReferenceEquals(KidReader.ResolveDict(kids[i]), KidDict)) index = i;
+        var exported = index >= 0 && KidReader.Resolve(parent?.Get("Opt")) is PdfArray opt && index < opt.Count
+            ? (KidReader.Resolve(opt[index]) as PdfString)?.ToText() : null;
+        return (exported ?? state, state, index);
+    }
+
+    private void Rename((string Name, string State, int Index) stored, string name)
+    {
+        var reader = KidReader!;
+        var parent = reader.ResolveDict(KidDict!.Get("Parent"));
+        // A group that lists export values names its options there; one whose widgets' states ARE the names
+        // (the state equals the listed value, or nothing is listed) has the states renamed too.
+        var listed = stored.Index >= 0 && reader.Resolve(parent?.Get("Opt")) is PdfArray opt && stored.Index < opt.Count ? opt : null;
+        listed?.ReplaceAt(stored.Index, Field.EncodePdfTextString(name));
+        if (listed is not null && stored.State != stored.Name) return;
+
+        if (reader.ResolveDict(KidDict.Get("AP")) is { } appearances)
+            foreach (var key in appearances.Keys.ToList())
+                if (reader.ResolveDict(appearances.Get(key)) is { } states && states.Get(stored.State) is { } shown)
+                {
+                    states.Remove(stored.State);
+                    states.Set(name, shown);
+                }
+        if (KidDict.GetName("AS") == stored.State) KidDict.Set("AS", new PdfName(name));
+        foreach (var key in new[] { "V", "DV" })
+            if (parent?.GetName(key) == stored.State) parent.Set(key, new PdfName(name));
+    }
 
     /// <summary>Visual style of the radio glyph. Stored only.</summary>
     public new BoxStyle Style { get; set; } = BoxStyle.Circle;
@@ -768,7 +826,10 @@ public sealed class RadioButtonOptionField : RadioButtonField
         new Aspose.Pdf.Annotations.Characteristics();
 
     /// <summary>Pending widget rectangle, used by Add to size the kid annotation.</summary>
-    internal Rectangle? PendingRect { get; }
+    internal Rectangle? PendingRect { get; private set; }
+
+    /// <summary>The page flow seated the option at <paramref name="rect"/>: its widget and its caption stand there.</summary>
+    internal void SeatInFlow(Rectangle rect) => PendingRect = rect;
 
     /// <summary>Set when the table render pass drew this option's circle glyph into
     /// the page CONTENT: the widget then ships without an /AP (form-grid option
@@ -794,7 +855,8 @@ public sealed class RadioButtonOptionField : RadioButtonField
     /// <summary>The option's widget rectangle. Once the option has been added to a
     /// field this reads the live kid annotation's /Rect (so it reflects later
     /// transforms, e.g. <c>PdfFileEditor.ResizeContents</c>); before that it returns
-    /// the rectangle supplied to the constructor.</summary>
+    /// the rectangle supplied to the constructor. Set, it moves the widget, or the place the
+    /// option will be added at.</summary>
     public new Rectangle? Rect
     {
         get
@@ -803,6 +865,15 @@ public sealed class RadioButtonOptionField : RadioButtonField
                 && KidReader.Resolve(KidDict.Get("Rect")) is PdfArray arr && arr.Count >= 4)
                 return Rectangle.FromPdfArray(arr);
             return PendingRect;
+        }
+        set
+        {
+            if (value is null) return;
+            if (KidDict is null) { PendingRect = value; return; }
+            var rect = new PdfArray();
+            rect.Add(new PdfReal(value.LLX)); rect.Add(new PdfReal(value.LLY));
+            rect.Add(new PdfReal(value.URX)); rect.Add(new PdfReal(value.URY));
+            KidDict.Set("Rect", rect);
         }
     }
 }

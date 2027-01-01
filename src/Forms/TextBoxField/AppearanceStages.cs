@@ -218,13 +218,12 @@ public partial class TextBoxField
         if (!legacyComposite)
         {
             // A value that ENDS with a line break contributes exactly one
-            // trailing empty segment, which is discarded; a value with no
-            // space anywhere collapses its empty segments entirely.
+            // trailing empty segment, which is discarded. Every other empty
+            // line stands: a value that opens with a line break, or holds two
+            // in a row, shows the blank line it asks for.
             if (rawLines.Count > 0 && rawLines[^1].Length == 0
                 && (text.EndsWith('\n') || text.EndsWith('\r')))
                 rawLines.RemoveAt(rawLines.Count - 1);
-            if (!text.Contains(' '))
-                rawLines = rawLines.Where(l => l.Length > 0).ToList();
         }
         // A PLAIN multiline field trims trailing whitespace at each line
         // break; a RICH-TEXT field (Ff bit 26) keeps the line verbatim —

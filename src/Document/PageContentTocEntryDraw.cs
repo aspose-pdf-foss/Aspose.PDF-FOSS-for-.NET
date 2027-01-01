@@ -278,6 +278,12 @@ public sealed partial class Document
             ? (double)fts.FontSize
             : te.segSize ?? (te.authored ? h.TextState.ExplicitFontSize : null) ?? DefaultTocEntrySize;
         te.entryFace = ResolveTocEntryFace(te, h);
+        // Text the Standard-14 face cannot encode is set in an installed face that covers it, not in question
+        // marks (an ideograph has its own fallback at the show).
+        if (te.entryFace.Program is null && !ContainsCjkText(h.Text)
+            && Text.FontRepository.SubstituteForUnencodableStandard14Text(h.Text, null, te.entryFace.Std14) is { TtfData: { Length: > 0 } cover } substitute
+            && TocEntryFace.OfProgram(cover, substitute.FontName, te.entryFace.Fill) is { } covering)
+            te.entryFace = covering;
         te.entryLeader = te.fmt?.LineDash
             ?? pl.page.TocInfo?.LineDash ?? Text.TabLeaderType.Dot;
         te.subIndent = (double)(te.fmt?.SubsequentLinesIndent ?? 0);

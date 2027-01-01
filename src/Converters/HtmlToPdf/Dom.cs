@@ -50,12 +50,13 @@ internal static partial class HtmlToPdfConverter
         double marginLeft, double contentWidth, double pageWidth, double pageHeight,
         double marginTop, double marginBottom, string face, (double asc, double sum) fm,
         Core.PdfDictionary docFontDict, bool stdSerif = false, double baseFontSize = 11,
-        bool wrapperStacks = false, double symInsetPt = UaBodyMarginPt, bool rtl = false,
+        bool wrapperStacks = false, double symInsetPt = UaBodyMarginPt, bool rtl = false, bool classPaint = false,
         bool paragraphCells = false, bool serifReportCells = false,
         HtmlLoadOptions? loadOptions = null,
         List<CssSiblingCellRule>? siblingCellRules = null, bool uaBlockCells = false,
         bool uaFormCells = false, (double x, double y)? pageMargin = null, double continuationInsetPt = 0,
-        double hostCellPadPt = 0, bool keepRightInset = false, string[]? hostBlockClasses = null, bool ptFormCells = false)
+        double hostCellPadPt = 0, bool keepRightInset = false, string[]? hostBlockClasses = null, bool ptFormCells = false,
+        bool boxEndsAtBodyMargin = false)
     {
 
         // Wrapper stacks (legacy nested-table markup): a table whose every row is
@@ -74,7 +75,7 @@ internal static partial class HtmlToPdfConverter
         var mt = ParseMetricTable(doc, tableHtml, css, marginLeft, contentWidth, pageWidth, pageHeight,
             marginTop, marginBottom, face, fm, docFontDict, stdSerif, baseFontSize, wrapperStacks,
             symInsetPt, rtl, paragraphCells, serifReportCells, loadOptions, siblingCellRules, uaBlockCells,
-            uaFormCells, pageOrigin, continuationInsetPt, hostCellPadPt, keepRightInset, hostBlockClasses, ptFormCells);
+            uaFormCells, pageOrigin, continuationInsetPt, hostCellPadPt, keepRightInset, hostBlockClasses, ptFormCells, classPaint, boxEndsAtBodyMargin);
         mt.cursor = cursor;
         if (!SolveMetricTable(mt))
         {
@@ -95,14 +96,17 @@ internal static partial class HtmlToPdfConverter
         bool wrapperStacks, double symInsetPt, bool rtl, bool paragraphCells, bool serifReportCells,
         HtmlLoadOptions? loadOptions, List<CssSiblingCellRule>? siblingCellRules, bool uaBlockCells = false,
         bool uaFormCells = false, (double x, double y)? pageMargin = null, double continuationInsetPt = 0,
-        double hostCellPadPt = 0, bool keepRightInset = false, string[]? hostBlockClasses = null, bool ptFormCells = false)
+        double hostCellPadPt = 0, bool keepRightInset = false, string[]? hostBlockClasses = null, bool ptFormCells = false,
+        bool classPaint = false, bool boxEndsAtBodyMargin = false)
     {
         var mt = new MetricTableState();
         mt.hostCellPadPt = hostCellPadPt;
         mt.keepRightInset = keepRightInset;
+        mt.boxEndsAtBodyMargin = boxEndsAtBodyMargin;
         mt.doc = doc;
         mt.tableHtml = tableHtml;
         mt.css = stdSerif ? ScopedTableCss(css, tableHtml) : css;
+        mt.sheet = css;
         mt.marginLeft = marginLeft;
         mt.contentWidth = contentWidth;
         mt.pageWidth = pageWidth;
@@ -115,6 +119,7 @@ internal static partial class HtmlToPdfConverter
         mt.stdSerif = stdSerif;
         mt.baseFontSize = baseFontSize;
         mt.wrapperStacks = wrapperStacks;
+        mt.classPaint = classPaint && !wrapperStacks;
         mt.symInsetPt = symInsetPt;
         mt.rtl = rtl;
         mt.paragraphCells = paragraphCells;
@@ -194,6 +199,7 @@ internal static partial class HtmlToPdfConverter
         mt.cbFrameTopY = mt.cursor.y;
         mt.cbFramePage = mt.cursor.page;
         DropLastRowRule(mt);
+        FrameClassRuledGrid(mt);
         if (Environment.GetEnvironmentVariable("ASPOSE_TRACE_MROW") == "1")
             Console.WriteLine("[mpaint] top=" + (mt.pageHeight - mt.cursor.y).ToString("0.##") + " collapseBoxW=" + mt.collapseBoxW + " frameW=" + mt.frameW + " s=" + mt.s + " rows=" + mt.rows.Count);
         if (mt.collapseBoxW > 0) mt.cursor.y -= mt.collapseBoxW;
@@ -556,6 +562,10 @@ internal static partial class HtmlToPdfConverter
         mt.mps.borderHugs = false;
         mt.mps.centerTable = false;
         mt.mps.collapsedGrid = false;
+        mt.mps.sheetBoxCells = false;
+        // (a grid's cells ink in the colour they inherit from the table, else the body, until a rule of their own sets one)
+        mt.mps.sheetCellFore = mt.stdSerif ? InheritedTableInk(mt.css) : null;
+        mt.mps.cellLineInherited = mt.stdSerif && InheritedCellLineHeightPt(mt.css, mt.mps.fontSize, mt.mps.fontSize) is not null;
         mt.mps.collapsedCol = Color.FromArgb(193, 193, 193);
         mt.mps.collapsedLineH = 0.0;
         mt.mps.attrCollapse = false;
@@ -571,6 +581,7 @@ internal static partial class HtmlToPdfConverter
         mt.s = 1.5;
         mt.p = 0.75;
         mt.indent = 0;
+        mt.rightInset = 0;
         mt.tablePct = 0;
         mt.tableWpt = 0;
         mt.mps.tableHeightPt = 0;
@@ -902,6 +913,7 @@ internal static partial class HtmlToPdfConverter
             {
                 mt.mps.hiddenTag = tag;
                 mt.mps.hiddenDepth = 1;
+                mt.mps.hiddenKeepsSpace = HiddenSpanKeepsItsSpace(mt, tok, tag);
             }
             return true;
         }

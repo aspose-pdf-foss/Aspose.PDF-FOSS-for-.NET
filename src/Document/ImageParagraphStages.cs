@@ -156,7 +156,7 @@ public sealed partial class Document
         var paint = FlowLayout.BuildBlockPaint(ip.img.Border, box, ip.img.BackgroundColor, new FlowLayout.BlockFill(box, null, null));
         try
         {
-            ip.flow.PlaceImageFrame(frameData, rect, paint, ip.embedBlackWhite);
+            ip.flow.PlaceImageFrame(frameData, rect, paint, ip.embedBlackWhite, VectorArtwork(ip, rect));
         }
         catch (ArgumentException)
         {
@@ -263,24 +263,38 @@ public sealed partial class Document
     {
         ip.svgNatW = 0;
         ip.svgNatH = 0;
+        ip.svgArt = null;
         if (XImageCollection.IsSvg(ip.imgData!))
         {
+            var (art, artW, artH, vector) = ImageRasterizer.RasterizeSvgWithDocument(ip.imgData!);
             // With a Fix box the artwork is letterboxed (aspect-fit,
             // centred) onto a canvas of the box's aspect; the
             // box itself may then stretch/clamp freely.
-            byte[]? svgPng;
-            if (ip.img.FixWidth > 0 && ip.img.FixHeight > 0)
-                svgPng = ImageRasterizer.RasterizeSvgOnCanvas(ip.imgData!, ip.img.FixWidth, ip.img.FixHeight);
-            else
-                (svgPng, ip.svgNatW, ip.svgNatH) = ImageRasterizer.RasterizeSvgWithSize(ip.imgData!);
+            var boxed = ip.img.FixWidth > 0 && ip.img.FixHeight > 0;
+            var svgPng = boxed ? ImageRasterizer.LetterboxOnCanvas(art, artW, artH, ip.img.FixWidth, ip.img.FixHeight) : art;
             if (svgPng is not null)
             {
-                if (ip.img.FixWidth > 0 && ip.img.FixHeight > 0)
-                    (ip.svgNatW, ip.svgNatH) = (ip.img.FixWidth, ip.img.FixHeight);
+                (ip.svgNatW, ip.svgNatH) = boxed ? (ip.img.FixWidth, ip.img.FixHeight) : (artW, artH);
                 ip.imgData = svgPng;
+                if (vector is { Pages.Count: > 0 } && artW > 0 && artH > 0)
+                    (ip.svgArt, ip.svgArtW, ip.svgArtH) = (vector.Pages[1], artW, artH);
             }
-            else { ip.svgNatW = 0; ip.svgNatH = 0; }
         }
+    }
+
+    /// <summary>Where an SVG's vector content goes inside the rectangle its picture takes, or null for a picture
+    /// that is no SVG: the whole rectangle, or - in a Fix box - the part of it the artwork takes when it is
+    /// fitted into the box at its own proportions and centred, as its raster is laid on the box's canvas.</summary>
+    private static (Page Art, Rectangle Box)? VectorArtwork(ImageParagraphState ip, Rectangle rect)
+    {
+        if (ip.svgArt is null) return null;
+        if (ip.img.FixWidth <= 0 || ip.img.FixHeight <= 0) return (ip.svgArt, rect);
+        var fit = Math.Min(ip.img.FixWidth / ip.svgArtW, ip.img.FixHeight / ip.svgArtH);
+        var width = rect.Width * (ip.svgArtW * fit / ip.img.FixWidth);
+        var height = rect.Height * (ip.svgArtH * fit / ip.img.FixHeight);
+        var left = rect.LLX + (rect.Width - width) / 2;
+        var bottom = rect.LLY + (rect.Height - height) / 2;
+        return (ip.svgArt, new Rectangle(left, bottom, left + width, bottom + height));
     }
 
     /// <summary>Image paragraph: a Base64 source decoded to raw image bytes.</summary>

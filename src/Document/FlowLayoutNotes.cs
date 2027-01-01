@@ -16,30 +16,36 @@ public sealed partial class Document
 {
     private sealed partial class FlowLayout
     {
-        /// <summary>Reference-marker label for a note: its custom Text when set,
-        /// otherwise the next sequential footnote number.</summary>
-        public string NextFootnoteMarker(Note note) =>
-            note.Text ?? (_currentParaOrdinal > 0 ? _currentParaOrdinal : ++_footnoteAutoNumber)
-                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        /// <summary>Reference-marker label for a note: its custom Text when set, otherwise the
+        /// next number of the document's notes - 1, 2, 3 in the order their marks are laid out,
+        /// on through its pages and its tables' cells.</summary>
+        public string NextFootnoteMarker(Note note)
+        {
+            if (note.Text is { } label) return label;
+            var number = IsDryRun || _startPage.OwnerDocument is not { } owner ? ++_footnoteAutoNumber : ++owner._noteAutoNumber;
+            return number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
 
-        /// <summary>Draw a superscript footnote marker on the current slot at an
-        /// externally laid-out position (e.g. after a table cell's text run).
+        /// <summary>Draw a superscript footnote marker at an externally laid-out position
+        /// (e.g. after a table cell's text run) on the current slot, or on
+        /// <paramref name="onSlot"/> - a page a table filled ahead of the flow.
         /// <paramref name="baseline"/> is the parent line's text baseline.</summary>
         public void EmitFootnoteMarkerAt(Note note, string marker, double x,
-            double baseline, double parentSize)
+            double baseline, double parentSize, int? onSlot = null)
         {
             if (marker.Length == 0) return;
+            var slot = onSlot ?? _currentSlot;
             var markerSize = parentSize * MarkerSizeRatio;
             var markerState = new Text.TextState
             {
                 ForegroundColor = note.TextState?.ForegroundColor,
             };
-            _pendingEmbeddedRenders.Add((_currentSlot, x, 0, marker, markerState, markerSize,
+            _pendingEmbeddedRenders.Add((slot, x, 0, marker, markerState, markerSize,
                 baseline + MarkerBaselineRise("Helvetica", parentSize, parentSize, markerSize)));
             var lineTop = baseline - DescentNorm("Helvetica") * parentSize + parentSize;
-            _noteMarkLine[note] = (_currentSlot, lineTop);
+            _noteMarkLine[note] = (slot, lineTop);
             QueueNoteLink(note, x, lineTop,
-                Text.TextPaginator.CreateMeasurer("Helvetica", markerSize, null)(marker), markerSize);
+                Text.TextPaginator.CreateMeasurer("Helvetica", markerSize, null)(marker), markerSize, slot);
         }
 
         /// <summary>The x a note Link points at: the right content edge — the footer

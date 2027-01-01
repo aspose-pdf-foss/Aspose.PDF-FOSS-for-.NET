@@ -27,6 +27,7 @@ internal sealed partial class TextStateModifier
     {
         var reader = page.Reader;
         if (reader is null) return;
+        page.TakeInheritedResources();
 
         // First try Form XObjects (text is often inside XObjects, not page content directly)
         if (ModifyInFormXObjects(page.Dict, reader, text, oldSize, newSize, allowCollateral, reseat, splitSubRun))
@@ -221,12 +222,16 @@ internal sealed partial class TextStateModifier
     {
         if (string.IsNullOrEmpty(show.fontRes) || Math.Abs(show.effSize - oldSize) >= 0.5) return null;
         Dictionary<int, string>? toUnicode = null;
+        ShowCodespace? codes = null;
         if (fz.fonts.TryGetValue(show.fontRes, out var fontDict))
+        {
             toUnicode = TextAbsorber.ParseToUnicodeFromDict(fontDict, fz.reader);
+            codes = ShowCodespace.OfFont(fontDict, fz.reader);
+        }
         var rawOld = RawTfFor(fz.streamBytes, show);
         var scale = show.effSize / Math.Max(0.0001, rawOld);
         var rawNew = newSize / Math.Max(0.0001, scale);
-        return SplitShowAtCodes(fz.streamBytes, show.showStart, show.showEnd, toUnicode, matchStart, matchEnd,
+        return SplitShowAtCodes(fz.streamBytes, show.showStart, show.showEnd, toUnicode, codes, matchStart, matchEnd,
             TfText(show.fontRes, rawNew), TfText(show.fontRes, rawOld), show.decoded.Length);
     }
 
@@ -242,9 +247,10 @@ internal sealed partial class TextStateModifier
     /// when the match does not start and end on code boundaries, the codes show other than
     /// <paramref name="showChars"/> characters (when given), or the operand cannot be re-lexed.</summary>
     private static byte[]? SplitShowAtCodes(byte[] stream, int showStart, int showEnd, Dictionary<int, string>? toUnicode,
+        ShowCodespace? codes,
         int matchStart, int matchEnd, string beforeOps, string afterOps, int? showChars = null, bool piecesAsTj = false)
     {
-        var items = LexShowItems(stream, showStart, showEnd, toUnicode, out var opEnd);
+        var items = LexShowItems(stream, showStart, showEnd, toUnicode, codes, out var opEnd);
         if (items is null || opEnd <= 0) return null;
         // Locate the code range [first, last] covering the match; the match must start and
         // end exactly on code boundaries, else the change would reach text the caller did not name.
@@ -286,11 +292,11 @@ internal sealed partial class TextStateModifier
     private readonly record struct ShowItem(byte[]? Code, string? Text, string? Kern);
 
     /// <summary>Re-lex a Tj/TJ operand into codes and kern numbers. A string is cut into codes
-    /// the way the show's text was decoded: two-byte codes when every pair maps through the
-    /// ToUnicode CMap, else single bytes. <paramref name="opEnd"/> is the end of the show
+    /// the way the show's text was decoded: as the font cuts them, or for a font not known two-byte
+    /// codes when every pair maps through the ToUnicode CMap, else single bytes. <paramref name="opEnd"/> is the end of the show
     /// operator (Tj or TJ); null when the operand holds anything else.</summary>
     private static List<ShowItem>? LexShowItems(byte[] original, int start, int end,
-        Dictionary<int, string>? toUnicode, out int opEnd)
+        Dictionary<int, string>? toUnicode, ShowCodespace? codes, out int opEnd)
     {
         opEnd = 0;
         var items = new List<ShowItem>();
@@ -299,7 +305,7 @@ internal sealed partial class TextStateModifier
         if (t.Kind is TokenKind.LiteralString or TokenKind.HexString)
         {
             if (t.BytesValue is null) return null;
-            AddCodes(items, t.BytesValue, toUnicode);
+            AddCodes(items, t.BytesValue, toUnicode, codes);
         }
         else if (t.Kind == TokenKind.ArrayStart)
         {
@@ -315,7 +321,7 @@ internal sealed partial class TextStateModifier
                     case TokenKind.LiteralString:
                     case TokenKind.HexString:
                         if (e.BytesValue is null) return null;
-                        AddCodes(items, e.BytesValue, toUnicode);
+                        AddCodes(items, e.BytesValue, toUnicode, codes);
                         break;
                     case TokenKind.Integer:
                     case TokenKind.Real:
@@ -335,10 +341,22 @@ internal sealed partial class TextStateModifier
         return items.Count == 0 ? null : items;
     }
 
-    /// <summary>Cut a shown string into its codes, each with the text it decodes to.</summary>
-    private static void AddCodes(List<ShowItem> items, byte[] bytes, Dictionary<int, string>? toUnicode)
+    /// <summary>Cut a shown string into its codes, each with the text it decodes to: as the font cuts them
+    /// (<paramref name="codes"/>), or for a font not known two bytes when every pair maps, else one.</summary>
+    private static void AddCodes(List<ShowItem> items, byte[] bytes, Dictionary<int, string>? toUnicode,
+        ShowCodespace? codes)
     {
         if (bytes.Length == 0) return;
+        if (codes is not null)
+        {
+            for (var i = 0; i < bytes.Length;)
+            {
+                var code = bytes.AsSpan(i, codes.CodeLength(bytes, i)).ToArray();
+                items.Add(new ShowItem(code, DecodeTextString(code, toUnicode, codes), null));
+                i += code.Length;
+            }
+            return;
+        }
         var twoByte = toUnicode is { Count: > 0 } && bytes.Length % 2 == 0;
         if (twoByte)
             for (var i = 0; i < bytes.Length; i += 2)
@@ -347,7 +365,7 @@ internal sealed partial class TextStateModifier
         for (var i = 0; i + step <= bytes.Length; i += step)
         {
             var code = bytes.AsSpan(i, step).ToArray();
-            items.Add(new ShowItem(code, DecodeTextString(code, toUnicode), null));
+            items.Add(new ShowItem(code, DecodeTextString(code, toUnicode, null), null));
         }
     }
 

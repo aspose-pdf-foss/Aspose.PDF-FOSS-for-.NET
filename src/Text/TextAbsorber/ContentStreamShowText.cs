@@ -26,7 +26,7 @@ public sealed partial class TextAbsorber
         && (_text.Length == 0 || _text[^1] == '\n' || _currentLineIsRotated);
     if (_currentLineIsRotated && double.IsNaN(_currentLineDevY))
     {
-        _currentLineDevY = xs.tmF + (xs.tx - xs.tlmX) * xs.tmBr / (Math.Abs(xs.tmA) < 0.001 ? 1.0 : xs.tmA);
+        _currentLineDevY = TurnedLineY(xs);
         if (GridDebug)
             Console.Error.WriteLine($"[roty] devY={_currentLineDevY:F1} tmF={xs.tmF:F1} tx={xs.tx:F1} tlmX={xs.tlmX:F1} tmBr={xs.tmBr:F2} tmA={xs.tmA:F2} tmE={xs.tmE:F1} op={op}");
     }
@@ -73,7 +73,7 @@ public sealed partial class TextAbsorber
         && (_text.Length == 0 || _text[^1] == '\n' || _currentLineIsRotated);
     if (_currentLineIsRotated && double.IsNaN(_currentLineDevY))
     {
-        _currentLineDevY = xs.tmF + (xs.tx - xs.tlmX) * xs.tmBr / (Math.Abs(xs.tmA) < 0.001 ? 1.0 : xs.tmA);
+        _currentLineDevY = TurnedLineY(xs);
         if (GridDebug)
             Console.Error.WriteLine($"[roty] devY={_currentLineDevY:F1} tmF={xs.tmF:F1} tx={xs.tx:F1} tlmX={xs.tlmX:F1} tmBr={xs.tmBr:F2} tmA={xs.tmA:F2} tmE={xs.tmE:F1} op={op}");
     }
@@ -92,6 +92,7 @@ public sealed partial class TextAbsorber
             xs.actualText = null;
         if (xs.actualText is not null)
         {
+            var statedAt = _text.Length;
             if (!xs.actualTextUsed)
             {
                 AppendShowText(xs.actualText);
@@ -118,6 +119,7 @@ public sealed partial class TextAbsorber
                 else
                     xs.tx += -GetNumber(atItem) * xs.fontSize / 1000.0;
             }
+            RecordStatedSpan(xs, statedAt, atStartTx, xs.tx - atStartTx);
             if (Type3SpanActive(xs))
                 CollectType3SpanRun(xs, atRawLen,
                     xs.tmOriginX + (atStartTx - xs.tmOriginX) * xs.tmA + xs.localCmTx, xs.tmY + xs.localCmTy,
@@ -170,7 +172,7 @@ public sealed partial class TextAbsorber
         && (_text.Length == 0 || _text[^1] == '\n' || _currentLineIsRotated);
     if (_currentLineIsRotated && double.IsNaN(_currentLineDevY))
     {
-        _currentLineDevY = xs.tmF + (xs.tx - xs.tlmX) * xs.tmBr / (Math.Abs(xs.tmA) < 0.001 ? 1.0 : xs.tmA);
+        _currentLineDevY = TurnedLineY(xs);
         if (GridDebug)
             Console.Error.WriteLine($"[roty] devY={_currentLineDevY:F1} tmF={xs.tmF:F1} tx={xs.tx:F1} tlmX={xs.tlmX:F1} tmBr={xs.tmBr:F2} tmA={xs.tmA:F2} tmE={xs.tmE:F1} op={op}");
     }

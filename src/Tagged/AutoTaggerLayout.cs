@@ -56,6 +56,12 @@ internal static partial class AutoTagger
     // carry a letter, as a form's lines do (7a., 12b)) - or a number in brackets, as a list of references labels its entries.
     private static readonly Regex LabelOnly = new(
         @"^\s*([•◦▪▫‣⁃●○■□◆◇➢➤►▸–—\-\*·]|\(?(\d{1,3}[a-z]?|[a-zA-Z]|[ivxlcdmIVXLCDM]{1,6})[.)]|\[\d{1,3}\])\s*$", RegexOptions.Compiled, RegexLimits.Timeout);
+    // What a numbered label's pieces spell so far: a number, a letter after it, its stop, a bracket round it.
+    private static readonly Regex LabelStart = new(@"^\s*(\(?\d{1,3}[a-z]?[.)]?|\[\d{1,3}\]?)\s*$", RegexOptions.Compiled, RegexLimits.Timeout);
+    // Pieces of one label are of one size and stand on one line within this (points).
+    private const double SameSizeTolerance = 0.5;
+    // The pieces of one label follow one another within this share of the text's size (a space is wider).
+    private const double LabelPieceEms = 0.1;
     // A label that starts a fragment followed by the item's text.
     private static readonly Regex LabelLead = new(
         @"^\s*([•◦▪▫‣⁃●○■□◆◇➢➤►▸·]|\d{1,3}[a-z]?[.)]|\[\d{1,3}\])\s+\S", RegexOptions.Compiled, RegexLimits.Timeout);
@@ -90,7 +96,8 @@ internal static partial class AutoTagger
             return;
         }
         var level = headingRule.LevelOf(line, pa.page.Number);
-        if (level > 0 && RunInLead(pa, line)) level = 0;
+        // (a formula's line set larger than the page's other text - its indices and exponents - is the formula's)
+        if (level > 0 && (RunInLead(pa, line) || InFormulas(pa.formulas, line))) level = 0;
         if (level == 0) pa.heading = null;
         if (line.ColumnStart)
         {
@@ -178,7 +185,10 @@ internal static partial class AutoTagger
             return;
         }
         if (pa.item is not null && !IsGap(pa, line)
-            && (Math.Abs(line.MinX - pa.item.BodyX) <= AlignTolerance || HangsBackToLabel(pa, line)))
+            && (Math.Abs(line.MinX - pa.item.BodyX) <= AlignTolerance || HangsBackToLabel(pa, line) || UnderDashedLine(pa.item, line)
+                // (an item whose first line's text is set a blank further in wraps to where the list's items have their text)
+                || (line.MinX < pa.item.BodyX && pa.listItems is { Count: > 1 } items && items.Any(i => !ReferenceEquals(i, pa.item) && Math.Abs(i.BodyX - line.MinX) <= AlignTolerance))
+                || WrapsUnderWhatOpensItsLine(pa.item, line)))
         {
             pa.item.Lines.Add(line);
             pa.prev = line;
@@ -188,11 +198,21 @@ internal static partial class AutoTagger
 
         // Consecutive body lines form one paragraph until a gap, a first-line indent, an outdent
         // from a hanging indent, or a line that ends its paragraph.
-        if (pa.paraLines is not null && (IsGap(pa, line) || IsIndent(pa, line) || IsOutdent(pa, line) || EndsParagraph(pa, line) || EndsNote(pa, line)))
+        // (and until a numbered clause under a paragraph that opened with one: clauses a line each are paragraphs each)
+        if (pa.paraLines is not null && (IsGap(pa, line) || IsIndent(pa, line) || IsOutdent(pa, line) || EndsParagraph(pa, line) || EndsNote(pa, line)
+                                         || (InParts(ClauseNumber(line)) && InParts(ClauseNumber(pa.paraLines[0])))
+                                         // (and a dashed line under a paragraph that opened with one: dashed items a line each)
+                                         || (Dashed(line) && Dashed(pa.paraLines[0]))
+                                         || (pa.prev is { } before && FrameIndex(pa, before) != FrameIndex(pa, line))))
             FlushParagraph(pa);
         (pa.paraLines ??= []).Add(line);
         pa.prev = line;
     }
+
+    /// <summary>The frame a line stands in, -1 for none: a rule from side to side of a box parts its text into the
+    /// paragraphs of each band, as the box's edge parts it from the page's.</summary>
+    private static int FrameIndex(PageAnalysisState pa, Line line)
+        => pa.frames.FindIndex(f => InsideBox(line, f.LLX, f.LLY, f.URX, f.URY));
 
     /// <summary>A number ending a sentence at the start of a line ("... a payment with Form" / "941. Mail your
     /// return ...") is the paragraph's text, no label: the line stands under the open paragraph's last line, at its
@@ -208,6 +228,10 @@ internal static partial class AutoTagger
         return text.Length > 0 && ".!?:;".IndexOf(text[^1]) < 0;
     }
 
+    // A title's type is at least this many times the size of the text under it, and a title has at least this many letters.
+    private const double TitleSizeFactor = 1.5;
+    private const int MinTitleLetters = 4;
+
     private static bool IsGap(PageAnalysisState pa, Line line) =>
         pa.prev is { } prev && prev.Y - line.Y > pa.pitch * ParagraphGapFactor;
 
@@ -222,6 +246,8 @@ internal static partial class AutoTagger
         if (pa.prev is not { } prev) return false;
         var step = line.MinX - prev.MinX;
         if (step <= IndentStep || step >= MaxIndentEms * line.Size || prev.Y - line.Y <= MinLineStepFactor * pa.pitch) return false;
+        // (nor the line a dashed line wraps to, under its text: the paragraph hangs from its dash)
+        if (pa.paraLines is { Count: 1 } && Dashed(prev) && step <= MaxDashHangEms * line.Size) return false;
         return !HangsFrom(pa, prev, line);
     }
 
@@ -239,14 +265,21 @@ internal static partial class AutoTagger
         return edge - first.Frags[^1].R <= ShortLineEms * first.Size;
     }
 
+    // A clause's label opening its line: a number, a letter or a roman numeral in brackets, then its text.
+    private static readonly Regex ClauseLabel = new(@"^\s*\((\d{1,3}[a-z]?|[a-zA-Z]|[ivxlcdm]{1,6})\)\s+\S", RegexOptions.Compiled, RegexLimits.Timeout);
+
     /// <summary>An outdent from a hanging indent: the open paragraph's lines after its first
     /// all start where the previous line does, and this line starts back where the first did
-    /// (the next bibliography entry).</summary>
+    /// (the next bibliography entry). Or the paragraph's lines - one, or more - are a clause's sub-clause and this line the
+    /// next clause: they all start at one place, the last of them ends where this line's label had room after it, and
+    /// this line starts further left with a label in brackets - "(b) ", "(iv) ".</summary>
     private static bool IsOutdent(PageAnalysisState pa, Line line)
     {
-        if (pa.prev is not { } prev || pa.paraLines is not { Count: >= 2 } lines) return false;
-        if (prev.MinX - line.MinX <= IndentStep || Math.Abs(line.MinX - lines[0].MinX) > AlignTolerance) return false;
-        return lines.Skip(1).All(l => Math.Abs(l.MinX - prev.MinX) <= AlignTolerance);
+        if (pa.prev is not { Frags.Count: > 0 } prev || pa.paraLines is not { Count: >= 1 } lines || prev.MinX - line.MinX <= IndentStep) return false;
+        if (lines.All(l => Math.Abs(l.MinX - prev.MinX) <= AlignTolerance))
+            return SafeRegex.IsMatch(ClauseLabel, string.Concat(line.Frags.Select(f => f.Text)))
+                   && prev.Frags[^1].R + SpaceEms * prev.Size + FirstWordWidth(line) <= ColumnBounds(pa, prev).Right;
+        return lines.Count >= 2 && Math.Abs(line.MinX - lines[0].MinX) <= AlignTolerance && lines.Skip(1).All(l => Math.Abs(l.MinX - prev.MinX) <= AlignTolerance);
     }
 
     /// <summary>The column a line stands in: its left edge (where the page's lines of that
@@ -270,6 +303,39 @@ internal static partial class AutoTagger
     {
         var (left, right) = ColumnBounds(pa, line);
         return right - left <= 0 || Width(line) >= HeadingWrapShare * (right - left);
+    }
+
+    // A dash and the blank after it, opening a line.
+    private static readonly Regex DashLead = new(@"^\s*[–—\-]\s+\S", RegexOptions.Compiled, RegexLimits.Timeout);
+    // A dashed line's text, and so the lines under it, start no further than this many of its size after its dash.
+    private const double MaxDashHangEms = 2.5;
+
+    /// <summary>Whether a line under a list item's first is the line that one wraps to, where something that is no text
+    /// opens the item - a label's picture after its bullet, the item's words set on after it: the first line's text starts
+    /// far from the label, and the item's later lines start a hang's width after the label, where the picture does.</summary>
+    private static bool WrapsUnderWhatOpensItsLine(ListItem item, Line line)
+    {
+        var hang = line.MinX - item.LabelX;
+        if (hang <= AlignTolerance || hang > MaxDashHangEms * line.Size || item.BodyX - item.LabelX <= 2 * MaxDashHangEms * line.Size) return false;
+        return item.Lines.Count == 1 || item.Lines.Skip(1).All(l => Math.Abs(l.MinX - line.MinX) <= AlignTolerance);
+    }
+
+    /// <summary>Whether a line opens with a dash and the blank after it: an item marked by a dash.</summary>
+    private static bool Dashed(Line line) => line.Frags.Count > 0 && SafeRegex.IsMatch(DashLead, string.Concat(line.Frags.Select(f => f.Text)));
+
+    /// <summary>Whether a line set in from a list item's text is of the item's own items - lines of its text each opening
+    /// with a dash, items within the item, which a list of items a line each knows nothing of: the line a dashed one
+    /// wraps to starts under that one's text, not under the item's, and ended the list, the item's later dashed lines
+    /// paragraphs after it. Such a line starts a little further in than the dashed line before it - the line that one
+    /// wraps to, or a dashed line of its own, an item further in - or where a line after the item's first dashed one
+    /// starts already.</summary>
+    private static bool UnderDashedLine(ListItem item, Line line)
+    {
+        var first = item.Lines.FindIndex(1, l => Dashed(l) && Math.Abs(l.MinX - item.BodyX) <= AlignTolerance);
+        if (first < 0) return false;
+        if (item.Lines.Skip(first).Any(l => Math.Abs(l.MinX - line.MinX) <= AlignTolerance)) return true;
+        var set = line.MinX - item.Lines.Last(Dashed).MinX;
+        return set > AlignTolerance && set <= MaxDashHangEms * line.Size;
     }
 
     /// <summary>A list item's wrapped line set back under its label rather than its body (a
@@ -304,11 +370,43 @@ internal static partial class AutoTagger
         var shortOfBlock = blockEdge - prev.Frags[^1].R > ShortLineEms * prev.Size;
         if (ShortOfEdge(prev) && shortOfBlock && IsJustifiedColumn(pa, prev)) return true;
         if (CentredAbove(pa, line, left, right)) return true;
+        if (IsIndexPage(pa) && EndsAnIndexEntry(prev, line)) return true;
         var next = string.Concat(line.Frags.Select(f => f.Text)).TrimStart();
         if (next.Length > 0 && char.IsLower(next[0])) return false;
         return Math.Abs(prev.MinX - line.MinX) <= AlignTolerance && ShortOfEdge(prev) && ShortOfEdge(line)
                && Width(prev) < ShortLineShare * width && Width(line) < ShortLineShare * width;
     }
+
+    // A page is an index's when this share of its lines end in the pages they name.
+    private const double IndexLinesShare = 0.5;
+    private const int MinIndexLines = 10;
+
+    /// <summary>Whether the page is a page of an index: enough lines, a good share of them words closed by page numbers
+    /// (the rest are the entries' heads and the lines their text wraps over).</summary>
+    private static bool IsIndexPage(PageAnalysisState pa)
+    {
+        if (pa.indexPage is { } known) return known;
+        var lines = pa.lines.Where(l => l.Running == 0 && l.Frags.Count > 0).ToList();
+        var index = lines.Count >= MinIndexLines && lines.Count(NamesItsPages) >= IndexLinesShare * lines.Count;
+        pa.indexPage = index;
+        return index;
+    }
+
+    // An entry of an index: words without a figure in them, closed by the pages they name, set apart from them - a number of up to four
+    // figures, or several between commas or dashes. (A row of a table of amounts ends in figures too: longer ones, with
+    // decimals, or after other figures.)
+    private static readonly Regex IndexEntry = new(@"^[^\d]*\p{L}[^\d]*?[\s,]\d{1,4}(?:\s*[,\u2013-]\s*\d{1,4})*\s*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexLimits.Timeout);
+
+    /// <summary>Whether a line is words closed by the pages they name, as the last line of an index's entry is.</summary>
+    // (a page number set as a piece of its own stands apart from the words as one after a space does)
+    private static bool NamesItsPages(Line line) => SafeRegex.IsMatch(IndexEntry, string.Join(" ", line.Frags.Select(f => f.Text)));
+
+    /// <summary>Whether <paramref name="prev"/>, a line of an index's page, is the last line of an entry: it ends in a
+    /// page number and the line under it starts no further in - the next entry, in lower case as an index sets them,
+    /// never the same sentence going on (an entry's own text wraps to lines set further in).</summary>
+    private static bool EndsAnIndexEntry(Line prev, Line line)
+        => line.MinX <= prev.MinX + AlignTolerance && string.Concat(prev.Frags.Select(f => f.Text)).TrimEnd() is { Length: > 0 } text && char.IsDigit(text[^1]);
 
     /// <summary>Whether the open paragraph's lines are set centred - two or more of different lengths, each well in from
     /// its column's edges, its middle on the column's - and <paramref name="line"/> starts at the column's left edge: a
@@ -491,6 +589,17 @@ internal static partial class AutoTagger
             var labelChars = lead.Length - 1;
             return first.X + (first.R - first.X) * labelChars / first.Text.Length;
         }
+        // A label shown a piece at a time - its number, then its stop, each placed on its own - is read whole: the pieces
+        // that follow one another without a space's room, as far as a label goes.
+        var (pieces, label) = (1, first.Text);
+        // (of one size on one line: a page's number set small before an entry's is no part of its label)
+        while (pieces < line.Frags.Count && line.Frags[pieces].X - line.Frags[pieces - 1].R <= LabelPieceEms * line.Size
+               && Math.Abs(line.Frags[pieces].Size - first.Size) <= SameSizeTolerance && Math.Abs(line.Frags[pieces].Base - first.Base) <= SameSizeTolerance
+               && SafeRegex.IsMatch(LabelStart, label + line.Frags[pieces].Text))
+            label += line.Frags[pieces++].Text;
+        // (what follows the label stands a space off it: a number going on after the stop - "2.6" - is no label)
+        if (pieces > 1 && pieces < line.Frags.Count && SafeRegex.IsMatch(LabelOnly, label) && line.Frags[pieces].X - line.Frags[pieces - 1].R > LabelPieceEms * line.Size)
+            return line.Frags[pieces].X;
         return null;
     }
 
@@ -532,8 +641,11 @@ internal static partial class AutoTagger
 
     private static double FirstLineY(Line line) => double.IsNaN(line.FirstBaseline) ? line.Y : line.Y + (line.FirstBaseline - line.Baseline);
 
+    // A line stands in a region whose edge its foot is this near (points).
+    private const double RegionSlack = 2.0;
+
     private static bool InRegion(Line line, Aspose.Pdf.Rectangle region) =>
-        line.Y >= region.LLY - 2 && line.Y <= region.URY + 2
+        line.Y >= region.LLY - RegionSlack && line.Y <= region.URY + RegionSlack
         && line.MinX <= region.URX && (line.Frags.Count == 0 || line.Frags[^1].R >= region.LLX);
 
     // A page gutter: an x-stretch at most this share of the page's lines cross, with text left of it
@@ -618,6 +730,9 @@ internal static partial class AutoTagger
         var span = new List<(int First, int Last)>(); // the lines each table takes
         lines = JoinWrappedLabels(lines);
         var cells = lines.Select(Cells).ToList();
+        // (a row whose cell is drawn in two pieces a word space apart reads one cell more than the rows beside it)
+        for (var r = 0; r < cells.Count; r++)
+            cells[r] = WordSpaceJoined(lines[r], cells[r], r >= 2 ? [cells[r - 1], cells[r - 2]] : [], r + 2 < cells.Count ? [cells[r + 1], cells[r + 2]] : []);
         var i = 0;
         while (i < lines.Count)
         {
@@ -625,10 +740,14 @@ internal static partial class AutoTagger
             var n = OpensWithRaisedMark(lines[i]) ? 1 : cells[i].Count;
             var j = i + 1;
             if (n >= 2 && ListBodyX(lines[i]) is null)
+                // (a numbered heading and a row of two cells split alike: neither goes on as the other's rows)
                 while (j < lines.Count && cells[j].Count == n && ListBodyX(lines[j]) is null && !OpensWithRaisedMark(lines[j])
+                       && (n > 2 || NumberedHeadings(lines, j, j + 1) == NumberedHeadings(lines, i, i + 1))
                        && (RowGap(lines, j) < ParagraphPitchFactor * Math.Max(lines[j].Size, lines[j - 1].Size) || EvenGridRow(lines, cells, i, j)))
                     j++;
-            if (n >= 2 && j - i >= 2 && !NumberedHeadings(lines, i, j) && TextTable(lines, cells, i, j, figures) is { } found)
+            if (n >= 2 && j - i >= 2 && !NumberedHeadings(lines, i, j) && !NumberedClauses(lines, cells, i, j) && !ClauseOverOtherLines(lines, cells, i, j) && !EquationsEach(lines, cells, i, j) && !JustifiedLines(lines, cells, i, j)
+                && !SetAfterTheirCodes(lines, cells, i, j)
+                && TextTable(lines, cells, i, j, figures) is { } found)
             {
                 (Aspose.Pdf.Rectangle region, int rows, int cols, List<double> colX, List<double> rowY) table = found;
                 // Section labels over the rows and between their groups ("New car loans") are rows of the table.
@@ -637,6 +756,20 @@ internal static partial class AutoTagger
                 {
                     table = RowsOf(table, lines, cells, first, last);
                     (i, j) = (first, last);
+                }
+                // Rows of fewer cells between the table's full rows and under them - a second line of some of a row's
+                // columns - are its rows.
+                if (ShortRows(lines, cells, i, j, table.cols) is var end && end > j)
+                {
+                    // (a column's edge is set between the widest of its cells and the next column's start)
+                    var edges = new List<double>(table.colX);
+                    for (var c = 0; c < table.cols - 1; c++)
+                        edges[c + 1] = (Enumerable.Range(i, end - i).SelectMany(r => cells[r]).Where(cell => cell.X < edges[c + 1] - AlignTolerance).Max(cell => cell.R)
+                                        + Enumerable.Range(i, j - i).Where(r => cells[r].Count == table.cols).Min(r => cells[r][c + 1].X)) / 2;
+                    // (the rows are taken with these edges: a short row's first cell is not the first column's)
+                    var grown = RowsOf((table.region, table.rows, table.cols, edges, table.rowY), lines, cells, i, end);
+                    table = (grown.region, grown.rows, grown.cols, edges, grown.rowY);
+                    j = end;
                 }
                 var lead = LeadingSpanRows(lines, cells, i, table.colX);
                 // The lines of the table before: all of them join, or none.
@@ -653,9 +786,131 @@ internal static partial class AutoTagger
                 else tables.Add((table, null));
                 span.Add((i - lead, j - 1));
             }
+            // (rows that leave columns empty, where the lines make no table of rows split alike)
+            else if (RaggedTextTable(lines, cells, i, figures) is { } ragged && (span.Count == 0 || i > span[^1].Last))
+            {
+                tables.Add((ragged.Table, null));
+                span.Add((i, ragged.End - 1));
+                i = ragged.End;
+                continue;
+            }
             i = n >= 2 && j - i >= 2 ? j : i + 1;
         }
         return tables;
+    }
+
+    /// <summary>Whether the lines <paramref name="from"/> to <paramref name="to"/>, split alike, are entries of a
+    /// list set after their codes: the title starts one fixed space after its code ends - the code's own words a
+    /// narrower space apart ("CC/T 362", "DD/TT 48KM.516") - and a line right over them or under them, starting where
+    /// they start and its title the same space after its code, starts the title elsewhere (a longer code moves its
+    /// title on). Titles under one another by their codes' equal lengths are no column: the list's lines are lines of
+    /// text, each as the next.</summary>
+    private static bool SetAfterTheirCodes(List<Line> lines, List<List<(double X, double R)>> cells, int from, int to)
+    {
+        if (cells[from].Count < 2) return false;
+        // (the space before the title: the widest of the first line's, the code's words closer than that)
+        var space = Enumerable.Range(1, cells[from].Count - 1).Max(k => cells[from][k].X - cells[from][k - 1].R);
+        // Where the title of line r starts: after the first space as wide as that; null where the line has none.
+        double? Title(int r)
+        {
+            if (r < 0 || r >= lines.Count || cells[r].Count < 2 || Math.Abs(cells[r][0].X - cells[from][0].X) > AlignTolerance) return null;
+            for (var k = 1; k < cells[r].Count; k++)
+            {
+                var gap = cells[r][k].X - cells[r][k - 1].R;
+                if (Math.Abs(gap - space) <= TouchTolerance) return cells[r][k].X;
+                if (gap > space) return null;
+            }
+            return null;
+        }
+        if (Title(from) is not { } title) return false;
+        bool Beside(int r, int row) => Title(r) is { } other && Math.Abs(other - title) > AlignTolerance
+                                       && RowGap(lines, row) < ParagraphPitchFactor * Math.Max(lines[row].Size, lines[row - 1].Size);
+        return Enumerable.Range(from, to - from).All(r => Title(r) is not null) && (Beside(from - 1, from) || Beside(to, to));
+    }
+
+    /// <summary>The cells of <paramref name="line"/> with its last cell drawn in two pieces made one again: a line one
+    /// cell longer than the line over or under it, its last gap no wider than a word space and the words after it running
+    /// on in lower case ("small locks gate keeper's" and "notebook"), the gap before that cell a column's gutter, and whose
+    /// cells, those two pieces joined, start where the cells of the two lines over it or of the two under it do (rows of
+    /// a table already) - otherwise its cells as they are.</summary>
+    private static List<(double X, double R)> WordSpaceJoined(Line line, List<(double X, double R)> row,
+        List<List<(double X, double R)>> over, List<List<(double X, double R)>> under)
+    {
+        var k = row.Count - 1;
+        if (k < 2 || row[k].X - row[k - 1].R > ThousandsGapEms * line.Size || row[k - 1].X - row[k - 2].R < GutterEms * line.Size
+            || Enumerable.Range(1, k - 1).Any(g => row[g].X - row[g - 1].R <= ThousandsGapEms * line.Size)
+            || line.Frags.FirstOrDefault(f => f.X >= row[k].X - AlignTolerance).Text?.TrimStart() is not { Length: > 0 } words
+            || !char.IsLower(words[0]))
+            return row;
+        var joined = row.Take(k - 1).Append((row[k - 1].X, row[k].R)).ToList();
+        bool Columns(List<(double X, double R)> beside) => beside.Count == joined.Count
+                                                           && joined.Select((c, m) => Math.Abs(c.X - beside[m].X) <= AlignTolerance).All(b => b);
+        bool Rows(List<List<(double X, double R)>> beside) => beside.Count == 2 && beside.All(Columns);
+        return Rows(over) || Rows(under) ? joined : row;
+    }
+
+    /// <summary>Whether the lines <paramref name="from"/> to <paramref name="to"/> are lines of a justified paragraph,
+    /// their words set apart to fill a narrow column - text between two pictures, a few words to the line: each runs from
+    /// the column's one edge to its other, as the line over them and the one under them do, at a paragraph's pitch, and
+    /// those two lines each have a word standing in a gap the lines between them share, whose own words start at no common
+    /// places. A table's rows stand between no such lines, and its cells start where its columns do.</summary>
+    private static bool JustifiedLines(List<Line> lines, List<List<(double X, double R)>> cells, int from, int to)
+    {
+        if (from == 0 || to >= lines.Count) return false;
+        var (left, right) = (cells[from][0].X, cells[from][^1].R);
+        if (!Enumerable.Range(from - 1, to - from + 2).All(row => cells[row].Count > 0 && Math.Abs(cells[row][0].X - left) <= AlignTolerance
+                                                                  && Math.Abs(cells[row][^1].R - right) <= AlignTolerance)
+            || !Enumerable.Range(from, to - from + 1).All(row => RowGap(lines, row) < ParagraphPitchFactor * Math.Max(lines[row].Size, lines[row - 1].Size)))
+            return false;
+        // (a table's cells start where its columns do, row under row - one column of them is enough to tell it, its
+        // numbers set to their right starting unevenly beside it: words set apart start anywhere, every one of them)
+        var n = cells[from].Count;
+        // (the last word of a line ends at the column's edge, so two of one length start together: it tells only where
+        // a line has no other word after its first)
+        if (!Enumerable.Range(1, Math.Max(1, n - 2)).All(k => Enumerable.Range(from, to - from).Max(row => cells[row][k].X) - Enumerable.Range(from, to - from).Min(row => cells[row][k].X) > AlignTolerance))
+            return false;
+        // The gaps every one of the lines leaves: each gap of the first, as far as the others keep it clear.
+        var gaps = Enumerable.Range(1, cells[from].Count - 1).Select(k => (L: cells[from][k - 1].R, R: cells[from][k].X)).ToList();
+        for (var row = from + 1; row < to; row++)
+            gaps = gaps.SelectMany(g => Enumerable.Range(1, cells[row].Count - 1).Select(k => (L: Math.Max(g.L, cells[row][k - 1].R), R: Math.Min(g.R, cells[row][k].X))))
+                .Where(g => g.R - g.L > AlignTolerance).ToList();
+        bool Crosses(int row, (double L, double R) gap) => cells[row].Any(c => c.X < gap.R - AlignTolerance && c.R > gap.L + AlignTolerance);
+        return gaps.Any(g => Crosses(from - 1, g)) && gaps.Any(g => Crosses(to, g));
+    }
+
+    /// <summary>Where the table of the rows <paramref name="from"/> to <paramref name="to"/> ends once the rows of fewer
+    /// cells under them are read with it: lines following on at a row's pitch, each either a full row or a short one -
+    /// two cells or more - every cell starting where a column of the table starts and ending before the next column's
+    /// start, no two in one column. Short rows are the table's where a full row follows them - they stand between its
+    /// rows - and after its last full row where they fill the columns such rows filled; <paramref name="to"/> where no
+    /// short row stands between full ones.</summary>
+    private static int ShortRows(List<Line> lines, List<List<(double X, double R)>> cells, int from, int to, int n)
+    {
+        // (the table's section labels, lines of one cell, say nothing of where its columns start)
+        var starts = Enumerable.Range(0, n).Select(c => Enumerable.Range(from, to - from).Where(r => cells[r].Count == n).Min(r => cells[r][c].X)).ToList();
+        var end = to;
+        var (between, pending) = (new HashSet<string>(), new List<string>());
+        for (var r = to; r < lines.Count; r++)
+        {
+            var c = cells[r];
+            if (c.Count < 2 || c.Count > n || ListBodyX(lines[r]) is not null || OpensWithRaisedMark(lines[r])
+                || RowGap(lines, r) >= ParagraphPitchFactor * Math.Max(lines[r].Size, lines[r - 1].Size)) break;
+            var columns = c.Select(cell => starts.FindIndex(x => Math.Abs(x - cell.X) <= AlignTolerance)).ToList();
+            if (columns.Any(k => k < 0) || columns.Distinct().Count() != c.Count
+                || Enumerable.Range(0, c.Count).Any(k => columns[k] < n - 1 && c[k].R >= starts[columns[k] + 1] - AlignTolerance)) break;
+            if (c.Count < n)
+            {
+                pending.Add(string.Join(",", columns));
+                // (after the last full row: the columns short rows between the full ones filled)
+                if (between.Contains(pending[^1]) && pending.All(between.Contains)) end = r + 1;
+                continue;
+            }
+            if (pending.Count == 0 && between.Count == 0) break; // (full rows alone are the caller's)
+            between.UnionWith(pending);
+            pending.Clear();
+            end = r + 1;
+        }
+        return between.Count > 0 ? end : to;
     }
 
     // Rows of an even grid stand one distance apart, give or take this share of their size.
@@ -709,6 +964,38 @@ internal static partial class AutoTagger
         => Enumerable.Range(from, to - from).All(r => lines[r].Frags.Where(f => !string.IsNullOrWhiteSpace(f.Text)).ToList() is { Count: > 0 } frags
                                                       && (frags.All(f => IsBold(f.Font)) || frags.All(f => IsItalic(f.Font)))
                                                       && SafeRegex.IsMatch(SectionNumber, frags[0].Text.Trim()));
+
+    /// <summary>Whether lines that split into two cells alike are numbered clauses, no table's rows: each opens with a
+    /// section's number, its text after it, and one at least is numbered in parts ("4.1.2  The covers are sewn evenly"
+    /// under "4.1.1  The parts meet the drawings") - clauses of a standard, a line each, read on as paragraphs.</summary>
+    private static bool NumberedClauses(List<Line> lines, List<List<(double X, double R)>> cells, int from, int to)
+    {
+        var numbers = Enumerable.Range(from, to - from).Select(r => cells[r].Count == 2 ? ClauseNumber(lines[r]) : null).ToList();
+        return numbers.All(number => number is not null) && numbers.Any(InParts);
+    }
+
+    /// <summary>Whether lines that split into two cells alike open with a clause numbered in parts and go on with a line
+    /// that is none: a heading ("4.4.13.1  Criteria") over its paragraph's first line, whose first word stands a little
+    /// off the figures after it, or a clause over the title of the article after it - text read on, no table's rows.</summary>
+    private static bool ClauseOverOtherLines(List<Line> lines, List<List<(double X, double R)>> cells, int from, int to)
+        => cells[from].Count == 2 && InParts(ClauseNumber(lines[from])) && Enumerable.Range(from + 1, to - from - 1).Any(r => !InParts(ClauseNumber(lines[r])));
+
+    /// <summary>Whether lines that split into two cells alike are an equation each, no table's rows: every line's second
+    /// piece opens with the equals sign, set a little off the symbol it gives the value of, or follows it ("W2  = 980N"
+    /// over "W3  = 98N", "W2 =  980N": the key beside a plot).</summary>
+    private static bool EquationsEach(List<Line> lines, List<List<(double X, double R)>> cells, int from, int to)
+        => Enumerable.Range(from, to - from).All(r => cells[r].Count == 2 && lines[r].Frags.Where(f => !string.IsNullOrWhiteSpace(f.Text)).ToList() is var pieces
+            && pieces.FindIndex(f => Math.Abs(f.X - cells[r][1].X) <= TouchTolerance) is > 0 and var second
+            && (pieces[second].Text.TrimStart().StartsWith('=') || pieces[second - 1].Text.TrimEnd().EndsWith('=')));
+
+    /// <summary>The section's number a line opens with, its text set apart after it and opening with a letter (figures
+    /// beside a number with a full stop are a chart's axis or a table's amounts); null for any other line.</summary>
+    private static string? ClauseNumber(Line line)
+        => line.Frags.Where(f => !string.IsNullOrWhiteSpace(f.Text)).Take(2).Select(f => f.Text.Trim()).ToList() is [var number, var text]
+           && SafeRegex.IsMatch(SectionNumber, number) && char.IsLetter(text[0]) ? number : null;
+
+    /// <summary>Whether a section's number is one in parts ("4.1", "4.2.1."), which no count or amount set alone is.</summary>
+    private static bool InParts(string? number) => number is not null && number.TrimEnd('.').Contains('.');
 
     private static bool IsItalic(string? font) =>
         font is not null && (font.IndexOf("Italic", StringComparison.OrdinalIgnoreCase) >= 0
@@ -798,40 +1085,61 @@ internal static partial class AutoTagger
     // ... starting a paragraph's first line at most this many of its size further in.
     private const double GutterIndentEms = 2.0;
 
-    private static bool GutterAround(List<Line> lines, int from, int to, double right, double left)
+    private static bool GutterAround(List<Line> lines, int from, int to, double right, double left, bool lastGap)
     {
         var near = Enumerable.Range(1, lines.Count).SelectMany(d => new[] { from - d, to - 1 + d })
             .Where(r => r >= 0 && r < lines.Count && (r < from || r >= to));
         var (channelL, channelR) = (right, left);
         var rows = 0;
+        // (a row over the table that fails says nothing of a paragraph going on under the last cell of the table's last row:
+        // the lines right under it, one after another at a paragraph's line pitch, with nothing before the gap - they alone
+        // go on showing the gutter;
+        // under a cell with more cells beyond it they are that cell's lines)
+        var (endedOver, running) = (false, lastGap);
         foreach (var r in near)
         {
+            if (r < from && endedOver) continue;
+            var row = Row(r);
+            if (r >= to) running = running && row is { Clear: true, Alone: true } && r == to + rows
+                                   && RowGap(lines, r) < LinePitchEms * Math.Max(lines[r].Size, lines[r - 1].Size);
+            if (row is not { } shown) continue;
+            if (!shown.Clear || (endedOver && !running))
+            {
+                if (r >= to || endedOver || !running) return false;
+                endedOver = true;
+                continue;
+            }
+            if (++rows >= MinColumnRows) return true;
+        }
+        return false;
+
+        (bool Clear, bool Alone)? Row(int r)
+        {
             var frags = lines[r].Frags.Where(f => !string.IsNullOrWhiteSpace(f.Text)).ToList();
-            if (frags.Count == 0) continue;
+            if (frags.Count == 0) return null;
             // The row parts at its first gap a gutter wide past the table's cells before the gap: the column before may run
             // further right than those cells do (a heading of a few words beside the other column's prose).
             var ordered = frags.OrderBy(f => f.X).ToList();
             var at = Enumerable.Range(0, ordered.Count).FirstOrDefault(k => ordered[k].X > right
                 && (k == 0 || (ordered[k - 1].R < left && ordered[k].X - ordered[k - 1].R >= MinGutter)), -1);
             // A row with nothing beyond the gap (a line of the column before, set on its own baseline) shows nothing.
-            if (at < 0 && ordered[^1].R <= left) continue;
-            if (at < 0) break;
+            if (at < 0 && ordered[^1].R <= left) return null;
+            if (at < 0) return (false, false);
             var run = ordered.Skip(at).ToList();
             var rest = ordered.Take(at).ToList();
             // The next column's text starts where the cells beyond the gap do, give or take an indent (a first line set in,
             // cells set in under a list's item), and is running text: no gap in it wider than a word's, as long as a line
             // of prose (a table's header row has its names apart, and a column's name is a word).
             var indent = ColumnStartTolerance + GutterIndentEms * lines[r].Size;
-            if (Math.Abs(run[0].X - left) > indent) break;
+            if (Math.Abs(run[0].X - left) > indent) return (false, false);
             if (run.Zip(run.Skip(1), (a, b) => b.X - a.R).Any(gap => gap > GutterWordGapEms * lines[r].Size)
                 || run[^1].R - run[0].X < ProseRunEms * lines[r].Size)
-                break;
+                return (false, false);
             var before = rest.Select(f => f.R).DefaultIfEmpty(double.MinValue).Max();
             (channelL, channelR) = (Math.Max(channelL, before), Math.Min(channelR, run[0].X));
-            if (channelR - channelL < MinGutter) break;
-            if (++rows >= MinColumnRows) return true;
+            if (channelR - channelL < MinGutter) return (false, false);
+            return (true, rest.Count == 0);
         }
-        return false;
     }
 
     private static (Aspose.Pdf.Rectangle, int, int, List<double>, List<double>)? TextTable(
@@ -852,7 +1160,7 @@ internal static partial class AutoTagger
             // than a column has a gap over the gutter too, its cells starting where they will).
             if (gutters.Any(g => (g.L + g.R) / 2 > right && (g.L + g.R) / 2 < left && Math.Abs(left - g.R) <= ColumnStartTolerance)) return null;
             // ... as the rows around the table show it where the page's columns share their baselines.
-            if (GutterAround(lines, from, to, right, left)) return null;
+            if (GutterAround(lines, from, to, right, left, c == n - 2)) return null;
             // An image in the gap: text flowing around a floated figure, not two columns.
             var top = lines[from].Y + lines[from].Size;
             var bottom = lines[to - 1].Y;
@@ -1032,7 +1340,7 @@ internal static partial class AutoTagger
 
     /// <summary>A line's cells: its fragments merged while the gap between them is small. A row joined of the lines its
     /// cells wrap over (<see cref="JoinWrappedLabels"/>) has its row line's cells, each with the wrapped lines' fragments
-    /// standing over it: a wrapped line running on into the next column's text ("Immunology, Hepatology" up to "TRAPS,
+    /// standing over it: a wrapped line running on into the next column's text ("Woodenware, Basketry" up to "TRAPS,
     /// HIDS/MKD") parts where the row's cells do.</summary>
     private static List<(double X, double R)> Cells(Line line)
     {
@@ -1065,29 +1373,46 @@ internal static partial class AutoTagger
     }
 
     /// <summary>Fragments merged into cells while the gap between them is small - or a word space, between the groups of
-    /// a number whose thousands a space parts ("2 434").</summary>
+    /// a number whose thousands a space parts ("2 434"), between a range's numbers and its dash ("10 - 20") or after a
+    /// word's index set smaller ("P<sub>1</sub> = output power"), the text running on after it.</summary>
     private static List<(double X, double R)> GapCells(
         IEnumerable<(double X, double R, string Text, double Y, double Base, double Size, string? Font)> frags, double size)
     {
         var cells = new List<(double X, double R)>();
         string? last = null;
+        var lastSize = double.NaN;
         foreach (var f in frags)
         {
             if (string.IsNullOrWhiteSpace(f.Text)) continue;
             var gap = f.X - (cells.Count > 0 ? cells[^1].R : double.NaN);
             if (cells.Count > 0 && (gap <= CellGapFactor * size
+                                    || (gap <= ThousandsGapEms * size && lastSize <= RaisedSizeFactor * size && f.Size > RaisedSizeFactor * size && IsIndex(last!.Trim()))
                                     || (gap <= ThousandsGapEms * size && SafeRegex.IsMatch(LeadingDigitGroup, last!.Trim())
-                                        && SafeRegex.IsMatch(ThousandsGroup, f.Text.Trim()))))
+                                        && SafeRegex.IsMatch(ThousandsGroup, f.Text.Trim()))
+                                    || (gap <= ThousandsGapEms * size && RangeDash(last!.Trim(), f.Text.Trim()))))
                 cells[^1] = (cells[^1].X, Math.Max(cells[^1].R, f.R));
             else
                 cells.Add((f.X, f.R));
             last = f.Text;
+            lastSize = f.Size;
         }
         return cells;
     }
 
+    /// <summary>Whether two neighbouring pieces of text are a range's dash and one of its numbers ("10", "-", "20"):
+    /// the one a dash alone, the other a number at the side it meets the dash.</summary>
+    private static bool RangeDash(string before, string after)
+        => (IsDash(after) && before.Length > 0 && char.IsDigit(before[^1])) || (IsDash(before) && after.Length > 0 && char.IsDigit(after[0]));
+
+    private static bool IsDash(string text) => text is "-" or "\u2013" or "\u2212";
+
+    /// <summary>Whether a piece of text set smaller is a word's index - letters and figures ("1", "max"), no sign.</summary>
+    private static bool IsIndex(string text) => text.Length > 0 && text.All(char.IsLetterOrDigit);
+
     // The groups of a number whose thousands a space parts stand at most this many of its size apart (a word space).
     private const double ThousandsGapEms = 0.4;
+    // (the gap before a cell of a two-piece meaning: a label column's gutter, wider than a page's two text columns leave)
+    private const double GutterEms = 4.0;
     private static readonly Regex LeadingDigitGroup = new(@"^[-\u2212]?\d{1,3}$", RegexOptions.Compiled, RegexLimits.Timeout);
     private static readonly Regex ThousandsGroup = new(@"^\d{3}([.,]\d+)?$", RegexOptions.Compiled, RegexLimits.Timeout);
 
@@ -1302,15 +1627,25 @@ internal static partial class AutoTagger
     // A line starting this many ems right of the line before it is indented: a paragraph's first line.
     private const double IndentEms = 1.0;
 
+    // A caption's opening: its kind, its number and the mark closing them ("Table 2:", "Fig. 3."); set in a size this
+    // many points off the text's it is told from a sentence opening with the same words.
+    private static readonly Regex NumberedCaption = new(@"^(Fig(ure|\.)?|Table)\s*\d+\s*[:.]", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexLimits.Timeout);
+    private const double CaptionSizeStep = 0.5;
+
     /// <summary>Whether the first line after a page or column break goes on with the last line
-    /// before it: it does when it starts in lower case; not when it is indented like a
+    /// before it: never when it is set in another size (a figure's label at the head of a page goes on with no note
+    /// at the foot of the page before, however it starts); it does when it starts in lower case; not when it is indented like a
     /// paragraph's first line; else when the last line ran full - to within a few ems of
     /// <paramref name="rightEdge"/> without ending a sentence, or so full that the next line's
     /// first word had no room on it (a break falls after a sentence as often as anywhere else,
     /// and a paragraph's own last line rarely fills its measure).</summary>
     private static bool ContinuesAfterBreak(Line last, Line first, double rightEdge)
     {
+        if (Math.Abs(last.Size - first.Size) > OtherTypeShare * Math.Max(last.Size, first.Size)) return false;
         var next = string.Concat(first.Frags.Select(f => f.Text)).TrimStart();
+        // (a numbered caption in a size of its own, however near the text's - "Table 2: ..." heading the next page in the
+        // tables' type - goes on with no text: the paragraph runs on under the table)
+        if (Math.Abs(last.Size - first.Size) >= CaptionSizeStep && SafeRegex.IsMatch(NumberedCaption, next)) return false;
         if (next.Length > 0 && char.IsLower(next[0])) return true;
         var text = string.Concat(last.Frags.Select(f => f.Text)).TrimEnd();
         if (text.Length == 0 || last.Frags.Count == 0 || rightEdge <= 0) return false;
@@ -1342,8 +1677,11 @@ internal static partial class AutoTagger
         return reader.Resolve(annot.Get("Dest"));
     }
 
-    // Running headers and footers live in this share of the page height at its top / bottom.
+    // Running headers and footers live in this share of the page height at its top / bottom: a line stands in the band
+    // at the page's foot with its letters (a footer whose line box reaches a hair over the band's edge is in it).
     private const double RunningBand = 0.1;
+    // A line this many times the size its words recur at is a heading, not the running line.
+    private const double HeadingOverRunning = 1.5;
     // Lines closer than this many times their size are one block (a title over its subtitle).
     private const double TuckedLeading = 1.8;
     // A page number on its own: "7", "- 7 -", "Page 7", "7 of 12".
@@ -1362,6 +1700,10 @@ internal static partial class AutoTagger
     /// number in either band.</summary>
     private static void MarkRunningLines(List<(Page Page, List<Line> Lines)> pages)
     {
+        // What a line says: its pieces in turn - a piece drawn again over itself (a page placed into another brings its
+        // head along, and the outer page draws its own over it) said once.
+        static string TextOf(Line l) => string.Join(" ", l.Frags.Where((f, k) => k == 0 || f.Text.Trim() != l.Frags[k - 1].Text.Trim() || f.X >= l.Frags[k - 1].R)
+            .Select(f => f.Text.Trim())).Trim();
         var bands = new List<(Line Line, bool Top, string Key, int Page)>();
         for (var p = 0; p < pages.Count; p++)
         {
@@ -1371,9 +1713,8 @@ internal static partial class AutoTagger
             foreach (var line in lines)
             {
                 var top = line.Y > rect.URY - band;
-                if (!top && line.Y + line.Size >= rect.LLY + band) continue;
-                var text = string.Join(" ", line.Frags.Select(f => f.Text.Trim())).Trim();
-                bands.Add((line, top, SafeRegex.Replace(Digits, text, "#"), p));
+                if (!top && line.Y + TextBoxAscent * line.Size >= rect.LLY + band) continue;
+                bands.Add((line, top, SafeRegex.Replace(Digits, TextOf(line), "#"), p));
             }
         }
 
@@ -1386,7 +1727,43 @@ internal static partial class AutoTagger
             .Where(g => pages.Count >= 2 && (g.Count() >= needed
                 || (g.Select(b => b.Page % 2).Distinct().Count() == 1 && g.Count() >= NeededOf(g.First().Page % 2))))
             .Select(g => g.Key).ToHashSet();
-        string TextOf(Line l) => string.Join(" ", l.Frags.Select(f => f.Text.Trim())).Trim();
+
+        // A chapter's running line - its title beside the page's number - stands on that chapter's pages only, too few of
+        // the document's to recur: it is the running line when every page it stands on is numbered by it as the
+        // recurring lines number their pages.
+        if (PageOffset(bands.Where(b => recurring.Contains((b.Top, b.Key))).Select(b => (b.Page, TextOf(b.Line)))) is { } offset)
+        {
+            // (a chapter short enough to show its line on one page alone - the odd page between its opening page and the
+            // next chapter's - has it where the pages beside that one have their recurring lines: at their height)
+            var level = bands.Where(b => recurring.Contains((b.Top, b.Key))).ToLookup(b => b.Page);
+            bool BesideRunning((Line Line, bool Top, string Key, int Page) b) => new[] { b.Page - 1, b.Page + 1 }
+                .Any(p => level[p].Any(o => o.Top == b.Top && Math.Abs(o.Line.Y - b.Line.Y) <= ShownAgainDrift));
+            recurring.UnionWith(bands.GroupBy(b => (b.Top, b.Key))
+                .Where(g => g.All(b => StatedPage(TextOf(b.Line)) is { } n && b.Page - n == offset)
+                            && (g.Select(b => b.Page).Distinct().Count() >= MinChapterPages || g.All(BesideRunning)))
+                .Select(g => g.Key).ToList());
+        }
+        // The facing page's line: a recurring line's words with the page's number at their other end - "2 Journal" at
+        // the head of the even pages, "Journal 3" on an odd one standing between a title page and a back cover, too
+        // few to recur - numbering its page as that line numbers its own.
+        static string? Mirrored(string key) => key.StartsWith("# ", StringComparison.Ordinal) ? key[2..] + " #" : key.EndsWith(" #", StringComparison.Ordinal) ? "# " + key[..^2] : null;
+        recurring.UnionWith(bands.Where(b => !recurring.Contains((b.Top, b.Key)) && Mirrored(b.Key) is { } facing && recurring.Contains((b.Top, facing))
+                && StatedPage(TextOf(b.Line)) is { } n && bands.Any(o => o.Top == b.Top && o.Key == facing && StatedPage(TextOf(o.Line)) is { } k && o.Page - k == b.Page - n))
+            .Select(b => (b.Top, b.Key)).ToList());
+        // The front matter's pages are numbered in roman numerals ("iv Planning and Installing" where the body's pages
+        // say "24 Planning and Installing"): such a line is the recurring line it matches with its numeral for the number,
+        // or the front matter's own running line where it stands on pages its numerals count one by one.
+        var numbered = bands.Select((b, at) => (At: at, B: b, Roman: recurring.Contains((b.Top, b.Key)) ? null : RomanStated(b.Key))).Where(x => x.Roman is not null).ToList();
+        var counted = numbered.GroupBy(x => (x.B.Top, x.Roman!.Value.Key))
+            .Where(g => recurring.Contains(g.Key) || (g.Select(x => x.B.Page).Distinct().Count() >= MinChapterPages
+                                                      && g.Select(x => x.B.Page - x.Roman!.Value.Number).Distinct().Count() == 1)).SelectMany(g => g).ToList();
+        // (and a line of one page alone - "Contents v" - whose numeral counts its page as those lines count theirs)
+        var counts = counted.Select(x => x.B.Page - x.Roman!.Value.Number).Distinct().ToList();
+        foreach (var x in counts.Count == 1 ? numbered.Where(x => x.B.Page - x.Roman!.Value.Number == counts[0]).ToList() : counted)
+        {
+            recurring.Add((x.B.Top, x.Roman!.Value.Key));
+            bands[x.At] = (x.B.Line, x.B.Top, x.Roman!.Value.Key, x.B.Page);
+        }
         // A recurring line tucked under a line that does not recur (toward the page's edge, at a
         // line's leading) is part of that block: the second line of a title that differs by page.
         bool Tucked((Line Line, bool Top, string Key, int Page) b) => bands
@@ -1394,14 +1771,116 @@ internal static partial class AutoTagger
             .OrderBy(o => Math.Abs(o.Line.Y - b.Line.Y)).FirstOrDefault() is { Line: not null } edge
             && Math.Abs(edge.Line.Y - b.Line.Y) < TuckedLeading * Math.Max(edge.Line.Size, b.Line.Size)
             && !recurring.Contains((edge.Top, edge.Key)) && !SafeRegex.IsMatch(PageNumber, TextOf(edge.Line));
+        // A recurring line is the running one at the size its recurrences show: a line of its words set far larger - a
+        // chapter's heading at the page's head, which the running title repeats small on the pages after it - is the
+        // page's own text.
+        var usualSize = bands.GroupBy(x => (x.Top, x.Key)).Where(g => recurring.Contains(g.Key))
+            .ToDictionary(g => g.Key, g => g.Select(x => x.Line.Size).OrderBy(z => z).ElementAt((g.Count() - 1) / 2));
+        bool Heading((Line Line, bool Top, string Key, int Page) x) => x.Line.Size > HeadingOverRunning * usualSize[(x.Top, x.Key)];
         foreach (var b in bands)
         {
-            var (line, top, key, _) = b;
+            var (line, top, key, page) = b;
             var text = TextOf(line);
-            if ((recurring.Contains((top, key)) && !Tucked(b)) || SafeRegex.IsMatch(PageNumber, text)
-                || (pages.Count >= 2 && SafeRegex.IsMatch(RomanPageNumber, text)))
+            if ((recurring.Contains((top, key)) && !Tucked(b) && !Heading(b))
+                || ((SafeRegex.IsMatch(PageNumber, text) || (pages.Count >= 2 && SafeRegex.IsMatch(RomanPageNumber, text)))
+                    && (top || !RunsOnFrom(pages[page].Lines, line))))
                 line.Running = top ? ContentMarker.HeaderArtifact : ContentMarker.FooterArtifact;
         }
+    }
+
+    // A line of the text goes on in a number set under it at most this many of its size lower.
+    private const double RunOnPitches = 1.6;
+    // A line is full, its text wrapping on, when it ends within this many of its size of the page's widest line.
+    private const double FullLineSlack = 3.0;
+
+    /// <summary>Whether a bare number at the page's foot is the last word of the text's line over it ("... on page" / "273"):
+    /// it stands a line's pitch under a full line of the text, starting where that line starts, in its size. A page's number
+    /// under a short line (a form's code over "Page 1 of 2") is the page's number.</summary>
+    private static bool RunsOnFrom(List<Line> lines, Line number)
+    {
+        if (number.Frags.Count == 0 || !number.Frags.All(f => f.Text.Trim().All(char.IsDigit))) return false;
+        var widest = lines.Where(o => o.Frags.Count > 0 && Math.Abs(o.Size - number.Size) < 0.5).Max(o => o.Frags.Max(f => f.R));
+        return lines.Any(o => o != number && o.Running == 0 && o.Frags.Count > 0 && o.Y > number.Y
+                              && o.Y - number.Y <= RunOnPitches * Math.Max(o.Size, number.Size)
+                              && Math.Abs(o.MinX - number.MinX) <= AlignTolerance && Math.Abs(o.Size - number.Size) < 0.5
+                              && o.Frags.Max(f => f.R) >= widest - FullLineSlack * o.Size);
+    }
+
+    // A page's number in roman numerals opening or closing a running line, set apart from its title.
+    private static readonly Regex RomanStatedNumber = new(@"^([ivxlcdm]{1,7})\s+\S|\S\s+([ivxlcdm]{1,7})$", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexLimits.Timeout);
+    private static readonly Dictionary<char, int> RomanDigits = new() { ['i'] = 1, ['v'] = 5, ['x'] = 10, ['l'] = 50, ['c'] = 100, ['d'] = 500, ['m'] = 1000 };
+
+    /// <summary>A running line's text with the roman numeral it opens or closes with read as a page's number: the text
+    /// with "#" for the numeral, and the numeral's value; null when it opens and closes with none, or with letters that
+    /// are no well-formed numeral.</summary>
+    private static (string Key, int Number)? RomanStated(string text)
+    {
+        if (SafeRegex.Match(RomanStatedNumber, text) is not { Success: true } m) return null;
+        var numeral = m.Groups[1].Success ? m.Groups[1] : m.Groups[2];
+        if (!SafeRegex.IsMatch(RomanPageNumber, numeral.Value)) return null;
+        var number = 0;
+        for (var i = 0; i < numeral.Length; i++)
+        {
+            var digit = RomanDigits[numeral.Value[i]];
+            number += i + 1 < numeral.Length && RomanDigits[numeral.Value[i + 1]] > digit ? -digit : digit;
+        }
+        return (text.Substring(0, numeral.Index) + "#" + text.Substring(numeral.Index + numeral.Length), number);
+    }
+
+    // A chapter's running line stands on at least this many pages.
+    private const int MinChapterPages = 2;
+    // The page's number in a running line: the number the line opens or closes with, set apart from its title.
+    private static readonly Regex StatedNumber = new(@"^(\d{1,4})\s+\S|\S\s+(\d{1,4})$", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexLimits.Timeout);
+
+    /// <summary>The number a line opens or closes with beside other text; null when it has none.</summary>
+    private static int? StatedPage(string text)
+        => SafeRegex.Match(StatedNumber, text) is { Success: true } m ? int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) : null;
+
+    /// <summary>How far the pages' places in the document stand from the numbers their running lines state, where most of
+    /// those lines agree; null when no running line states a number.</summary>
+    private static int? PageOffset(IEnumerable<(int Page, string Text)> running)
+    {
+        var offsets = running.Select(r => StatedPage(r.Text) is { } n ? r.Page - n : (int?)null).Where(o => o is not null).GroupBy(o => o!.Value)
+            .OrderByDescending(g => g.Count()).ToList();
+        return offsets.Count == 0 ? null : offsets[0].Key;
+    }
+
+    // A line shown again on the next page stands at the same place across within this (points), in the same size within this.
+    private const double ShownAgainDrift = 0.5;
+    private const double ShownAgainSize = 0.1;
+
+    /// <summary>A line the clip at a page's foot cuts through, shown again at the top of the next page and cut through
+    /// by the clip there - a table's row straddling two pages, drawn on both, each page showing its part - is said where
+    /// it goes on: the copy at the foot is an artifact. The lines read so are the lowest of their page, every piece of
+    /// them among the topmost of the next page with the same text at the same place across.</summary>
+    private static void MarkLinesShownTwice(List<(Page Page, List<Line> Lines)> pages)
+    {
+        for (var p = 0; p + 1 < pages.Count; p++)
+        {
+            var foot = pages[p].Lines.Where(l => l.Running == 0 && l.Frags.Any(f => !string.IsNullOrWhiteSpace(f.Text))).ToList();
+            var head = pages[p + 1].Lines.Where(l => l.Running == 0 && l.Frags.Any(f => !string.IsNullOrWhiteSpace(f.Text))).ToList();
+            if (foot.Count == 0 || head.Count == 0) continue;
+            var (low, high) = (foot.Min(l => l.Y), head.Max(l => l.Y));
+            var cut = foot.Where(l => l.Y - low < l.Size / 2).ToList();
+            var over = head.Where(l => high - l.Y < l.Size / 2).ToList();
+            var again = over.SelectMany(l => l.Frags).ToList();
+            if (!cut.SelectMany(l => l.Frags).Where(f => !string.IsNullOrWhiteSpace(f.Text)).All(f => again.Any(g => g.Text.Trim() == f.Text.Trim()
+                    && Math.Abs(g.X - f.X) <= ShownAgainDrift && Math.Abs(g.Size - f.Size) <= ShownAgainSize))) continue;
+            if (TextClip(pages[p].Page) is not { } under || TextClip(pages[p + 1].Page) is not { } above) continue;
+            if (!cut.All(l => l.Y < under.LLY && l.Y + l.Size > under.LLY) || !over.All(l => l.Y < above.URY && l.Y + l.Size > above.URY)) continue;
+            foreach (var line in cut) line.Running = ContentMarker.Artifact;
+        }
+    }
+
+    /// <summary>The box a page's text is clipped to: the one straight clip all its text is shown under; null when some
+    /// of it is shown under none, or under another.</summary>
+    private static Aspose.Pdf.Rectangle? TextClip(Page page) => TextClip(PageContentScan.Scan(page, new List<PageContentScan.Rule>()).Ops);
+
+    private static Aspose.Pdf.Rectangle? TextClip(List<ContentOp> ops)
+    {
+        var shows = ops.Where(o => o.Kind == ContentOpKind.TextShow).ToList();
+        if (shows.Count == 0 || shows[0].Clip is not { } clip) return null;
+        return shows.All(o => o.Clip is { } c && Math.Abs(c.LLX - clip.LLX) + Math.Abs(c.LLY - clip.LLY) + Math.Abs(c.URX - clip.URX) + Math.Abs(c.URY - clip.URY) < ShownAgainDrift) ? clip : null;
     }
 
     /// <summary>Columns of running prose, not a table: in every column the typical cell fills

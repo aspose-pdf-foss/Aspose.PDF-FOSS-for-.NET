@@ -91,6 +91,7 @@ public sealed partial class TableAbsorber
                 default: tl.operands.Clear(); break;
             }
         }
+        DivideShadedRows(tl.backgrounds, vEdges);
     }
 
     /// <summary>Flush buffered path segments into H/V edge lists, applying the TS collectEdges logic.</summary>

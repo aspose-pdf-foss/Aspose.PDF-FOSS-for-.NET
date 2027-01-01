@@ -41,10 +41,9 @@ internal static class StreamFilter
         return data;
     }
 
-    /// <summary>Decode at most <paramref name="maxBytes"/> of the stream's leading content.
-    /// For the common single-FlateDecode (or uncompressed) case this inflates only the
-    /// requested prefix, so a huge payload isn't fully materialised when a caller only needs
-    /// to sniff its header; other / chained filter pipelines fall back to a full decode.</summary>
+    /// <summary>Decode at most <paramref name="maxBytes"/> of the stream's leading content, taking from
+    /// each filter of the pipeline no more than the next one needs, so a huge payload - one deflated
+    /// twice, say - isn't materialised when a caller only needs to sniff its header.</summary>
     public static byte[] DecodePrefix(byte[] data, PdfDictionary streamDict, int maxBytes)
     {
         if (maxBytes <= 0) return System.Array.Empty<byte>();
@@ -53,13 +52,45 @@ internal static class StreamFilter
         if (filterObj is null)
             return data.Length <= maxBytes ? data : data[..maxBytes];
 
-        if (filterObj is PdfName single && single.Value is "FlateDecode" or "Fl")
-            return FlateDecodeFilter.DecodePrefix(data, streamDict.Get("DecodeParms") as PdfDictionary, maxBytes);
-
-        // Other / chained filters: decode fully then slice (uncommon for large attachments).
-        var full = Decode(data, streamDict);
-        return full.Length <= maxBytes ? full : full[..maxBytes];
+        var parms = streamDict.Get("DecodeParms");
+        var filters = filterObj switch
+        {
+            PdfName name => [(name.Value, parms as PdfDictionary)],
+            PdfArray names => names.Select((name, i) => (((PdfName)name).Value,
+                parms is PdfArray list && i < list.Count ? list[i] as PdfDictionary : null)).ToList(),
+            _ => new List<(string, PdfDictionary?)>(),
+        };
+        return PrefixThrough(data, filters, filters.Count, maxBytes);
     }
+
+    private const int FirstPrefixInput = 4096;
+    private const int PrefixInputGrowth = 4;
+
+    /// <summary>The first <paramref name="maxBytes"/> bytes the leading <paramref name="count"/> filters make of
+    /// <paramref name="data"/>. The last of them is given the start of what comes before it, and more of it only
+    /// while that yields too little.</summary>
+    private static byte[] PrefixThrough(byte[] data, List<(string Name, PdfDictionary? Parms)> filters, int count, int maxBytes)
+    {
+        if (count == 0) return Head(data, maxBytes);
+        var (name, parms) = filters[count - 1];
+        for (var size = FirstPrefixInput; ; size = size > int.MaxValue / PrefixInputGrowth ? int.MaxValue : size * PrefixInputGrowth)
+        {
+            var input = DecodesFromItsStart(name) ? PrefixThrough(data, filters, count - 1, size) : PrefixThrough(data, filters, count - 1, int.MaxValue);
+            var whole = input.Length < size || size == int.MaxValue || !DecodesFromItsStart(name);
+            var output = name is "FlateDecode" or "Fl"
+                ? FlateDecodeFilter.DecodePrefix(input, parms, maxBytes)
+                : Head(ApplyFilter(input, name, parms), maxBytes);
+            if (whole || output.Length >= maxBytes) return output;
+        }
+    }
+
+    /// <summary>Whether the filter makes the start of its output out of the start of its input: true of the
+    /// general-purpose ones, not of an image codec, which reads its data as one whole.</summary>
+    private static bool DecodesFromItsStart(string filterName) => filterName is "FlateDecode" or "Fl"
+        or "LZWDecode" or "LZW" or "RunLengthDecode" or "RL" or "ASCII85Decode" or "A85" or "ASCIIHexDecode" or "AHx"
+        or "Crypt";
+
+    private static byte[] Head(byte[] data, int maxBytes) => data.Length <= maxBytes ? data : data[..maxBytes];
 
     private static byte[] ApplyFilter(byte[] data, string filterName, PdfDictionary? parms)
     {

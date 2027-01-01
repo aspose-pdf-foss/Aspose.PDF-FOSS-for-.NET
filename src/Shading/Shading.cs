@@ -218,6 +218,48 @@ public sealed class RadialShading : ShadingBase
     public PdfFunction? Function { get; }
     public bool[] Extend { get; }
 
+    private const double DegenerateTerm = 1e-12;
+
+    /// <summary>The blend parameter (0 at the first circle, 1 at the second) of the circle that
+    /// paints the point (x, y) of shading space: of the circles of the blend through the point -
+    /// those of a radius that is not negative - the one painted last, i.e. of the largest
+    /// parameter the shading reaches. Past an end it reaches only when that end is extended, and
+    /// then with the end's colour. NaN when no circle of the blend passes through the point.</summary>
+    internal double ParameterAt(double x, double y)
+    {
+        double cdx = X1 - X0, cdy = Y1 - Y0, dr = R1 - R0;
+        double fx = x - X0, fy = y - Y0;
+        // (fx - t cdx)^2 + (fy - t cdy)^2 = (R0 + t dr)^2  =>  qa t^2 - 2 qb t + qc = 0
+        var qa = cdx * cdx + cdy * cdy - dr * dr;
+        var qb = fx * cdx + fy * cdy + R0 * dr;
+        var qc = fx * fx + fy * fy - R0 * R0;
+        double larger, smaller;
+        if (Math.Abs(qa) < DegenerateTerm)
+        {
+            if (Math.Abs(qb) < DegenerateTerm) return double.NaN;
+            larger = smaller = qc / (2 * qb);
+        }
+        else
+        {
+            var disc = qb * qb - qa * qc;
+            if (disc < 0) return double.NaN;
+            var root = Math.Sqrt(disc);
+            var a = (qb + root) / qa;
+            var b = (qb - root) / qa;
+            (larger, smaller) = a >= b ? (a, b) : (b, a);
+        }
+        var extendStart = Extend.Length > 0 && Extend[0];
+        var extendEnd = Extend.Length > 1 && Extend[1];
+        foreach (var t in new[] { larger, smaller })
+        {
+            if (R0 + t * dr < 0) continue;
+            if (t > 1) { if (extendEnd) return 1; continue; }
+            if (t < 0) { if (extendStart) return 0; continue; }
+            return t;
+        }
+        return double.NaN;
+    }
+
     internal RadialShading(PdfDictionary dict, PdfReader reader) : base(dict, reader)
     {
         var coordsArr = dict.Get("Coords") as PdfArray;

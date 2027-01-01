@@ -59,6 +59,31 @@ public class RedactRemovesGraphicsTests
         }
     }
 
+    /// <summary>Rows of pixels that end on the rectangle's own edges lie in it: the edge, taken into the image,
+    /// comes out a rounding error to either side, and the row there kept its pixels.</summary>
+    [Theory]
+    [InlineData(260, 129.9, 433.3)]
+    [InlineData(300, 150, 425)]
+    [InlineData(210, 70.7, 333.1)]
+    [InlineData(100, 33.3, 500.7)]
+    public void RowsThatEndOnTheRectanglesEdgesAreRemoved(double width, double height, double bottom)
+    {
+        static string N(double v) => v.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var pdf = RawPage.Build($"q {N(width)} 0 0 {N(height)} 100 {N(bottom)} cm /Im1 Do Q", "<< /XObject << /Im1 5 0 R >> >>", PatternImage());
+        for (var under = 0; under < Side; under++)
+        for (var over = under + 1; over <= Side; over++)
+        {
+            // Rows are counted from the top: those from `Side - over` to `Side - under` lie between the edges.
+            using var doc = Document.Open(Save(pdf, new Rectangle(90, bottom + height * under / Side, 110 + width, bottom + height * over / Side)));
+            var samples = SamplesOf(doc, DrawnNames(doc)[0]);
+            for (var row = 0; row < Side; row++)
+            {
+                var inside = row >= Side - over && row < Side - under;
+                Assert.True(Run(samples, row, 0, Side).All(b => b == 0) == inside, $"rows {under} to {over}: row {row}");
+            }
+        }
+    }
+
     [Fact]
     public void AnImageEntirelyUnderTheRectangleIsPaintedOverAndItsPixelsAreNotInTheFile()
     {

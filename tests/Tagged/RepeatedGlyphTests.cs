@@ -70,20 +70,20 @@ public class RepeatedGlyphTests
     {
         // The strips meet at 90: the "t" at 88.9 lies across the edge, shown in each strip, a little apart.
         var page = Strip(60, 90, Show(72, 700, "Invi") + Clipped(60, 90, 88.9, 700, "t"))
-                   + Strip(90, 300, Clipped(90, 120, 88.96, 700, "t") + Show(91.68, 700, "ation For Bid"));
+                   + Strip(90, 300, Clipped(90, 120, 88.96, 700, "t") + Show(91.68, 700, "ation For Tea"));
         using var doc = Tag(Build(page));
         var text = TextOf(doc);
-        Assert.Contains("Invitation For Bid", text);
+        Assert.Contains("Invitation For Tea", text);
         Assert.DoesNotContain("tt", text);
     }
 
     [Fact]
     public void AStringOpeningWithTheGlyphShownBeforeItStartsAfterIt()
     {
-        var page = Strip(60, 90, Show(72, 700, "Invi") + Clipped(60, 90, 88.9, 700, "t")) + Strip(90, 300, Show(88.96, 700, "tation For Bid"));
+        var page = Strip(60, 90, Show(72, 700, "Invi") + Clipped(60, 90, 88.9, 700, "t")) + Strip(90, 300, Show(88.96, 700, "tation For Tea"));
         using var doc = Tag(Build(page));
         var text = TextOf(doc);
-        Assert.Contains("Invitation For Bid", text);
+        Assert.Contains("Invitation For Tea", text);
         Assert.DoesNotContain("tt", text);
     }
 
@@ -91,10 +91,10 @@ public class RepeatedGlyphTests
     public void AGlyphShownAgainAtTheEndOfAStringIsReadOnce()
     {
         // The string ends with the "t" (at 91.68); the next strip shows it again, clipped.
-        var page = Strip(60, 90, Show(72, 700, "Invit")) + Strip(90, 300, Clipped(90, 120, 88.9, 700, "t") + Show(91.68, 700, "ation For Bid"));
+        var page = Strip(60, 90, Show(72, 700, "Invit")) + Strip(90, 300, Clipped(90, 120, 88.9, 700, "t") + Show(91.68, 700, "ation For Tea"));
         using var doc = Tag(Build(page));
         var text = TextOf(doc);
-        Assert.Contains("Invitation For Bid", text);
+        Assert.Contains("Invitation For Tea", text);
         Assert.DoesNotContain("tt", text);
     }
 

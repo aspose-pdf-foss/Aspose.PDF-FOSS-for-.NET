@@ -43,6 +43,8 @@ private sealed class MetricTableState
     public double s;
     public double p;
     public double indent;
+    // the table's own right margin: its box ends that far short of its container's right edge
+    public double rightInset;
     public double tablePct;
     public double tableWpt;
     // Element-rule collapse grid: the table AND td rules both carry a
@@ -57,7 +59,11 @@ private sealed class MetricTableState
     public Stack<bool> whiteSpans = null!;
     // one entry per open span: whether it is a float (its text makes no line box in the cell)
     public Stack<bool> floatSpans = null!;
+    // one entry per open span: whether its own style underlines what it holds
+    public Stack<bool> underlineSpans = new();
     public int floatDepth;
+    /// <summary>Open spans of the cell's leading float (0 = none open).</summary>
+    public int leadFloatDepth;
     // The sheet's `a { color: … }` rule inks anchor text in cells (the source
     // renderer applies it as an inline colour; the corpus wraps whole cell
     // contents in one <a>, so it styles the rest of the cell like <font color>).
@@ -104,6 +110,11 @@ private sealed class MetricTableState
     public string tokenMarkup = "";
     public string tableHtml = null!;
     public IReadOnlyDictionary<string, Dictionary<string, string>> css = null!;
+    /// <summary>The sheet's rules that state a padding, their selectors parsed; read once per table.</summary>
+    public (List<CssChainRule> Rules, CssElem Body)? paddingRules;
+    /// <summary>The page's sheet as it was parsed (css may be a copy scoped to this table).</summary>
+    public IReadOnlyDictionary<string, Dictionary<string, string>>? sheet;
+    public bool paddingRulesRead;
     public double marginLeft;
     public double contentWidth;
     public double pageWidth;
@@ -116,11 +127,20 @@ private sealed class MetricTableState
     public bool stdSerif;
     public double baseFontSize;
     public bool wrapperStacks;
+    /// <summary>The grid paints what its class rules state - a cell's or a row's fill, a cell's or a link's ink -
+    /// where it reads no other part of them (their boxes stay the calibrated grid's).</summary>
+    public bool classPaint;
+    /// <summary>The table's class that frames the grid and rules its cells on the metric flow, its frame's width and ink.</summary>
+    public string? ruledClass;
+    public double ruledFrameW;
+    public Color ruledFrameColor = Color.Black;
     public double symInsetPt;
     /// <summary>An auto-width grid keeps the body inset on its right on a grown sheet too: a
     /// min-floor grid's ink grew the sheet (measured: the holdings grid fills 449.75 + its frame on
     /// the 455.91 box; a percent grid's box is the inset span already).</summary>
     public bool keepRightInset;
+    // the available width already ends at the body margin: no inset is left to keep on the right
+    public bool boxEndsAtBodyMargin;
     /// <summary>The table is being laid out in its own declared box for the sheet's ink walk: it keeps that box.</summary>
     public bool declaredBoxLayout;
     /// <summary>The padding of the host cell a nested grid stands in (0 at the flow's top level): a

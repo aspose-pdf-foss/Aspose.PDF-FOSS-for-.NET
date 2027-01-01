@@ -18,7 +18,7 @@ public sealed partial class SvgDevice
     /// page. An annotation without an appearance stream is not synthesised here.
     /// </summary>
     private void RenderAnnotations(Page page, PdfReader reader, StringBuilder sb, GState pageGs,
-        ISet<string> usedBlendModes, List<LinkRect> links)
+        List<LinkRect> links)
     {
         if (reader.Resolve(page.Dict.Get("Annots")) is not PdfArray annots) return;
         foreach (var item in annots)
@@ -40,7 +40,7 @@ public sealed partial class SvgDevice
             var opacity = reader.Resolve(annot.Get("CA")) is PdfInteger or PdfReal ? Num(reader.Resolve(annot.Get("CA"))!) : 1.0;
             var grouped = opacity < 1.0;
             if (grouped) sb.AppendLine($"<g style=\"opacity:{F(opacity)}\">");
-            RenderForm(form, null, reader, sb, 1, gs, usedBlendModes, links);
+            RenderForm(form, null, reader, sb, 1, gs, links);
             if (grouped) sb.AppendLine("</g>");
         }
     }

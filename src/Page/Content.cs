@@ -49,6 +49,34 @@ public sealed partial class Page
         _contentStateWrapped = true;
     }
 
+    /// <summary>Before a text stamp is drawn over the page: when what the page already draws leaves a matrix
+    /// set - a printout's opening flip and scale, outside any q/Q - the content is bracketed so the stamp starts
+    /// from the page's own space, where it was drawn mirrored and scaled by the leftover matrix. A page whose
+    /// content leaves the matrix it began with is not touched. Read once per page. (An image stamp answers the
+    /// same leftover matrix with its inverse, in its own content.)</summary>
+    internal void IsolateContentThatLeavesItsMatrix()
+    {
+        if (_contentStateWrapped || _contentStateRead) return;
+        _contentStateRead = true;
+        if (GetContentStreamBytes() is not { Length: > 0 } content) return;
+        ((double a, double b, double c, double d, double e, double f) left, int _, int open) state;
+        try { state = ImageStamp.ScanGraphicsState(content); }
+        catch { return; } // content that does not scan is left as it is
+        var m = state.left;
+        if (Math.Abs(m.a - 1) < LeftoverMatrixTolerance && Math.Abs(m.b) < LeftoverMatrixTolerance
+            && Math.Abs(m.c) < LeftoverMatrixTolerance && Math.Abs(m.d - 1) < LeftoverMatrixTolerance
+            && Math.Abs(m.e) < LeftoverMatrixTolerance && Math.Abs(m.f) < LeftoverMatrixTolerance)
+            return;
+        // (the states the content leaves open are closed first, so the bracket's own Q closes the bracket)
+        if (state.open > 0) AddContent(System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("Q\n", state.open))));
+        WrapExistingContentInGraphicsState();
+    }
+
+    private bool _contentStateRead;
+
+    /// <summary>How far a matrix may stand from the identity and still be the page's own space.</summary>
+    private const double LeftoverMatrixTolerance = 1e-6;
+
     /// <summary>Append content wrapped in a <c>/tag &lt;&lt;/MCID mcid&gt;&gt; BDC … EMC</c>
     /// marked-content block. A run appended directly after another with the SAME
     /// tag and MCID continues that block instead of opening a second one (the

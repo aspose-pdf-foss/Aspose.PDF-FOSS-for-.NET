@@ -3,16 +3,29 @@ using System.Collections.Generic;
 
 namespace Aspose.Pdf.Converters;
 
-// The installed faces of the positioned claim: a family the sheet does not ship and the built-in
-// faces do not stand for is drawn in the system's own program when one is installed (a certificate
+// The installed faces of the positioned and the column claims: a family the sheet does not ship and the
+// built-in faces do not stand for is drawn in the system's own program when one is installed (a certificate
 // set in Calibri draws in Calibri, as a browser draws it), its bold weight in the family's bold
 // program; measured, seated and embedded like one of the sheet's own faces. A family the system
-// lacks falls through to the next one in the stack, as before.
+// lacks falls through to the next one in the stack, as before. The column claim also draws Verdana, Tahoma
+// and Georgia in their own programs where the built-in faces stood for them, a generic `cursive`, `fantasy`
+// or `monospace` in the family the system resolves it to, and the slanted text of a built-in face in that
+// family's italic program.
 internal static partial class HtmlToPdfConverter
 {
     /// <summary>Whether the family loop may take an installed face for this family.</summary>
     private static bool FbTakesSystemFace(FbState fb, string family)
-        => fb.positionedClaim && fb.sheet is not null && Text.FontRepository.FaceInstalled(family);
+        => (fb.positionedClaim || fb.columns) && fb.sheet is not null && Text.FontRepository.FaceInstalled(family);
+
+    /// <summary>The family a generic name stands for where the built-in faces have none of its kind, as the
+    /// system's browsers resolve it - a script hand, a display face, a typewriter face - or null.</summary>
+    private static string? FbGenericFamily(string lower) => lower switch
+    {
+        "cursive" => "Comic Sans MS",
+        "fantasy" => "Impact",
+        "monospace" => "Courier New",
+        _ => null,
+    };
 
     /// <summary>The installed program of a family in a weight and slope, read once per document: the
     /// styled program (bold italic, bold, italic) when the family has it, else the nearest one it has -

@@ -19,6 +19,12 @@ public sealed partial class TextAbsorber
         && adj - trackingMedian <= -130
         && (trackingMedian >= 0 || adj <= TrackedGapSlope * trackingMedian - TrackedGapFloor);
 
+    /// <summary>Whether a kern that moves the pen forward only gives back what a tight character spacing took after the
+    /// glyph before it: that glyph's end is not passed, so the two glyphs touch and no word gap opens (a justified
+    /// line squeezed by -0.233 Tc, its syllables set 0.165 apart again by their kerns).</summary>
+    internal static bool KernOnlyGivesBackSpacing(double adj, double charSpacing, double fontSize) =>
+        charSpacing < 0 && adj < 0 && fontSize > 0 && -adj * fontSize / 1000.0 + charSpacing <= 0;
+
     private const double TrackedGapSlope = 1.5;
     private const double TrackedGapFloor = 160;
 
@@ -61,12 +67,14 @@ public sealed partial class TextAbsorber
                     for (var ri = 0; ri < tj.tjRel.Count; ri++)
                         tjCharXs[ri] = tj.tjRel[ri] * tjPageScale;
                 }
+                var reversed = !tj.clipping && IsPureRtlRun(tj.tjText);
                 _pageRunSpans.Add(new RunSpan(_text.Length, tj.tjText.Length,
                     xs.tmRotated ? RotatedRunX(xs)
                               : xs.tmE + (xs.tx - xs.tlmX) * xs.tmAr,
                     tj.tjWidth * tjPageScale,
-                    !tj.clipping && IsPureRtlRun(tj.tjText),
-                    tjCharXs));
+                    reversed,
+                    tjCharXs,
+                    Drawn: DrawnBeside(tj.tjText, tj.drawnText!, reversed)));
             }
             if (!xs.tmRotated && xs.searchRect is null && !xs.rawInlineScripts
                 && tj.tjText.Trim().Length > 0)
@@ -180,6 +188,16 @@ public sealed partial class TextAbsorber
         return decoded.Length > 0 && TextFragmentAbsorber.IsCjk(decoded[0]);
     }
 
+    /// <summary>Whether the array's glyphs are set right to left by their character spacing: a spacing that takes the
+    /// pen back more than half an em after each glyph, the kerns between them positioning glyphs that touch (a
+    /// Hebrew name drawn "[(!\") -358 (#) -485 ($)] TJ" under -1.15 Tc). Its kerns open no word gap; its words are
+    /// set apart by spaces drawn as text.</summary>
+    private static bool DrawnBackwardByCharSpacing(ExtractState xs) =>
+        xs.fontSize > 0 && xs.charSpacing < -BackwardCharSpacingEm * Math.Abs(xs.fontSize);
+
+    /// <summary>A character spacing that takes the pen back more than this many ems sets glyphs right to left.</summary>
+    private const double BackwardCharSpacingEm = 0.5;
+
     /// <summary>A number between the strings kerns the pen and, when the gap is wide enough, becomes a space.</summary>
     private void KernShowTextArrayNumber(ExtractState xs, ShowTextArrayState tj, PdfObject item)
     {
@@ -197,7 +215,8 @@ public sealed partial class TextAbsorber
             ? adj - tj.tjDeepMedian <= -130
             : adj < -190 || (tj.tjSynthArmed && adj <= -130)
               || (!double.IsNaN(tj.tjLtrackMedian) && TrackedKernIsWordGap(adj, tj.tjLtrackMedian));
-        if (tjKernBreaks && (KernLandsOnDrawnInk(xs, tj) || KernBordersCjk(xs, tj))) tjKernBreaks = false;
+        var givesBackSpacing = KernOnlyGivesBackSpacing(adj, xs.charSpacing, xs.fontSize);
+        if (tjKernBreaks && (givesBackSpacing || KernLandsOnDrawnInk(xs, tj) || KernBordersCjk(xs, tj) || DrawnBackwardByCharSpacing(xs))) tjKernBreaks = false;
         var kernAfterSpace = tj.tjBuf.Length > 0 && tj.tjBuf[^1] == ' ';
         // Grid-pad only genuine column jumps (≥ ~1 em). A word-space
         // kern (0.2–0.6 em) stays a single space — proportional prose
@@ -248,7 +267,7 @@ public sealed partial class TextAbsorber
                 ? adj - tj.tjDeepMedian <= -130
                 : adj < -190 || (tj.tjSynthArmed && adj <= -130)
                   || (!double.IsNaN(tj.tjLtrackMedian) && TrackedKernIsWordGap(adj, tj.tjLtrackMedian)))
-                && !KernBordersCjk(xs, tj))
+                && !givesBackSpacing && !KernBordersCjk(xs, tj))
             {
                 // Under LimitToPageBounds with no caller rectangle, searchRect
                 // is null while clipping is driven by the page-bounds clipRect; fall
@@ -272,6 +291,8 @@ public sealed partial class TextAbsorber
         tj.hadString = true;
         var tjDecoded = NormalizeDecoded(DecodeString(tjS.Value, xs.currentToUnicode, xs.currentFontDict, xs.reader), foldNbsp: xs.searchRect is null);
         tj.tjDbg?.Append('\'').Append(tjDecoded).Append('\'');
+        if (!tj.clipping)
+            KeepDrawnOrder(tj, tj.tjBuf, tjDecoded, InDrawnOrder(tjDecoded, tjS.Value, xs.currentToUnicode, xs.currentFontDict, xs.reader, foldNbsp: xs.searchRect is null));
         tj.tjBuf.Append(tjDecoded);
         var tjItemW = ((xs.currentMetrics?.MeasureString(tjS.Value, xs.fontSize)
                    ?? (xs.fontSize * 0.5 * tjS.Value.Length)) + SpacingAdvance(xs, tjS.Value)) * xs.horizScale;
@@ -299,17 +320,47 @@ public sealed partial class TextAbsorber
         if (tj.clipRot)
             tj.clipPen = AppendClippedRunRot(xs, tj.clipBuf!, tjS.Value, tj.clipPen);
         else if (tj.clipping)
-            (tj.clipPen, _) = AppendClippedRun(tj.clipBuf!, tjS.Value, xs.currentToUnicode, xs.currentFontDict,
-                xs.reader, xs.currentMetrics, xs.fontSize, xs.horizScale,
-                xs.clipRect!, xs.tmOriginX, xs.tmA, xs.localCmTx, xs.cmLa, tj.clipPen, xs.charSpacing, xs.wordSpacing, xs.blankClip,
-                dropLeadingSpaces: xs.searchRect is not null && !xs.blankClip
-                    && tj.clipBuf!.Length == 0 && (_text.Length == 0 || _text[^1] == '\n'));
+        {
+            var (kept, pen) = ClipArrayString(xs, tj, tjS.Value, xs.currentToUnicode);
+            if (DrawnOrderMapOf(xs.currentToUnicode) is { } drawnMap)
+                KeepDrawnOrder(tj, tj.clipBuf!, kept, ClipArrayString(xs, tj, tjS.Value, drawnMap).Text);
+            tj.clipBuf!.Append(kept);
+            tj.clipPen = pen;
+        }
+    }
+
+    /// <summary>The glyphs of one string of the array that fall inside the clip rectangle, read by
+    /// <paramref name="toUnicode"/>, and the pen after the string.</summary>
+    private (string Text, double Pen) ClipArrayString(ExtractState xs, ShowTextArrayState tj, byte[] bytes, Dictionary<int, string>? toUnicode)
+    {
+        var kept = new StringBuilder();
+        var (pen, _) = AppendClippedRun(kept, bytes, toUnicode, xs.currentFontDict,
+            xs.reader, xs.currentMetrics, xs.fontSize, xs.horizScale,
+            xs.clipRect!, xs.tmOriginX, xs.tmA, xs.localCmTx, xs.cmLa, tj.clipPen, xs.charSpacing, xs.wordSpacing, xs.blankClip,
+            dropLeadingSpaces: xs.searchRect is not null && !xs.blankClip
+                && tj.clipBuf!.Length == 0 && (_text.Length == 0 || _text[^1] == '\n'));
+        return (kept.ToString(), pen);
+    }
+
+    /// <summary>Notes a string's drawing order before the string joins the array's text: the drawing-order text
+    /// is begun at the first string whose order differs, and level with the array's text from there on.</summary>
+    private static void KeepDrawnOrder(ShowTextArrayState tj, StringBuilder text, string piece, string drawn)
+    {
+        if (tj.drawnBuf is null && drawn == piece) return;
+        tj.drawnBuf ??= new StringBuilder();
+        // (what joined the text since: the spaces its kerns open)
+        if (tj.drawnBuf.Length < text.Length)
+            tj.drawnBuf.Append(text.ToString(tj.drawnBuf.Length, text.Length - tj.drawnBuf.Length));
+        tj.drawnBuf.Append(drawn);
     }
 
     /// <summary>The synthesised gap spaces the array's own kerning implies, once its runs are collected.</summary>
     private void SolveShowTextArraySynthGaps(ExtractState xs, ShowTextArrayState tj)
     {
-        tj.tjText = tj.clipping ? tj.clipBuf!.ToString() : ApplyRtlIfPureRtl(tj.tjBuf.ToString());
+        tj.tjText = (tj.clipping ? tj.clipBuf! : tj.tjBuf).ToString();
+        // (a space a last kern opened stands after the last string noted)
+        tj.drawnText = tj.drawnBuf is null ? tj.tjText : tj.drawnBuf + tj.tjText.Substring(tj.drawnBuf.Length);
+        if (!tj.clipping) tj.tjText = ReadRun(tj.tjText, tj.drawnText);
         if (GridDebug)
         {
             Console.Error.WriteLine($"[tjrun] tx={xs.tx:F2} w={tj.tjWidth:F2} fs={xs.fontSize:F2} tmA={xs.tmA:F3} armed={tj.tjSynthArmed} pieces={tj.tjPieceCount} lead={tj.leadingSpaces} txt='{(tj.tjText.Length > 32 ? tj.tjText.Substring(0, 32) : tj.tjText)}'");
@@ -345,6 +396,7 @@ public sealed partial class TextAbsorber
             && !RecentTextIsRtl())
         {
             tj.tjText = tj.tjText.Substring(1);
+            tj.drawnText = tj.drawnText.Substring(1);
             if (tj.tjRelValid && tj.tjRel.Count > 0) tj.tjRel.RemoveAt(0);
         }
     }

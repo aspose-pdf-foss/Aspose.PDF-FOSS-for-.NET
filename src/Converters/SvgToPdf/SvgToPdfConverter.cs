@@ -196,6 +196,9 @@ internal static partial class SvgToPdfConverter
         public int MaskDepth;        // nested-mask guard
         public int PatternDepth;     // nested-tiling-pattern guard
         public int FontCounter, GsCounter, PatCounter;
+        /// <summary>The opacity of the groups open round what is being drawn, multiplied together: a paint that
+        /// states an opacity of its own sets a state of its own, which is to hold the groups' share too.</summary>
+        public double GroupAlpha = 1;
         /// <summary>The alpha ExtGStates of this page by their 255-level value: the reference keeps
         /// one per VALUE, whichever paint asked first (see AlphaGsFor).</summary>
         public Dictionary<int, string> AlphaGsByLevel = new();
@@ -205,6 +208,10 @@ internal static partial class SvgToPdfConverter
         /// <summary>Font programs the document itself declares through @font-face
         /// (inline, in a linked stylesheet, or behind an @import), keyed by family.</summary>
         public Dictionary<string, byte[]> DeclaredFaces = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>The outline readers of those faces, by program (a run drawn as outlines - TryAppendRunOutlines).</summary>
+        public Dictionary<byte[], Text.GlyphOutlineParser?> OutlineParsers = new();
+        /// <summary>The glyph forms made so far, by surface resources, program and glyph.</summary>
+        public Dictionary<(PdfDictionary Resources, byte[] Ttf, int Gid), string?> GlyphForms = new();
     }
 
     private static Document ConvertFromXml(XmlDocument xml, SvgLoadOptions? options, string? baseDir, bool imageMode = false)
@@ -526,6 +533,31 @@ internal static partial class SvgToPdfConverter
 
         // Named colors
         return NamedColors.TryGetValue(color.ToLowerInvariant(), out var named) ? named : (0, 0, 0); // default black
+    }
+
+    /// <summary>
+    /// The alpha a colour states itself - rgba()'s and hsla()'s fourth value (a number or a percentage), a hex
+    /// colour's fourth or eighth digit - which multiplies the paint's opacity as fill-opacity or stroke-opacity
+    /// does; 1 for a colour that states none. A chart's near-invisible tracker line, rgba(192,192,192,0.0001),
+    /// is so drawn near-invisible, not as a grey band.
+    /// </summary>
+    private static double ColorAlpha(string? color)
+    {
+        if (string.IsNullOrEmpty(color)) return 1;
+        color = color.Trim();
+        if (color.StartsWith('#'))
+        {
+            return color.Length switch
+            {
+                9 => int.Parse(color.Substring(7, 2), NumberStyles.HexNumber) / 255.0,
+                5 => int.Parse(color.Substring(4, 1), NumberStyles.HexNumber) / 15.0,
+                _ => 1,
+            };
+        }
+        var alpha = SafeRegex.Match(color, @"^(?:rgba?|hsla?)\s*\([^,)]*,[^,)]*,[^,)]*,\s*([\d.]+)(%?)\s*\)$");
+        if (!alpha.Success || !double.TryParse(alpha.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var a))
+            return 1;
+        return Compat.Clamp(alpha.Groups[2].Value == "%" ? a / 100 : a, 0, 1);
     }
 
 }

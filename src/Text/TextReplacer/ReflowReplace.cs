@@ -12,7 +12,7 @@ public sealed partial class TextReplacer
     /// source length plus this, so a page-sized rewrite does not double its way up.</summary>
     private const int RewriteHeadroom = 256;
 
-    private byte[] ReplaceInContentStream(byte[] streamBytes, string search, string replacement,
+    private byte[] ReplaceShownText(byte[] streamBytes, string search, string replacement,
         PdfDictionary pageDict, PdfReader reader,
         HashSet<int>? processedXObjects = null,
         double initCtmA = 1, double initCtmB = 0, double initCtmC = 0, double initCtmD = 1,
@@ -49,7 +49,7 @@ public sealed partial class TextReplacer
         rr.trStack = new Stack<int>();
         rr.tcSpacing = 0;
         rr.twSpacing = 0;
-        rr.spacingStack = new Stack<(double tc, double tw)>();
+        rr.spacingStack = new Stack<(double tc, double tw, double scale)>();
 
         while (true)
         {

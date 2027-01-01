@@ -77,16 +77,56 @@ public partial class Table
                 // remaining after its predecessors (a "25 17 390 90" table in a
                 // 468 pt band keeps 25/17/390 and gives the last column the
                 // 36 pt remainder).
-                double cum = 0;
-                for (var i = 0; i < pw.widths.Length; i++)
+                var declared = (double[])pw.widths.Clone();
+                ClampColumnsInOrder(pw.widths, availableWidth);
+                // A table pinned by its Left whose clamp leaves a column under half its width and
+                // unable to hold a word of its content keeps its declared widths as far as the
+                // page's edge: the margin would cut its text off (a receipt's totals column left
+                // 5 pt of its 80). A column that keeps most of its width stays clamped and wraps.
+                if (_pinnedPageEdgeWidth > availableWidth && SqueezedUnderItsWords(pw.widths, declared))
                 {
-                    var wRemain = Math.Max(0, availableWidth - cum);
-                    if (pw.widths[i] > wRemain) pw.widths[i] = wRemain;
-                    cum += pw.widths[i];
+                    Array.Copy(declared, pw.widths, declared.Length);
+                    ClampColumnsInOrder(pw.widths, _pinnedPageEdgeWidth);
                 }
             }
         }
     }
+
+    /// <summary>Each column is clamped to the width remaining after its predecessors.</summary>
+    private static void ClampColumnsInOrder(double[] widths, double available)
+    {
+        double cum = 0;
+        for (var i = 0; i < widths.Length; i++)
+        {
+            var remain = Math.Max(0, available - cum);
+            if (widths[i] > remain) widths[i] = remain;
+            cum += widths[i];
+        }
+    }
+
+    /// <summary>A clamped column that keeps at least this share of its declared width stands as clamped:
+    /// its words wrap in it. One left with less has lost its text.</summary>
+    private const double ClampKeepsColumnShare = 0.5;
+
+    /// <summary>True when a column the clamp left less than half of is narrower than the widest word of a
+    /// cell standing in it alone.</summary>
+    private bool SqueezedUnderItsWords(double[] widths, double[] declared)
+    {
+        for (var c = 0; c < widths.Length; c++)
+        {
+            if (widths[c] >= declared[c] * ClampKeepsColumnShare) continue;
+            for (var r = 0; r < Rows.Count; r++)
+            {
+                var row = Rows.At(r);
+                if (c >= row.Cells.Count || row.Cells.Any(cell => cell.ColSpan > 1)) continue;
+                if (MaxWordWidth(row.Cells[c], row) > widths[c]) return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>For a table pinned by its Left, the width from the pin to the page's right edge; else 0.</summary>
+    private double _pinnedPageEdgeWidth;
 
     /// <summary>The width the declared percent columns still want after the surplus, taken from the
     /// auto columns in proportion to their slack above min-content and handed to the declared ones in

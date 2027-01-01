@@ -10,7 +10,7 @@ namespace Aspose.Pdf.Devices;
 
 public sealed partial class SoftwarePageRenderer
 {
-    private static void DrawImage(RenderContext ctx, PdfStream xobjStream, GraphicsState state)
+    private static void DrawImageSamples(RenderContext ctx, PdfStream xobjStream, GraphicsState state)
     {
         var di = new DrawImageState();
         di.ctx = ctx;

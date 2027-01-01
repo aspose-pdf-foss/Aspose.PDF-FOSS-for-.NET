@@ -657,7 +657,10 @@ public sealed class FileSpecification : IDisposable
     /// <see cref="SetValue(string, string)"/>. Returns null when the key is
     /// missing.</summary>
     public string? GetValue(string key)
-        => key is not null && _customValues.TryGetValue(key, out var v) ? v : null;
+    {
+        if (key is null) return null;
+        return _customValues.TryGetValue(key, out var value) ? value : _dict.GetName(key);
+    }
 
     /// <summary>Store a custom name/value pair on the spec: an entry of its dictionary, the value a name - so
     /// <c>SetValue("AFRelationship", "Alternative")</c> sets the relationship - written with the file.</summary>

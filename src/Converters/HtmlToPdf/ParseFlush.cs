@@ -33,6 +33,7 @@ internal static partial class HtmlToPdfConverter
             pb.rawItalics.Clear();
             pb.rawColorRuns.Clear(); pb.rawUnderColors.Clear();
             pb.rawSizeRuns.Clear();
+            pb.rawRiseRuns.Clear();
             pb.rawFamilyRuns.Clear();
             pb.rawDecorRuns.Clear();
             return;
@@ -84,6 +85,7 @@ internal static partial class HtmlToPdfConverter
         pb.rawItalics.Clear();
         pb.rawColorRuns.Clear(); pb.rawUnderColors.Clear();
             pb.rawSizeRuns.Clear();
+            pb.rawRiseRuns.Clear();
             pb.rawFamilyRuns.Clear();
         // An <a> left open across a block/line boundary continues in the next
         // block; record what it covered here and re-anchor it at offset 0.

@@ -121,6 +121,7 @@ internal sealed partial class TextStateModifier
         fc.lexer = new PdfLexer(streamBytes);
         fc.operands = new List<(TokenKind kind, PdfObject obj, int startPos, int endPos)>();
         fc.currentToUnicode = null;
+        fc.currentCodes = null;
         fc.currentFontName = null;
         fc.currentMetrics = null;
         fc.fontSize = 0;

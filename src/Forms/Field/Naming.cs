@@ -233,7 +233,7 @@ public partial class Field
         return null;
     }
 
-    private long GetInheritedInt(string key)
+    private protected long GetInheritedInt(string key)
     {
         if (_dict.ContainsKey(key)) return _dict.GetInt(key);
 

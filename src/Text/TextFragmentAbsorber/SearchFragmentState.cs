@@ -42,5 +42,11 @@ private sealed class SearchFragmentState
     public int[]? bidiPerm = null;
     // Folded search-text index -> index in the text as drawn (the char maps' space); null when nothing folded.
     public int[]? foldMap = null;
+    // The search by the texts the page's spans state (see StatedTextSearch.cs): whether this is that search, the spans
+    // the search by the glyphs found a match in, each match's first run, and the page's run behind each run here.
+    public bool statedReading;
+    public HashSet<StatedSpan> readSpans = new();
+    public Dictionary<TextFragment, int> matchOrder = new();
+    public int[]? sourceRuns = null;
 }
 }

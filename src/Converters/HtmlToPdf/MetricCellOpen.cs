@@ -12,7 +12,10 @@ internal static partial class HtmlToPdfConverter
         CloseCell(mt.mps, mt.text, mt.reportCells, mt.stdSerif);
         mt.mps.row ??= new List<MetricCell>();
         mt.mps.cell = new MetricCell { Bold = tag == "th" || mt.mps.tableBold, Tag = tag };
+        mt.leadFloatDepth = 0;
         if (mt.mps.tableClassFace is { } tcf) mt.mps.cell.Face = tcf;
+        // (a cell inks in its inherited colour until a rule of its own sets one)
+        if (mt.stdSerif && mt.mps.sheetCellFore is { } inherited) mt.mps.cell.Fore = inherited;
         mt.mps.inlineWrapDepth = 0;
         if (mt.mps.pendingNestSpan > 1) { mt.mps.cell.ColSpan = mt.mps.pendingNestSpan; mt.mps.pendingNestSpan = 0; }
         // Browser UA default: <th> content is centered.
@@ -46,6 +49,7 @@ internal static partial class HtmlToPdfConverter
         if (mt.stdSerif && mt.css.TryGetValue(tag, out var cellTagRule))
             ApplyCellClassBag(mt.mps, mt.stdSerif, mt.mps.cell, cellTagRule);
         if (mt.stdSerif) ApplyScopedCellRules(mt, mt.mps.cell, tag, tok);
+        else ApplyClassRuledCell(mt, mt.mps.cell, tag);
         // …and the element rule's line-height paces the cell's line box: a length as it stands, a
         // percent, number or em of the cell's size (MEASURED, the evaluation form: `TD { font-size:
         // .75em; line-height: 150% }` rows pitch 13.5 = 1.5 x 9, its blank <br> rows included)
@@ -53,6 +57,13 @@ internal static partial class HtmlToPdfConverter
             && lhTagRule.TryGetValue("line-height", out var tagLh)
             && CellRuleLineHeightPt(tagLh, mt.mps.cell.FontSize ?? mt.mps.fontSize) is { } tagLhPt)
             mt.mps.cell.LineHeightPt = tagLhPt;
+        // …and where no rule of its own sets one, the cell inherits the table's line-height, else the body's: a
+        // number paces the cell's own size, a length - a percent or em of the declaring element's size - as it
+        // stands (a report's `body { line-height: 1.45 }` grid of 11.5px cells bands its rows 25.7px, as a
+        // browser does, where they banded on the face's own line)
+        if (mt.stdSerif && mt.mps.cell.LineHeightPt <= 0
+            && InheritedCellLineHeightPt(mt.css, mt.mps.cell.FontSize ?? mt.mps.fontSize, mt.mps.fontSize) is { } inheritedLhPt)
+            mt.mps.cell.LineHeightPt = inheritedLhPt;
         // …and the element rule's `white-space: nowrap` keeps the cell on one line the way the
         // table's own does (a class nowrap stays calibrated; the tag rule reaches every cell, the
         // legacy comment-wrapped sheet's first rule included).
@@ -82,6 +93,7 @@ internal static partial class HtmlToPdfConverter
         if (mt.mps.rowVBottom) mt.mps.cell.VAlignBottom = true;
         if (mt.mps.rowTdBags is not null)
             foreach (var tb in mt.mps.rowTdBags) ApplyCellClassBag(mt.mps, mt.stdSerif, mt.mps.cell, tb);
+        ApplyRowPlaceRules(mt, mt.mps.cell, tag);
         ApplyMetricSiblingCellRules(mt, mt.mps.cell, tag, tok);
         if (tok.Attributes is { } ca)
         {
@@ -101,11 +113,16 @@ internal static partial class HtmlToPdfConverter
             {
                 ApplyMetricCellClasses(mt, mt.mps.cell, tdcls);
             }
-            if (ca.TryGetValue("style", out var tdst))
+        }
+        // (the sheet's padding is the cascade's, whatever selector states it; the cell's own style outranks it)
+        ApplySheetCellPadding(mt, mt.mps.cell, tag, tok);
+        if (tok.Attributes is { } cellAttrs)
+        {
+            if (cellAttrs.TryGetValue("style", out var tdst))
             {
                 ApplyMetricCellStyle(mt, mt.mps.cell, tdst);
             }
-            ApplyMetricCellAttributes(mt, mt.mps.cell, ca);
+            ApplyMetricCellAttributes(mt, mt.mps.cell, cellAttrs);
         }
         ApplyMetricCellCascadeBorders(mt, mt.mps.cell, tag, tok.Attributes);
         // (a collapsed grid's row rule is drawn on the row's cells: `table tbody tr { border-bottom: 1pt solid }`)
@@ -150,6 +167,38 @@ internal static partial class HtmlToPdfConverter
                     .ToDictionary(d => d.Key, d => d.Value, StringComparer.OrdinalIgnoreCase));
         }
     }
+
+    /// <summary>The declarations a row's class gives the cells at one place in it (`tr.item td:first-child { font-weight: bold }`):
+    /// the face, weight, slant and ink of the cell's text.</summary>
+    private static void ApplyRowPlaceRules(MetricTableState mt, MetricCell cell, string tag)
+    {
+        if (mt.mps.rowClasses is not { Count: > 0 } rowClasses || mt.mps.row is not { } row) return;
+        foreach (var rowClass in rowClasses)
+        {
+            var prefix = "tr." + rowClass + " " + tag + ":";
+            foreach (var rule in mt.css)
+                if (rule.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    && ParseStructuralPseudo(rule.Key[(prefix.Length - 1)..]) is { } nth && nth.Matches(row.Count + 1))
+                    ApplyCellClassBag(mt.mps, mt.stdSerif, cell, rule.Value.Where(d => RowPlaceTextProperties.Contains(d.Key))
+                        .ToDictionary(d => d.Key, d => d.Value, StringComparer.OrdinalIgnoreCase));
+        }
+    }
+
+    /// <summary>A cell addressed by its place in the rows of one class: `tr.item td:first-child`.</summary>
+    private static readonly Regex RowClassCellPlaceRx = new(
+        @"^tr\.([\w-]+)\s+(td|th):(first-child|first-of-type|nth-child\([^)]*\)|nth-of-type\([^)]*\))$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexLimits.Timeout);
+
+    /// <summary>The key such a rule is kept under: the row's class as written, the place spelt as a child position.</summary>
+    private static string RowClassCellPlaceKey(Match place)
+        => "tr." + place.Groups[1].Value + " " + place.Groups[2].Value.ToLowerInvariant() + ":"
+            + SafeRegex.Replace(place.Groups[3].Value, @"\s+", "").ToLowerInvariant().Replace("first-of-type", "first-child").Replace("nth-of-type(", "nth-child(");
+
+    /// <summary>What a row's place rule gives its cell here: the text's typography, not the cell's box.</summary>
+    private static readonly HashSet<string> RowPlaceTextProperties = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "font-family", "font-weight", "font-style", "color",
+    };
 
     /// <summary>The installed face of the last sheet rule whose subject is this cell - its tag, its classes, its id -
     /// or one of the scopes the table stands in (a wrapper's class, a host table's), or every element (`*`); the body's

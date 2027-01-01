@@ -60,14 +60,14 @@ internal sealed partial class PdfReader
     private readonly XRefTable _xref;
     private PdfParser _parser;
     private readonly PdfReaderOptions _options;
-    private readonly Dictionary<(int objNum, int gen), PdfObject> _cache = new();
+    private Dictionary<(int objNum, int gen), PdfObject> _cache = new();
 
     /// <summary>Held while a page of this document is rendered: the reader serves one render at a time.</summary>
     internal object RenderGate { get; } = new();
-    private readonly Dictionary<int, PdfObject[]> _objStmCache = new();
+    private Dictionary<int, PdfObject[]> _objStmCache = new();
     // In-memory objects added after parsing (e.g. imported form fields).
     // These are checked before the xref table during resolution.
-    private readonly Dictionary<int, PdfObject> _overlayObjects = new();
+    private Dictionary<int, PdfObject> _overlayObjects = new();
     private PdfDecryptor? _decryptor;
     private bool _decryptorInitialized;
 
@@ -83,8 +83,9 @@ internal sealed partial class PdfReader
     internal static PdfReader Empty { get; } = new(Array.Empty<byte>(), new XRefTable(), new PdfReaderOptions());
 
     /// <summary>
-    /// Releases the raw file buffer and parsed-object caches so a disposed document
-    /// stops pinning its source bytes. Lazy resolution is unusable afterwards.
+    /// Releases the raw file buffer, the parsed-object caches and the cross-reference table
+    /// with the objects its trailer leads to, so a disposed document stops pinning its source
+    /// bytes and the object graph read from them. Lazy resolution is unusable afterwards.
     /// </summary>
     internal void ReleaseBuffers()
     {
@@ -95,9 +96,13 @@ internal sealed partial class PdfReader
         _headerIndex = null;
         ForgetDecoded();
         _parser.ReleaseBuffers();
-        _cache.Clear();
-        _objStmCache.Clear();
-        _overlayObjects.Clear();
+        // Fresh tables, not cleared ones: a cleared table keeps the slots it grew to.
+        _decoded = new(ReferenceEqualityComparer.Instance);
+        _cache = new();
+        _objStmCache = new();
+        _overlayObjects = new();
+        _declaredXref = null;
+        _xref.Release();
     }
 
     public static PdfReader FromBytes(byte[] data)

@@ -7,6 +7,8 @@ internal static partial class HtmlToPdfConverter
 {
     /// <summary>The collapsed grid's rule width: one CSS pixel.</summary>
     private const double GridRulePt = 0.75;
+    // how far apart two heights may be and still be one rule's seat
+    private const double RuleSeamPt = 0.01;
 
     /// <summary>Metric rows: the collapsed grid's shared row and column rules drawn for this row.</summary>
     private static void DrawCollapsedGridRules(MetricRowsState mr)
@@ -22,13 +24,23 @@ internal static partial class HtmlToPdfConverter
             var gW = Math.Min(mr.availW - mr.symInsetPt, colsW);
             var gsb = new StringBuilder(Compat.Format(gInv,
                 $"q {mr.mps.collapsedCol.R / 255.0:0.###} {mr.mps.collapsedCol.G / 255.0:0.###} {mr.mps.collapsedCol.B / 255.0:0.###} RG 0.75 w "));
+            // (a row standing right under another shares that row's bottom rule: stroking a top rule of its own
+            // beside it drew every inner row rule twice as thick as the column rules)
+            mr.collapsedTopRuled = !ReferenceEquals(mr.collapsedRuledPage, mr.cursor.page) || Math.Abs(mr.collapsedRuledBottom - mr.cursor.y) > RuleSeamPt;
+            if (mr.collapsedTopRuled)
+                gsb.Append(Compat.Format(gInv,
+                    $"{mr.tableX:F2} {mr.cursor.y - 0.38:F2} m {mr.tableX + gW:F2} {mr.cursor.y - 0.38:F2} l S "));
+            // (a sheet-boxed grid's row rule stands under its box, the next row's own top rule - a browser's
+            //  collapsed rows each open with the rule they share, the table closing with its last)
+            var underBox = mr.mps.sheetBoxCells ? GridRulePt : 0.0;
+            var ruleY = mr.cursor.y - mr.s - mr.rowBoxH + 0.38 - underBox;
             gsb.Append(Compat.Format(gInv,
-                $"{mr.tableX:F2} {mr.cursor.y - 0.38:F2} m {mr.tableX + gW:F2} {mr.cursor.y - 0.38:F2} l S "));
-            gsb.Append(Compat.Format(gInv,
-                $"{mr.tableX:F2} {mr.cursor.y - mr.s - mr.rowBoxH + 0.38:F2} m {mr.tableX + gW:F2} {mr.cursor.y - mr.s - mr.rowBoxH + 0.38:F2} l S "));
+                $"{mr.tableX:F2} {ruleY:F2} m {mr.tableX + gW:F2} {ruleY:F2} l S "));
+            (mr.collapsedRuledPage, mr.collapsedRuledBottom) = (mr.cursor.page, mr.cursor.y - mr.s - mr.rowBoxH);
             var gx = mr.tableX;
+            var colBottom = mr.cursor.y - mr.s - mr.rowBoxH - underBox;
             gsb.Append(Compat.Format(gInv,
-                $"{gx + 0.38:F2} {mr.cursor.y:F2} m {gx + 0.38:F2} {mr.cursor.y - mr.s - mr.rowBoxH:F2} l S "));
+                $"{gx + 0.38:F2} {mr.cursor.y:F2} m {gx + 0.38:F2} {colBottom:F2} l S "));
             for (var gc = 0; gc < mr.nCols; gc++)
             {
                 gx += (gc == 0 ? mr.s : 0) + mr.colW[gc] + 2 * mr.p + mr.s;
@@ -36,7 +48,7 @@ internal static partial class HtmlToPdfConverter
                 // (a cell spanning across the boundary is one box: the slot after it is its colspan filler)
                 if (gc < mr.nCols - 1 && gc + 1 < mr.r.Count && mr.r[gc + 1] is { Phantom: true, RowSpanCovered: false }) continue;
                 gsb.Append(Compat.Format(gInv,
-                    $"{gxe:F2} {mr.cursor.y:F2} m {gxe:F2} {mr.cursor.y - mr.s - mr.rowBoxH:F2} l S "));
+                    $"{gxe:F2} {mr.cursor.y:F2} m {gxe:F2} {colBottom:F2} l S "));
             }
             gsb.Append("Q\n");
             mr.cursor.page.AddContentStream(Encoding.ASCII.GetBytes(gsb.ToString()));
@@ -151,6 +163,16 @@ internal static partial class HtmlToPdfConverter
         return true;
     }
 
+    /// <summary>The top and bottom borders a row's cells stand in its height, on the browser's box model of a grid whose
+    /// cells inherit their line (see <see cref="MetricParseState.cellLineInherited"/>); 0 on the others.</summary>
+    private static double RowBorderEdgesPt(MetricRowsState mr)
+    {
+        if (!mr.mps.cellLineInherited || mr.mps.collapsedGrid) return 0;
+        var edges = 0.0;
+        foreach (var mc in mr.r) edges = Math.Max(edges, mc.BorderTopW + mc.BorderBottomW);
+        return edges;
+    }
+
     /// <summary>Metric rows: the row's box height settled from its content, class height and declared height.</summary>
     private static void MeasureMetricRowBox(MetricRowsState mr, int ri)
     {
@@ -159,7 +181,7 @@ internal static partial class HtmlToPdfConverter
         //  and its padding box - probed: the title's rowspan=2 over an empty row bands 11.25 + 11.25)
         if (mr.r.Count == 0)
             mr.rowBoxH = mr.mps.ptFormCells && ri < mr.rowSpanExtra.Length && mr.rowSpanExtra[ri] > 0 ? mr.rowSpanExtra[ri] + 2 * mr.p : 0;
-        else mr.rowBoxH = mr.rowContentH + 2 * mr.p + (mr.mps.collapsedGrid ? 0.75 : 0);
+        else mr.rowBoxH = mr.rowContentH + 2 * mr.p + (mr.mps.collapsedGrid ? 0.75 : 0) + RowBorderEdgesPt(mr);
         mr.rowNaturalBoxH = mr.rowBoxH;
         mr.rowCellClassH = 0;
         mr.rowHasText = false;

@@ -24,7 +24,7 @@ public sealed partial class SoftwarePageRenderer
         var annots = ctx.Reader.Resolve(pageDict.Get("Annots")) as PdfArray;
         if (annots is null) return;
         // Whether the form asks viewers to build its field appearances, read once per page.
-        bool? formNeedsAppearances = null;
+        Aspose.Pdf.Forms.WidgetRenderAppearance.FormFacts? formFacts = null;
         foreach (var item in annots)
         {
             var annot = ctx.Reader.ResolveDict(item);
@@ -43,8 +43,8 @@ public sealed partial class SoftwarePageRenderer
             // lays it out, instead of the field being painted as an empty box.
             if (subtype == "Widget")
             {
-                formNeedsAppearances ??= Aspose.Pdf.Forms.WidgetRenderAppearance.FormNeedsAppearances(ctx.Reader);
-                var valueForm = Aspose.Pdf.Forms.WidgetRenderAppearance.Build(annot, ctx.Reader, formNeedsAppearances.Value);
+                formFacts ??= new Aspose.Pdf.Forms.WidgetRenderAppearance.FormFacts(ctx.Reader);
+                var valueForm = Aspose.Pdf.Forms.WidgetRenderAppearance.Build(annot, ctx.Reader, formFacts);
                 if (valueForm is not null)
                 {
                     DrawAppearanceForm(ctx, annot, valueForm);

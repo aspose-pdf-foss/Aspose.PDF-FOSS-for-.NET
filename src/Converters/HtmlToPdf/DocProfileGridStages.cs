@@ -17,8 +17,18 @@ internal static partial class HtmlToPdfConverter
         // serif face — the 11pt Helvetica default under-measures
         // the min-content the sheet widens for.
         if (profile.uaStdSerif && !profile.deadExternalCss && profile.bodyCssFontPt <= 0) return 12;
+        // A quirks page's table does not inherit the size its body states: the metric layouter draws it at
+        // the UA base. Measured at the body's smaller size the sheet was widened for narrower columns than
+        // the ones drawn, and the grid's last columns ran through the right margin, or off the sheet.
+        // (a page whose body states no size keeps the measure it is calibrated on)
+        if (profile.bodyCssFontPt > 0 && TablesResetTheirSizeInQuirks(profile)) return UaDefaultFontPt;
         return profile.bodyCssFontPt;
     }
+
+    /// <summary>The page reads in quirks mode and its tables go to the layouter that resets a quirks table's size.</summary>
+    private static bool TablesResetTheirSizeInQuirks(HtmlDocProfile profile) =>
+        !(profile.ptReportDoc && profile.ptTableFontPt > 0)
+        && (profile.metricFlow ? profile.uaStdSerif && _quirksRowStrut : profile.quirksCssRun);
 
     /// <summary>The cell face the over-declared-grid probe measures in (null: the probe's default).</summary>
     private static string? ProbeCellFace(Block b, HtmlDocProfile profile)

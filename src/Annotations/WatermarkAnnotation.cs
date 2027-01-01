@@ -180,6 +180,17 @@ public partial class WatermarkAnnotation : Annotation
         if (_opacity < 1.0)
             builder.SetGraphicsState("GS0");
 
+        // The watermark reads upright on the page as it is SHOWN: on a page a viewer turns by its /Rotate the
+        // text is laid in the frame of the shown box - turned against the page, from the corner that shows as
+        // the box's lower left - where the page's own frame would run it up or down the sheet.
+        var (boxWidth, boxHeight) = (width, height);
+        switch (PageRotationDegrees())
+        {
+            case 90: builder.SetMatrix(0, 1, -1, 0, width, 0); (boxWidth, boxHeight) = (height, width); break;
+            case 180: builder.SetMatrix(-1, 0, 0, -1, width, height); break;
+            case 270: builder.SetMatrix(0, -1, 1, 0, 0, height); (boxWidth, boxHeight) = (height, width); break;
+        }
+
         // Apply rotation if specified
         var rotation = (int)Characteristics.Rotate;
         if (rotation != 0)
@@ -187,8 +198,8 @@ public partial class WatermarkAnnotation : Annotation
             var rad = rotation * Math.PI / 180;
             var cos = Math.Cos(rad);
             var sin = Math.Sin(rad);
-            var cx = width / 2;
-            var cy = height / 2;
+            var cx = boxWidth / 2;
+            var cy = boxHeight / 2;
             builder.SetMatrix(cos, sin, -sin, cos,
                 cx - cos * cx + sin * cy,
                 cy - sin * cx - cos * cy);

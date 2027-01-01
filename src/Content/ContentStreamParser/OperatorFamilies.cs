@@ -28,6 +28,7 @@ internal sealed partial class ContentStreamParser
             case "j" when operands.Count >= 1: _state.LineJoin = Int(operands[0]); break;
             case "M" when operands.Count >= 1: _state.MiterLimit = Num(operands[0]); break;
             case "i" when operands.Count >= 1: _state.Flatness = Num(operands[0]); break;
+            case "ri" when operands.Count >= 1 && operands[0] is PdfName intent: _state.RenderingIntent = intent.Value; break;
             case "d" when operands.Count >= 2 && operands[0] is PdfArray dashArr:
                 var dash = new double[dashArr.Count];
                 for (var di = 0; di < dashArr.Count; di++) dash[di] = Num(dashArr[di]);

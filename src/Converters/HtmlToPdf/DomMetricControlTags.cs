@@ -39,6 +39,7 @@ internal static partial class HtmlToPdfConverter
                 // emphasis is simply lost: the grid drew <b> and nothing else.
                 if (mt.mps.cell is not null) { mt.mps.cell.Italic = true; mt.mps.italicDepth++; }
                 break;
+            case "u": if (!tok.IsSelfClosing) mt.mps.underlineDepth++; break;   // (…and <u> underlines the ink it holds, to its close)
             case "font":
                 OpenMetricFont(mt, tok);
                 break;
@@ -95,7 +96,11 @@ internal static partial class HtmlToPdfConverter
             case "tbody":
             case "tfoot":
                 if (mt.mps.nestDepth == 0)
+                {
                     mt.mps.curSection = tag switch { "thead" => 0, "tfoot" => 2, _ => 1 };
+                    mt.mps.sectionClasses = tok.Attributes is { } secA && secA.TryGetValue("class", out var secCls) && secCls is not null
+                        ? secCls.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList() : null;
+                }
                 break;
         }
     }

@@ -409,19 +409,86 @@ internal static class Compat
     public static int ArrayMaxLength => 0x7FFFFFC7;
 #endif
 
-    // ── the next non-zero byte ────────────────────────────────────────────────────
-    /// <summary>The index of the first byte from <paramref name="start"/> on that is not zero,
-    /// or -1: a vectorised search where the runtime has one.</summary>
-#if NET7_0_OR_GREATER
-    public static int IndexOfNonZero(byte[] bytes, int start)
+    // ── where two buffers differ ──────────────────────────────────────────────────
+    /// <summary>How many bytes are compared at once when two buffers are searched for a difference.</summary>
+    private const int DifferenceBlock = 4096;
+
+    /// <summary>The index of the first byte from <paramref name="from"/> up to <paramref name="to"/>
+    /// at which two arrays differ, or -1: whole blocks are compared at once, and only the block
+    /// that differs byte by byte.</summary>
+    public static int FirstDifference(byte[] a, byte[] b, int from, int to)
     {
-        var at = bytes.AsSpan(start).IndexOfAnyExcept((byte)0);
+        for (var start = from; start < to; start += DifferenceBlock)
+        {
+            var length = Math.Min(DifferenceBlock, to - start);
+            if (a.AsSpan(start, length).SequenceEqual(b.AsSpan(start, length))) continue;
+            for (var i = start; i < start + length; i++)
+                if (a[i] != b[i]) return i;
+        }
+        return -1;
+    }
+
+    /// <summary>The index of the last byte from <paramref name="from"/> up to <paramref name="to"/>
+    /// at which two arrays differ, or -1 (see <see cref="FirstDifference"/>).</summary>
+    public static int LastDifference(byte[] a, byte[] b, int from, int to)
+    {
+        for (var end = to; end > from; end -= DifferenceBlock)
+        {
+            var start = Math.Max(from, end - DifferenceBlock);
+            if (a.AsSpan(start, end - start).SequenceEqual(b.AsSpan(start, end - start))) continue;
+            for (var i = end - 1; i >= start; i--)
+                if (a[i] != b[i]) return i;
+        }
+        return -1;
+    }
+
+    // ── the last non-zero byte of a stretch ───────────────────────────────────────
+    /// <summary>The index of the last byte from <paramref name="start"/> up to <paramref name="end"/>
+    /// that is not zero, or -1.</summary>
+#if NET7_0_OR_GREATER
+    public static int LastIndexOfNonZero(byte[] bytes, int start, int end)
+    {
+        if (start >= end) return -1;
+        var at = bytes.AsSpan(start, end - start).LastIndexOfAnyExcept((byte)0);
         return at < 0 ? -1 : start + at;
     }
 #else
-    public static int IndexOfNonZero(byte[] bytes, int start)
+    public static int LastIndexOfNonZero(byte[] bytes, int start, int end)
     {
-        for (var i = start; i < bytes.Length; i++)
+        for (var i = end - 1; i >= start; i--)
+            if (bytes[i] != 0) return i;
+        return -1;
+    }
+#endif
+
+    // ── one run of bytes narrowed by another ──────────────────────────────────────
+    /// <summary>Keeps of each byte of <paramref name="target"/> from <paramref name="from"/> up to
+    /// <paramref name="to"/> the bits the byte of <paramref name="other"/> at the same place has
+    /// too, eight bytes at a time.</summary>
+    public static void IntersectBytes(byte[] target, byte[] other, int from, int to)
+    {
+        var words = MemoryMarshal.Cast<byte, ulong>(target.AsSpan(from, to - from));
+        var otherWords = MemoryMarshal.Cast<byte, ulong>(other.AsSpan(from, to - from));
+        for (var i = 0; i < words.Length; i++)
+            words[i] &= otherWords[i];
+        for (var i = from + words.Length * sizeof(ulong); i < to; i++)
+            target[i] = (byte)(target[i] & other[i]);
+    }
+
+    // ── the next non-zero byte of a stretch ───────────────────────────────────────
+    /// <summary>The index of the first byte from <paramref name="start"/> up to <paramref name="end"/>
+    /// that is not zero, or -1: a vectorised search where the runtime has one.</summary>
+#if NET7_0_OR_GREATER
+    public static int IndexOfNonZero(byte[] bytes, int start, int end)
+    {
+        if (start >= end) return -1;
+        var at = bytes.AsSpan(start, end - start).IndexOfAnyExcept((byte)0);
+        return at < 0 ? -1 : start + at;
+    }
+#else
+    public static int IndexOfNonZero(byte[] bytes, int start, int end)
+    {
+        for (var i = start; i < end; i++)
             if (bytes[i] != 0) return i;
         return -1;
     }

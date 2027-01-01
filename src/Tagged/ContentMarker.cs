@@ -28,6 +28,8 @@ internal static class ContentMarker
     public const int FooterArtifact = -4;
     /// <summary>Content left unmarked: Do of a form XObject whose content is marked inside the form.</summary>
     public const int Bare = -5;
+    /// <summary>What the page's making left on it and no reader sees - text a box filled later covers: a layout artifact.</summary>
+    public const int LayoutArtifact = -6;
 
     public static bool Paints(ContentOp op) => op.Kind is ContentOpKind.TextShow or ContentOpKind.Image
         or ContentOpKind.Form or ContentOpKind.InlineImage or ContentOpKind.PathPaint or ContentOpKind.Shading;
@@ -85,6 +87,10 @@ internal static class ContentMarker
             {
                 var sub = target == HeaderArtifact ? "Header" : "Footer";
                 Write($"\n/Artifact <</Type /Pagination /Subtype /{sub}>> BDC\n");
+            }
+            else if (target == LayoutArtifact)
+            {
+                Write("\n/Artifact <</Type /Layout>> BDC\n");
             }
             else
             {

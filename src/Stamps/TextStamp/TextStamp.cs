@@ -48,6 +48,9 @@ public partial class TextStamp : Stamp
     /// as wrapping enabled.</summary>
     public TextFormattingOptions.WordWrapMode WordWrapMode { get; set; } = TextFormattingOptions.WordWrapMode.NoWrap;
 
+    /// <summary>A word wider than its row is cut where the row fills; any other mode keeps it whole.</summary>
+    private bool BreaksWords => WordWrapMode == TextFormattingOptions.WordWrapMode.DiscretionaryHyphenation;
+
 
     /// <summary>Effective wrap width (points) used to break the stamp text into rows:
     /// <see cref="MaxRowWidth"/> when set, else <c>Width</c>.</summary>

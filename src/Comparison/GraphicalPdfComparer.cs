@@ -31,6 +31,9 @@ namespace Aspose.Pdf.Comparison
         // comparison tolerance. Confined to the comparer — the shared page renderer is untouched.
         private const int SuperSampleFactor = 3;
         private const double AntiAliasGamma = 3.0;
+        // A page whose supersampled picture would pass this many pixels is drawn with a smaller factor, down to none: an
+        // A4 page at 300 DPI is some 75 million pixels at three times that, 300 MB a picture and two of them a comparison.
+        private const long MaxSuperSampledPixels = 40_000_000;
 
         private const int DefaultDpi = 150;
         private const double PercentScale = 100.0;
@@ -190,9 +193,22 @@ namespace Aspose.Pdf.Comparison
         private (byte[] Rgb, int Width, int Height) RenderPage(Page page)
         {
             var res = Resolution ?? new Resolution(DefaultDpi);
-            var hiRes = new Resolution(res.X * SuperSampleFactor, res.Y * SuperSampleFactor);
+            int ss = SuperSampleFor(page, res);
+            var hiRes = new Resolution(res.X * ss, res.Y * ss);
             var rendered = new PngDevice(hiRes).Render(page);
-            return DownsampleWithGamma(rendered, SuperSampleFactor, AntiAliasGamma);
+            return DownsampleWithGamma(rendered, ss, AntiAliasGamma);
+        }
+
+        /// <summary>The largest factor, up to <see cref="SuperSampleFactor"/>, at which the page's picture stays within
+        /// <see cref="MaxSuperSampledPixels"/>; the result keeps the resolution asked for whichever is taken.</summary>
+        private static int SuperSampleFor(Page page, Resolution res)
+        {
+            var crop = SoftwarePageRenderer.EffectiveCropRect(page);
+            int ss = SuperSampleFactor;
+            while (ss > 1 && (long)SoftwarePageRenderer.PagePixels(crop.Width, res.X * ss)
+                   * SoftwarePageRenderer.PagePixels(crop.Height, res.Y * ss) > MaxSuperSampledPixels)
+                ss--;
+            return ss;
         }
 
         /// <summary>

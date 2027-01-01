@@ -50,6 +50,7 @@ internal static partial class XfaRenderer
         bool unsaved = ox.strict && ox.boundDepth == 0;
         if (!unsaved) FindDeepDataMatches(ox, scope);
         if (ox.avail.Count == 0) ox.avail = ReferencedGroups(ox, sub, scope);
+        if (ox.avail.Count == 0) ox.avail = CellReferencedGroups(ox, sub, scope);
         if (unsaved) return ExpandUnsavedSubform(ox, e, scope, sub);
         ox.initial = 1;
         if (ox.occ?.GetAttribute("initial") is { Length: > 0 } inis

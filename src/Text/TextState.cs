@@ -148,6 +148,10 @@ public partial class TextState
     /// the same scale to occupy the same width. 1 for ordinary unscaled text.</summary>
     internal double SourceTmScale { get; set; } = 1.0;
 
+    /// <summary>The line the source run is drawn on; null for text not read from a page. Unlike <see cref="Rotation"/> a
+    /// caller does not change it.</summary>
+    internal SourceLine? SourceLine { get; set; }
+
     /// <summary>On-page start X (points) of the text this state belongs to.
     /// Populated for states surfaced through <see cref="TextSegment.PhysicalSegment"/>.</summary>
     public float TextXIndent { get; internal set; }
@@ -370,6 +374,11 @@ public partial class TextState
             _ownForegroundColor = true;
             ForegroundColorTouched = true;
             if (value is null) return;
+            // A colour given to invisible text read from a page and REPLACED shows it: its new words are no
+            // longer the ones the scan under it shows, and a replaced word of a scan's text layer given its
+            // colour stayed invisible. Text kept as it was stays invisible - a highlight laid on a scan's
+            // words shows the scanned words through it.
+            if (_renderingMode == TextRenderingMode.Invisible && FromAPage && ReplacedText) RenderingMode = TextRenderingMode.FillText;
             // Mirror the FontSize/BackgroundColor side-effects: when this
             // TextState belongs to a segment from a page, propagate the new
             // fill colour to the content stream by injecting an `R G B rg`
@@ -719,10 +728,6 @@ public partial class TextState
     /// untouched source does not make the target look explicitly aligned.</summary>
     internal void SetHorizontalAlignmentQuiet(HorizontalAlignment value) => _horizontalAlignment = value;
 
-    /// <summary>Text rendering mode (Tr operator). Controls fill / stroke /
-    /// clipping behaviour of glyph rendering.</summary>
-    public TextRenderingMode RenderingMode { get; set; }
-
     /// <summary>Stroke line width (the <c>w</c> operator) in effect for the run:
     /// the pen a stroking <see cref="RenderingMode"/> outlines the glyphs with. An
     /// absorbed run reports the width that was set when it was shown; a run written
@@ -944,7 +949,28 @@ public partial class TextState
     /// <summary>Text formatting options (WordWrapMode, LineSpacingMode, etc.).
     /// Auto-initialized so callers can set
     /// <c>state.FormattingOptions.WrapMode = ...</c> on a fresh instance.</summary>
-    public TextFormattingOptions FormattingOptions { get; set; } = new TextFormattingOptions();
+    public TextFormattingOptions FormattingOptions
+    {
+        // (made when first asked for: a text read off a page carries a state a run and one a fragment, and
+        // most are never asked for their options)
+        get
+        {
+            var cell = _formatting ??= new FormattingCell();
+            if (cell.Value is null && !cell.Assigned) cell.Value = new TextFormattingOptions();
+            return cell.Value!;
+        }
+        set => _formatting = new FormattingCell { Value = value, Assigned = true };
+    }
+
+    /// <summary>The options of a state, or of the states that took theirs from one another: taken before
+    /// they were made, they are made once, for all of them, when any is asked.</summary>
+    private sealed class FormattingCell
+    {
+        public TextFormattingOptions? Value;
+        public bool Assigned;
+    }
+
+    private FormattingCell? _formatting;
 
     /// <summary>Marked-content wrapping for generator output: when set, the runs
     /// written for this state are enclosed in a <c>/Tag &lt;&lt;/MCID id&gt;&gt; BDC … EMC</c>
@@ -982,7 +1008,7 @@ public partial class TextState
         LineSpacing = other.LineSpacing;
         if (other.HorizontalAlignmentTouched) HorizontalAlignment = other.HorizontalAlignment;
         else SetHorizontalAlignmentQuiet(other.HorizontalAlignment);
-        RenderingMode = other.RenderingMode;
+        SetRenderingModeQuiet(other.RenderingMode);
         LineWidth = other.LineWidth;
         _occluded = other._occluded; // hidden-by-occlusion capture (field: no setter side effects)
         StrokingColor = other.StrokingColor;
@@ -992,9 +1018,12 @@ public partial class TextState
         Std14FaceOverride = other.Std14FaceOverride;
         Std14Widths = other.Std14Widths;
         SourceTmScale = other.SourceTmScale;
+        SourceLine = other.SourceLine;
         if (other.Font is not null) Font = other.Font;
         if (other.FontData is not null) FontData = other.FontData;
-        if (other.FormattingOptions is not null) FormattingOptions = other.FormattingOptions;
+        // (the options are the other state's own object, shared; unmade yet, they stay unmade and shared)
+        var options = other._formatting ??= new FormattingCell();
+        if (!options.Assigned || options.Value is not null) _formatting = options;
     }
 }
 

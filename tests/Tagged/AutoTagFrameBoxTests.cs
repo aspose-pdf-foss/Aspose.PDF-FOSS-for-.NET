@@ -72,17 +72,17 @@ public class AutoTagFrameBoxTests
     {
         // The title's box over the logo's box, the field box beside both, 5 pt apart; the title, 22.7 pt, stands level
         // with the field box's third and fourth lines. A box of notes stands 5 pt under them, the footer's box at the foot.
-        var fields = new[] { ("Grower", "Farms Ryan"), ("Farm Name", "Ryan Farm Partnership"), ("Farm Size", "1562.2 acres"),
-                             ("Field Name", "Matter"), ("Field Size", "145.8 acres"), ("Crop", "Corn"), ("Hybrid", "DKC62-97RIB") };
+        var fields = new[] { ("Grower", "Lake Alder"), ("Farm Name", "Alder Lake Orchards"), ("Farm Size", "2307.5 acres"),
+                             ("Field Name", "Willow"), ("Field Size", "263.4 acres"), ("Crop", "Rye"), ("Hybrid", "LMB47-35TAV") };
         var content = Box(72, 654.8, 307.3, 720) + Box(72, 620.8, 307.3, 654.8) + Box(312.9, 620.8, 539.7, 720)
                       + Text("F2", 22.68, 123.3, 679.6, "Field Report");
         for (var i = 0; i < fields.Length; i++)
             content += Text("F2", 10, 318.6, 699.6 - i * 11.5, fields[i].Item1) + Text("F2", 10, 397.7, 699.6 - i * 11.5, fields[i].Item2);
         content += Box(72, 280.6, 539.7, 615.1)
-                   + Text("F1", 10, 90, 590, "Field will be managed for max yield using the Winfield Acre approach")
+                   + Text("F1", 10, 90, 590, "Field will be watered from the lower pond by the two-channel method")
                    + Text("F1", 10, 90, 578.5, "detailed in the crop plan for the coming season and the next.")
                    + Box(72, 79.1, 539.7, 101.8)
-                   + Text("F1", 10, 220.8, 85.3, "Prepared on 5/16/2016 by Tom Ryan");
+                   + Text("F1", 10, 220.8, 85.3, "Prepared on 3/27/2031 by the office");
         using var doc = Tag(Build(content));
 
         // The text of the page's cells and paragraphs, in reading order.
@@ -96,6 +96,30 @@ public class AutoTagFrameBoxTests
         var title = texts.FindIndex(t => t.Contains("Field Report"));
         var grower = texts.FindIndex(t => t.Contains("Grower"));
         Assert.True(title >= 0 && grower > title, all);
-        Assert.True(texts.FindIndex(t => t.Contains("Hybrid")) < texts.FindIndex(t => t.Contains("Field will be managed")), all);
+        Assert.True(texts.FindIndex(t => t.Contains("Hybrid")) < texts.FindIndex(t => t.Contains("Field will be watered")), all);
+    }
+
+    [Fact]
+    public void ARuleUnderAnEntryOfABoxPartsNoBoxes()
+    {
+        // A box of contents ruled round its entries, each a link underlined as far as its words run - some from side to
+        // side of the box's text, some over half the box's width - and its heading ruled under, short of the box's sides.
+        var entries = new[] { ("Changes between the old mill and the newer", 41, 293), ("Years of the building", 41, 181), ("Service", 41, 83),
+                              ("First trials of the wheel in water", 63, 241), ("Second trial with both of the stones set", 63, 293),
+                              ("Repairs planned before the flood", 63, 255), ("Village display", 63, 150) };
+        static string Under(double from, double to, double y) => System.FormattableString.Invariant($"{from} {y} {to - from} 0.75 re f\n");
+        var content = Text("F1", 11, 36, 700, "The mill was the oldest in the valley and was built to grind the oats grown on the")
+                      + Text("F1", 11, 36, 686, "slopes above the village, and it was never fitted with steam as the later")
+                      + Text("F1", 11, 36, 672, "mills were; it has been open to visitors since the year the dam was mended.")
+                      + Box(36, 380, 297, 622) + Text("F2", 16, 41, 596, "Contents") + Under(41, 293, 578);
+        for (var i = 0; i < entries.Length; i++)
+            content += Text("F1", 11, entries[i].Item2, 560 - i * 24, entries[i].Item1) + Under(entries[i].Item2, entries[i].Item3, 558 - i * 24);
+        using var doc = Tag(Build(content));
+
+        // One box holds the heading and every entry: none stands outside it, between pieces of it.
+        var box = Assert.Single(doc.TaggedContent.StructTreeRootElement.FindElements<StructureElement>(true), e => e.S.Name == "Div");
+        var inside = string.Concat(box.GetMarkedContent(true).Select(i => i.Text));
+        Assert.Contains("Contents", inside);
+        foreach (var (entry, _, _) in entries) Assert.Contains(entry, inside);
     }
 }

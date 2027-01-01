@@ -25,7 +25,7 @@ public sealed partial class PdfFileEditor
     /// <summary>The bookmarks of a source document whose pages were just appended to
     /// <paramref name="dest"/> after its first <paramref name="pageOffset"/> pages: each is added to the
     /// target's outline with its title, colour, style and open state, and opens the copy of its page.</summary>
-    private static void AppendOutlines(Document source, Document dest, int pageOffset)
+    internal static void AppendOutlines(Document source, Document dest, int pageOffset)
     {
         // Asked for its outline, a document without one is given an empty one: the source is left as it is.
         if (!source.Catalog.ContainsKey("Outlines") || source.Outlines.Count == 0) return;

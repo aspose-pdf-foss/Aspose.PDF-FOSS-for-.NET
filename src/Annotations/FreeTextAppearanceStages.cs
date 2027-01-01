@@ -6,6 +6,10 @@ namespace Aspose.Pdf.Annotations;
 
 public partial class FreeTextAnnotation
 {
+    /// <summary>How far in from the box's edge a left-aligned line starts at least: a box with no border
+    /// keeps the two points a box with the standard border has.</summary>
+    private const double MinTextStart = 2.0;
+
     /// <summary>Free text appearance: the built stream stored as the annotation's normal appearance.</summary>
     private void StoreFreeTextAppearanceStream(FreeTextAppearanceState ft)
     {
@@ -49,7 +53,7 @@ public partial class FreeTextAnnotation
             if (ft.rotated && !ft.quarterTurn)
                 ft.sb.Append("2 ").Append(FtFmt(ft, -ft.fontSize)).Append(" Td\n");
             else if (!ft.rotated)
-                ft.sb.Append(FtFmt(ft, ft.inset)).Append(' ').Append(FtFmt(ft, ft.h - ft.fontSize)).Append(" Td\n");
+                ft.sb.Append(FtFmt(ft, System.Math.Max(ft.inset, MinTextStart))).Append(' ').Append(FtFmt(ft, ft.h - ft.fontSize)).Append(" Td\n");
             for (int i = 0; i < ft.lines.Count; i++)
             {
                 if (i > 0) ft.sb.Append("T*\n");

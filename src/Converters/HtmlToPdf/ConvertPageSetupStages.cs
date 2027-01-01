@@ -71,6 +71,7 @@ internal static partial class HtmlToPdfConverter
 
         cv.cssPageFirstTopLift = 0.0;
         cv.cssPageRule = null;
+        cv.marginsFromSheet = false;
         if (options?.IsPriorityCssPageRule == true && TryReadCssPageRule(cv.html) is { } cssPageRead)
         {
             cv.cssPageRule = cssPageRead;
@@ -81,6 +82,9 @@ internal static partial class HtmlToPdfConverter
             }
             ApplyCssPageMargins(cv);
             cv.marginsExplicit = true;
+            // (the sheet's own margins, not the caller's: the page keeps the flow its sheet asks for)
+            cv.marginsFromSheet = cssPageRead.MarginLeftPt is not null || cssPageRead.MarginRightPt is not null
+                || cssPageRead.MarginTopPt is not null || cssPageRead.MarginBottomPt is not null;
         }
         // The declared page margins, re-asserted. Every document class below may
         // seat its own calibrated margins on the sheet; under this option the

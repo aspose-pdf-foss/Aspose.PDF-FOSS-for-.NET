@@ -31,5 +31,7 @@ private sealed class CidSubsetState
     // Programs and CIDToGIDMaps a font draws through codes whose CIDs cannot be told (a predefined
     // CMap without a table): they stay whole, whichever other font shares them.
     public HashSet<Aspose.Pdf.Core.PdfStream> unknownUse = new();
+    // Programs this pass cut: the /CIDSet of each font drawing one is restated once the maps are cut too.
+    public HashSet<Aspose.Pdf.Core.PdfStream> cutPrograms = new();
 }
 }

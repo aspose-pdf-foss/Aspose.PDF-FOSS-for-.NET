@@ -99,11 +99,16 @@ public partial class Table
         return !parser.CMap.TryGetValue(cp, out var gid) || gid <= 0;
     }
 
+    /// <summary>A run of a cell's line as it is drawn: its Hebrew right to left, on a right-to-left base in a
+    /// generated cell and on the base of its first letter in a cell of a page of HTML.</summary>
+    private string DrawnOrder(string text) => BidiReorderer.HebrewToVisual(text, baseOfFirstLetter: !GeneratorCellModel);
+
     /// <summary>A line of style runs drawn run by run, each in its own face, advancing by its kerned width.</summary>
     private static void DrawStyleRuns(ContentStreamBuilder builder, PdfDictionary fontDict, CellLine line, double x, double baseline)
     {
-        foreach (var (runText, runTtf, runName) in line.StyleRuns!)
+        foreach (var (logical, runTtf, runName) in line.StyleRuns!)
         {
+            var runText = BidiReorderer.HebrewToVisual(logical);
             var (runRes, runHex) = Type0FontEmbedder.Embed(fontDict, runTtf, runName, runText, stripSpacesInBaseFont: true);
             builder.BeginText();
             builder.SetFont(runRes, line.FontSize);

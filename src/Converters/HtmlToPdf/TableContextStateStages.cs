@@ -22,6 +22,7 @@ internal static partial class HtmlToPdfConverter
         ps.uaSheet = cfg.css;
         ps.uaDocSheet = cfg.docCss;
         ps.uaTableClasses = new List<string>(cfg.tblClasses).ToArray();
+        if (cfg.tblTag.Success) (ps.padTableElem, ps.padHostScopes) = TableTagElem(cfg.tblTag.Value);
         ps.cellPadAttrDeclared = cfg.tblCellPadAttr is not null;
         ps.wordMailCells = wordMailCells;
         ps.nestedGrid = cfg.nestedGrid;

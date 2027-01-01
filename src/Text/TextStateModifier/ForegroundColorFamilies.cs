@@ -14,7 +14,6 @@ internal sealed partial class TextStateModifier
         {
             case "BT":
                 fc.tmA = 1; fc.tmB = 0; fc.tmC = 0; fc.tmD = 1; fc.tmTx = 0; fc.tmTy = 0;
-                fc.tlLeading = 0;
                 fc.penTx = 0;
                 break;
             case "Td":
@@ -68,10 +67,15 @@ internal sealed partial class TextStateModifier
         {
             case "q":
                 fc.ctmStack.Push((fc.ctmA, fc.ctmB, fc.ctmC, fc.ctmD, fc.ctmTx, fc.ctmTy));
+                fc.stateStack.Push((fc.currentFontName, fc.currentToUnicode, fc.currentCodes, fc.currentMetrics, fc.fontSize,
+                    fc.charSpacing, fc.wordSpacing, fc.hScaling, fc.tlLeading, fc.trMode, fc.fillR, fc.fillG, fc.fillB, fc.fillOpText));
                 break;
             case "Q":
                 if (fc.ctmStack.Count > 0)
                     (fc.ctmA, fc.ctmB, fc.ctmC, fc.ctmD, fc.ctmTx, fc.ctmTy) = fc.ctmStack.Pop();
+                if (fc.stateStack.Count > 0)
+                    (fc.currentFontName, fc.currentToUnicode, fc.currentCodes, fc.currentMetrics, fc.fontSize,
+                        fc.charSpacing, fc.wordSpacing, fc.hScaling, fc.tlLeading, fc.trMode, fc.fillR, fc.fillG, fc.fillB, fc.fillOpText) = fc.stateStack.Pop();
                 break;
             case "cm":
                 if (fc.operands.Count >= 6)
@@ -100,12 +104,14 @@ internal sealed partial class TextStateModifier
                     if (fc.fonts.TryGetValue(fc.currentFontName, out var fontDict))
                     {
                         fc.currentToUnicode = TextAbsorber.ParseToUnicodeFromDict(fontDict, reader);
+                        fc.currentCodes = ShowCodespace.OfFont(fontDict, reader);
                         try { fc.currentMetrics = FontMetrics.FromFontDict(fontDict, reader); }
                         catch { fc.currentMetrics = null; }
                     }
                     else
                     {
                         fc.currentToUnicode = null;
+                        fc.currentCodes = null;
                         fc.currentMetrics = null;
                     }
                 }
@@ -163,10 +169,11 @@ internal sealed partial class TextStateModifier
                             && xobjStream.Dict.GetName("Subtype") == "Form")
                         {
                             var xobjBytes = reader.DecodeStream(xobjStream);
+                            var at = FormPlacement.Under(xobjStream, reader, fc.ctmA, fc.ctmB, fc.ctmC, fc.ctmD, fc.ctmTx, fc.ctmTy);
                             var modified = ModifyForegroundColorInStream(xobjBytes,
                                 text, color, targetY, targetX,
                                 xobjStream.Dict, reader,
-                                fc.ctmA, fc.ctmB, fc.ctmC, fc.ctmD, fc.ctmTx, fc.ctmTy);
+                                at.A, at.B, at.C, at.D, at.Tx, at.Ty);
                             if (modified is not null)
                             {
                                 xobjStream.Dict.Remove("Filter");
@@ -201,11 +208,11 @@ internal sealed partial class TextStateModifier
                 if (fc.operands.Count >= 1 && fc.operands[^1].obj is PdfString s)
                 {
                     var occ = MatchesY(fc)
-                        ? PickOccurrence(fc, DecodeTextString(s.Value, fc.currentToUnicode), null, s.Value)
+                        ? PickOccurrence(fc, DecodeTextString(s.Value, fc.currentToUnicode, fc.currentCodes), null, s.Value)
                         : -1;
                     if (MatchesY(fc) && (MatchesX(fc) || occ >= 0))
                     {
-                        var decoded = DecodeTextString(s.Value, fc.currentToUnicode);
+                        var decoded = DecodeTextString(s.Value, fc.currentToUnicode, fc.currentCodes);
                         // In nearest-X mode every candidate is only a candidate:
                         // skip building the rewrite for one that is already further
                         // from the target than the best seen, so a page with many
@@ -259,7 +266,7 @@ internal sealed partial class TextStateModifier
     {
         var at = occurrence >= 0 ? occurrence : decoded.IndexOf(text, StringComparison.Ordinal);
         if (at < 0 || (at == 0 && text.Length == decoded.Length)) return null;
-        return SplitShowAtCodes(streamBytes, fc.operands[^1].startPos, endPos, fc.currentToUnicode, at, at + text.Length,
+        return SplitShowAtCodes(streamBytes, fc.operands[^1].startPos, endPos, fc.currentToUnicode, fc.currentCodes, at, at + text.Length,
             RgOps(color) + TrOps(renderingMode),
             TrOps(renderingMode is null ? null : fc.trMode) + RestoreFillOps(fc.fillR, fc.fillG, fc.fillB), decoded.Length,
             piecesAsTj);
@@ -275,12 +282,12 @@ internal sealed partial class TextStateModifier
                 // operand by the ArrayStart handler above.
                 if (fc.operands.Count >= 1 && fc.operands[^1].obj is PdfString tjText)
                 {
-                    var tjOcc = MatchesY(fc)
-                        ? PickOccurrence(fc, DecodeTextString(tjText.Value, fc.currentToUnicode), fc.tjItems, null)
-                        : -1;
+                    var decoded = fc.operands[^1].kind == TokenKind.ArrayStart && fc.arrayDecoded is not null
+                        ? fc.arrayDecoded
+                        : DecodeTextString(tjText.Value, fc.currentToUnicode, fc.currentCodes);
+                    var tjOcc = MatchesY(fc) ? PickOccurrence(fc, decoded, fc.tjItems, null) : -1;
                     if (MatchesY(fc) && (MatchesX(fc) || tjOcc >= 0))
                     {
-                        var decoded = DecodeTextString(tjText.Value, fc.currentToUnicode);
                         if ((decoded.Contains(text) || GeometricallyExact(fc))
                             && !(nearestX && targetX.HasValue && fc.lastOccurrenceGap >= fc.bestGap))
                         {
@@ -291,7 +298,7 @@ internal sealed partial class TextStateModifier
                             var splitTj = SplitShowRunTJ(streamBytes,
                                 fc.operands[^1].startPos, fc.operands[^1].endPos,
                                 text, RgOps(color), RestoreFillOps(fc.fillR, fc.fillG, fc.fillB),
-                                fc.currentToUnicode, tjOcc)
+                                fc.currentToUnicode, fc.currentCodes, tjOcc)
                                 ?? SplitColorAtCodes(fc, streamBytes, endPos, decoded, text, tjOcc, color, renderingMode, piecesAsTj: false)
                                 ?? InjectColorAround(streamBytes, fc.operands[^1].startPos,
                                     endPos, color, (fc.fillR, fc.fillG, fc.fillB), fc.fillOpText,

@@ -6,12 +6,22 @@ namespace Aspose.Pdf.IO;
 
 internal sealed partial class XRefTable
 {
-    private readonly Dictionary<int, XRefEntry> _entries = new();
-    private readonly HashSet<(int objNum, long offset)> _xrefStreamObjNums = new();
+    private Dictionary<int, XRefEntry> _entries = new();
+    private HashSet<(int objNum, long offset)> _xrefStreamObjNums = new();
     private PdfDictionary? _trailer;
 
     public PdfDictionary Trailer => _trailer ?? throw new InvalidOperationException("No trailer found");
     public IReadOnlyDictionary<int, XRefEntry> Entries => _entries;
+
+    /// <summary>Lets go of the entries and of the trailer with the objects it leads to, once the
+    /// document that was read through this table is disposed. The trailer left behind is an empty
+    /// one, so a late question about the file finds nothing where it would have failed.</summary>
+    internal void Release()
+    {
+        _entries = new();
+        _xrefStreamObjNums = new();
+        if (_trailer is not null) _trailer = new PdfDictionary();
+    }
 
     /// <summary>True when any node of the cross-reference chain (primary,
     /// /Prev, or hybrid /XRefStm) was a cross-reference STREAM (/Type /XRef).

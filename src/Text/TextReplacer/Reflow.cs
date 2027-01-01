@@ -52,6 +52,7 @@ public sealed partial class TextReplacer
     {
         ReflowCreatedLines = 0;
         if (lines.Count == 0 || string.IsNullOrEmpty(search)) return false;
+        page.TakeInheritedResources();
         var rf = new ReflowState();
         rf.page = page;
         rf.search = search;

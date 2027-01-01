@@ -100,7 +100,7 @@ public sealed partial class TextFragmentAbsorber
             bool wantSourceDecorations = _textEditOptions?.ToAttemptGetUnderlineFromSource ?? false;
             // Same default as the absorb-all path above: underline capture follows
             // TextSearchOptions' own default (on) when no options were supplied.
-            bool wantUnderline = (_textSearchOptions?.SearchForTextRelatedGraphics ?? true)
+            bool wantUnderline = (!_documentPhraseSearch && (_textSearchOptions?.SearchForTextRelatedGraphics ?? true))
                 || wantSourceDecorations;
             // Same rule as the absorb-all path: a fill rect containing the match's
             // baseline midpoint supplies TextState.BackgroundColor (later draw
@@ -213,6 +213,7 @@ public sealed partial class TextFragmentAbsorber
         em.sTdy = em.firstRun.Ctm.B * em.firstRun.TmA + em.firstRun.Ctm.D * em.firstRun.TmB;
         em.sRot = RotationFromDirection(em.sTdx, em.sTdy);
         if (em.sRot.HasValue) em.textState.Rotation = em.sRot.Value;
+        em.textState.SourceLine = LineOf(em.firstRun);
 
         // Only the ANISOTROPIC part of the matrix is a horizontal scale. A matrix
         // that scales both axes alike carries the font size (a "1 Tf" run sized

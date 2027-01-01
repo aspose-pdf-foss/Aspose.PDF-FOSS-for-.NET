@@ -13,12 +13,17 @@ public partial class Table
     /// <summary>Row column chrome: the cell's inline items and its text clip emitted.</summary>
     private void EmitCellInlineItems(RowColumnState rc, double cellX)
     {
-        // Inline graph/text content (legend swatches, bar graphs): drawn once at the
-        // cell top on the first slice. Text is shown in the table stream; each graph
-        // is emitted as its own page-space content stream via graphSink.
-        if (rc.slice.LineStart == 0 &&
-            rc.slice.Plan.CellInline is { } inlineMap && inlineMap.TryGetValue(rc.col, out var inlineRows))
+        // Inline graph/text content (legend swatches, bar graphs). Text is shown in the
+        // table stream; each graph is emitted as its own page-space content stream via
+        // graphSink. A cell of graphs alone is drawn once at the cell top on the first
+        // slice; a cell holding text has one plan line per inline row, so a slice of a
+        // row cut by a page end draws the rows that are its own lines.
+        if (rc.slice.Plan.CellInline is { } inlineMap && inlineMap.TryGetValue(rc.col, out var inlineRows))
         {
+            var (firstRow, endRow) = (0, inlineRows.Count);
+            if (CellInlineFromGraphOnly(rc.cell)) { if (rc.slice.LineStart > 0) return; }
+            else (firstRow, endRow) = (Math.Min(rc.slice.LineStart, endRow), Math.Min(rc.slice.LineStart + rc.slice.LineCount, endRow));
+            if (firstRow >= endRow) return;
             var inlineMark = rc.builder.Mark;
             rc.builder.ResetTextExtent();
             // Generator dialect: the block starts inside the border like any other
@@ -31,9 +36,9 @@ public partial class Table
             var inlineLift = rc.generatorCell && (rc.cellFragmentFace || inlineCellFromGraphOnly)
                 ? rc.cellDescentEm : 0;
             rc.inlineStack = 0.0;
-            for (var ri = 0; ri < inlineRows.Count; ri++)
+            for (var ri = firstRow; ri < endRow; ri++)
             {
-                EmitCellInlineRow(rc, cellX, inlineRows, ri, inlineLift);
+                EmitCellInlineRow(rc, cellX, inlineRows, ri, inlineLift, firstRow);
             }
             if (rc.generatorCell)
                 EmitCellTextClip(rc.builder, inlineMark, cellX + rc.borderInsetLeft + rc.clipPadL, rc.cellWidth - _columnPitch - rc.clipPadL - rc.clipPadR, rc.cellDescentEm, rc.cellFace);

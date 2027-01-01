@@ -65,7 +65,17 @@ public sealed class TextEditOptions : TextOptions
     }
 
     public bool AllowLanguageTransformation { get; set; }
-    public ClippingPathsProcessingMode ClippingPathsProcessing { get; set; }
+    private ClippingPathsProcessingMode _clippingPathsProcessing;
+
+    public ClippingPathsProcessingMode ClippingPathsProcessing
+    {
+        get => _clippingPathsProcessing;
+        set { _clippingPathsProcessing = value; ClippingPathsProcessingExplicit = true; }
+    }
+
+    /// <summary>True when <see cref="ClippingPathsProcessing"/> was set by the caller. Left unset, a clip the
+    /// producer ended where the edited text ended - the text's own box, not a cell's - still grows with the text.</summary>
+    internal bool ClippingPathsProcessingExplicit { get; private set; }
     public FontReplace FontReplaceBehavior { get; set; }
     public LanguageTransformation LanguageTransformationBehavior { get; set; }
 

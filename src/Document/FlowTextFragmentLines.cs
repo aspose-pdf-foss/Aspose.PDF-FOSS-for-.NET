@@ -224,6 +224,8 @@ public sealed partial class Document
                     ?? DeferredFirstSeat(tf.TextState, wtf.fontSize, wtf.lineHeight);
             wtf.fragFirstBaseline ??= firstBaseline;
             CaptureFirstLine(firstBaseline + DeferredWriterLift(tf.TextState, wtf.fontSize));
+            // Where the writer stands the glyphs: the seat it is handed, lifted by the run's own descent.
+            var drawnBaseline = firstBaseline + RunDescentEm(tf.TextState) * wtf.fontSize;
             // What follows an embedded-face paragraph defers too, so the page's content stream
             // keeps paragraph order: a standard-face paragraph written at once would land before it.
             _forceDeferredWrites = true;
@@ -262,7 +264,8 @@ public sealed partial class Document
                     if (ParagraphClip(wtf, _curY - ChunkDrop(wtf, chunk.Count), ChunkDrop(wtf, chunk.Count),
                             wtf.shapingLines.Contains(wtf.idx + j) ? lineState : null) is { } lineClip)
                         _pendingRenderClip[_pendingEmbeddedRenders.Count - 1] =
-                            GrownByHangingSpace(lineClip, tf.TextState.FormattingOptions, wtf.fontSize);
+                            GrownByHangingSpace(GrownByInk(lineClip, lineState, wtf.fontSize, chunk[j], drawnBaseline - ChunkDrop(wtf, j),
+                                chunk[j], drawnBaseline - ChunkDrop(wtf, j)), tf.TextState.FormattingOptions, wtf.fontSize);
                 }
             }
             else
@@ -273,7 +276,8 @@ public sealed partial class Document
                 _pendingRenderPitch[_pendingEmbeddedRenders.Count - 1] = wtf.lineHeight;
                 if (ParagraphClip(wtf, _curY - ChunkDrop(wtf, chunk.Count), ChunkDrop(wtf, chunk.Count), null) is { } chunkClip)
                     _pendingRenderClip[_pendingEmbeddedRenders.Count - 1] =
-                        GrownByHangingSpace(chunkClip, tf.TextState.FormattingOptions, wtf.fontSize);
+                        GrownByHangingSpace(GrownByInk(chunkClip, tf.TextState, wtf.fontSize, chunk[0], drawnBaseline,
+                            chunk[^1], drawnBaseline - ChunkDrop(wtf, chunk.Count - 1)), tf.TextState.FormattingOptions, wtf.fontSize);
             }
             // Mark the overflow buffer non-empty so StartNewPage / Commit
             // flushes it -- otherwise an overflow-only embedded-render

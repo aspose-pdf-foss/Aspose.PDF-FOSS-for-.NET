@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Aspose.Pdf;
@@ -253,5 +254,82 @@ public class ManualTaggingTests
         var target = Assert.IsType<PdfDictionary>(readObjr.Obj);
         Assert.Equal("Widget", target.GetName("Subtype"));
         Assert.IsType<PdfInteger>(reread.Reader.Resolve(target.Get("StructParent")));
+    }
+
+    /// <summary>A saved one-page document whose text is a tagged paragraph, reopened: its content is
+    /// not read in until something asks for it.</summary>
+    private static Document TaggedPage(string text)
+    {
+        var made = new Document();
+        made.Pages.Add().Paragraphs.Add(new Aspose.Pdf.Text.TextFragment(text));
+        var paragraph = made.TaggedContent.CreateParagraphElement();
+        made.TaggedContent.RootElement.AppendChild(paragraph);
+        paragraph.SetText(text);
+        return new Document(new MemoryStream(Saved(made)));
+    }
+
+    [Fact]
+    public void Tag_MarkedContentFromAPlainEnumeration_IsTaggedOnItsPage()
+    {
+        using var document = TaggedPage("Only page");
+        var span = document.TaggedContent.CreateSpanElement();
+        document.TaggedContent.RootElement.AppendChild(span);
+        // Enumerated before the content is read in: a copy, not the operator the content holds.
+        var bdc = document.Pages[1].Contents.OfType<BDC>().First();
+
+        var mcr = span.Tag(bdc);
+
+        Assert.Equal(bdc.Properties!.MCID, mcr.MCID);
+        Assert.Equal(1, span.Page!.Number);
+        using var reread = new Document(new MemoryStream(Saved(document)));
+        var readSpan = Assert.Single(reread.TaggedContent.RootElement.FindElements<SpanElement>(true));
+        Assert.Equal(1, readSpan.Page!.Number);
+    }
+
+    [Fact]
+    public void Tag_MarkedContentOnTheFirstAndAnAppendedPage_EachElementIsOnItsPage()
+    {
+        using var document = TaggedPage("Page one");
+        using var other = TaggedPage("Page two");
+        document.Pages.Add(other.Pages);
+        var tagged = document.TaggedContent;
+        var spans = new List<(int Page, SpanElement Span)>();
+
+        // Both pages hold the same marked content at the same place: each is told apart by its page.
+        for (var p = 1; p <= document.Pages.Count; p++)
+            foreach (var op in document.Pages[p].Contents)
+                if (op is BDC bdc)
+                {
+                    var span = tagged.CreateSpanElement();
+                    tagged.RootElement.AppendChild(span);
+                    span.Tag(bdc);
+                    spans.Add((p, span));
+                }
+
+        Assert.Equal(new[] { 1, 2 }, spans.Select(s => s.Page));
+        Assert.All(spans, s => Assert.Equal(s.Page, s.Span.Page!.Number));
+        using var reread = new Document(new MemoryStream(Saved(document)));
+        var readSpans = reread.TaggedContent.RootElement.FindElements<SpanElement>(true);
+        Assert.Equal(new[] { 1, 2 }, readSpans.Select(s => s.Page!.Number));
+    }
+
+    [Fact]
+    public void Tag_UnnumberedMarkedContentFromAPlainEnumeration_TheContentKeepsItsNewId()
+    {
+        var document = WithMarkedText(out _);
+        var operators = document.Pages[1].Contents;
+        operators.Insert(1, new BDC("Figure"));
+        operators.Insert(3, new EMC());
+        using var reopened = new Document(new MemoryStream(Saved(document)));
+        var figure = reopened.TaggedContent.CreateFigureElement();
+        reopened.TaggedContent.RootElement.AppendChild(figure);
+        var bare = reopened.Pages[1].Contents.OfType<BDC>().First(b => b.Tag == "Figure");
+
+        var mcr = figure.Tag(bare);
+
+        Assert.Equal(2, mcr.MCID);  // the numbered one holds 1
+        Assert.Equal(2, bare.Properties!.MCID);
+        using var reread = new Document(new MemoryStream(Saved(reopened)));
+        Assert.Contains(reread.Pages[1].Contents.OfType<BDC>(), b => b.Tag == "Figure" && b.Properties?.MCID == 2);
     }
 }

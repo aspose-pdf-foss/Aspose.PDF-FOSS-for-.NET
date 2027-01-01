@@ -228,6 +228,17 @@ internal sealed partial class GlyphOutlineParser : IGlyphOutlineSource
         return pairs;
     }
 
+    /// <summary>The lowest and highest point of a glyph, in font units, as its glyf header states them - a
+    /// composite glyph's whole box, its accent included; null for an empty or missing glyph.</summary>
+    public (double YMin, double YMax)? GetVerticalExtent(int glyphId)
+    {
+        if (_locaOffsets is null || glyphId < 0 || glyphId + 1 >= _locaOffsets.Length) return null;
+        var start = _glyfOffset + _locaOffsets[glyphId];
+        var end = _glyfOffset + _locaOffsets[glyphId + 1];
+        if (start >= end || start + 10 > _data.Length) return null;
+        return (ReadInt16(start + 4), ReadInt16(start + 8));
+    }
+
     /// <summary>Get glyph outline by glyph ID, or null for empty/missing glyphs.</summary>
     public GlyphOutline? GetOutline(int glyphId)
     {
